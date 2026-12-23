@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Novel material library",
+    "description": "Adds a Novel material library tab to the right sidebar. Save, edit, delete, filter, and full-text search deconstruction cards by type, tag, and status; draw a random inspiration card; and view type and tag statistics. Cards are stored at .dsh/novel-materials/library.json in the current workspace so the session's AI can read them. Open it from the right-sidebar guide entry, or use the tab opened automatically for the current session."
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "name": "dsh-plugin-novel-materials",
+  "version": "1.2.0",
+  "description": "A right-sidebar novel material library for collecting, filtering, searching, and drawing deconstruction cards from the current workspace.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Crazyjosens/dsh-plugin-novel-materials.git"
+  },
+  "homepage": "https://github.com/Crazyjosens/dsh-plugin-novel-materials#readme",
+  "bugs": {
+    "url": "https://github.com/Crazyjosens/dsh-plugin-novel-materials/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "novel",
+    "writing",
+    "deconstruction",
+    "material-library",
+    "chinese-web-novel"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.5"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "core.js",
+    "doc.js",
+    "sync-doc.mjs",
+    "analyze-text.mjs",
+    "library-tool.mjs",
+    "pinyin-data.json",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "build:pinyin": "node scripts/build-pinyin-data.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}

@@ -1,0 +1,2467 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-plugin-novel-materials',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { Fragment, useEffect, useMemo, useRef, useState } = React
+
+    const PACKAGE = 'dsh-plugin-novel-materials'
+    const CHANNEL = '/dsh-plugin-novel-materials'
+    const NS = 'novelMaterials'
+    const STATUSES = ['draft', 'ready', 'used']
+    const LEVELS = ['scene', 'arc', 'book']
+
+    const ZH = {
+      'tab.title': '小说素材库',
+      'guide.description': '积累拆书素材，导入 TXT 生成候选卡与写作 skill，筛选并随机抽取灵感卡',
+      'header.add': '新增素材',
+      'header.random': '随机灵感',
+      'header.refresh': '刷新',
+      'header.count': '共 {count} 张',
+      'header.workspace': '工作区：{title}',
+      'header.fileHint': '保存在工作区 {file}，会话中的 AI 可直接读取',
+      'header.results': '显示 {shown} / {total} 张',
+      'search.placeholder': '搜索标题、摘句、技法、来源…',
+      'filter.type': '全部类型',
+      'filter.tag': '全部标签',
+      'filter.status': '全部状态',
+      'filter.clear': '清除筛选',
+      'filter.uncategorized': '未分类',
+      'status.draft': '待整理',
+      'status.ready': '可用',
+      'status.used': '已用',
+      'stats.title': '类型与标签统计',
+      'stats.types': '类型',
+      'stats.tags': '标签',
+      'stats.empty': '暂无',
+      'stats.statusLine': '待整理 {draft} · 可用 {ready} · 已用 {used}',
+      'stats.hint': '点击类型或标签即可筛选',
+      'card.edit': '编辑',
+      'card.delete': '删除',
+      'card.confirmDelete': '确认删除',
+      'card.cancel': '取消',
+      'card.expand': '展开详情',
+      'card.collapse': '收起详情',
+      'card.updatedAt': '更新于 {date}',
+      'card.source': '来源信息',
+      'card.breakdown': '场景拆解',
+      'card.variation': '自己的变体',
+      'card.excerpt': '短摘句',
+      'card.tags': '标签',
+      'card.sourceTitle': '书名 / 作品',
+      'card.sourceAuthor': '作者',
+      'card.sourceLocation': '章节 / 位置',
+      'card.sourceNote': '来源备注',
+      'card.noDetails': '暂无更多内容',
+      'field.goal': '目标',
+      'field.obstacle': '阻碍',
+      'field.cost': '代价',
+      'field.informationGap': '信息差',
+      'field.emotionalBeat': '情绪节拍',
+      'field.technique': '可借鉴技法',
+      'inspiration.title': '灵感卡',
+      'inspiration.again': '再抽一张',
+      'inspiration.close': '收起',
+      'inspiration.fromFiltered': '从当前筛选结果中抽取',
+      'inspiration.fromAll': '从全部素材中抽取',
+      'empty.title': '素材库还是空的',
+      'empty.body': '记录第一张拆书素材卡：来源、场景拆解、自己的变体，之后就能按类型、标签和状态检索，也能随机抽一张找灵感。',
+      'empty.action': '新增第一张素材卡',
+      'noResults.title': '没有符合筛选条件的素材卡',
+      'noResults.body': '换个关键词，或清除筛选后再试。',
+      'noResults.clear': '清除筛选',
+      'loading': '正在读取素材库…',
+      'error.load': '读取素材库失败：{message}',
+      'error.retry': '重试',
+      'error.save': '保存失败：{message}',
+      'error.delete': '删除失败：{message}',
+      'error.unknown': '未知错误',
+      'form.createTitle': '新增素材卡',
+      'form.editTitle': '编辑素材卡',
+      'form.back': '返回素材库',
+      'form.cancel': '取消',
+      'form.save': '保存',
+      'form.saving': '保存中…',
+      'form.title': '标题',
+      'form.titlePlaceholder': '给这张素材卡起个名字',
+      'form.titleRequired': '请填写标题',
+      'form.type': '类型',
+      'form.typePlaceholder': '如：场景 / 人物 / 悬念',
+      'form.status': '状态',
+      'form.tags': '标签',
+      'form.tagsHint': '用逗号或换行分隔，例如：反转, 群像',
+      'form.sourceSection': '来源信息',
+      'form.sourceTitle': '书名 / 作品',
+      'form.sourceAuthor': '作者',
+      'form.sourceLocation': '章节 / 页码 / 位置',
+      'form.sourceNote': '来源备注',
+      'form.breakdownSection': '场景拆解',
+      'form.breakdownHint': '可选；哪一项有想法就写哪一项',
+      'form.goal': '目标',
+      'form.obstacle': '阻碍',
+      'form.cost': '代价',
+      'form.informationGap': '信息差',
+      'form.emotionalBeat': '情绪节拍',
+      'form.technique': '可借鉴技法',
+      'form.variation': '自己的变体',
+      'form.variationPlaceholder': '如果换到自己的故事里，可以怎样改写？',
+      'form.excerpt': '短摘句（可选）',
+      'form.excerptPlaceholder': '一句原文摘录',
+      'header.import': '导入 TXT',
+      'import.title': '导入 TXT',
+      'import.back': '返回素材库',
+      'import.file': 'TXT 文件',
+      'import.fileHint': '支持 UTF-8 / GBK / UTF-16 编码；原始文件会保存在当前工作区根目录。',
+      'import.fileChoose': '选择 TXT 文件…',
+      'import.fileNone': '尚未选择文件',
+      'import.bookTitle': '书名',
+      'import.bookTitlePlaceholder': '默认取文件名，可修改',
+      'import.author': '作者（可选）',
+      'import.note': '来源备注（可选）',
+      'import.notePlaceholder': '如：公版书 / 作者授权 / 网上免费公开文本',
+      'import.targets': '导入后生成',
+      'import.cards': '拆书素材卡（进入「待整理」）',
+      'import.skill': '写作 skill（可点名调用）',
+      'import.skillHint': 'skill 以原书书名为标题；DSH 调用名只支持小写英文/数字/连字符，中文书名自动转拼音。skill 会包含语言风格和「大纲结构」（卷/阶段划分、主线升级阶梯、套路组合顺序）两部分。拆解的素材卡也会区分全书大纲、卷级套路和场景三层。',
+      'import.confirm': '我确认有权使用这份文本（公版、作者授权或公开许可）。',
+      'import.submit': '提交导入',
+      'import.submitting': '导入中…',
+      'import.error': '导入失败：{message}',
+      'import.needFile': '请选择一个 TXT 文件。',
+      'import.needTarget': '请至少勾选「素材卡」或「skill」中的一项。',
+      'import.needConfirm': '请先确认有权使用这份文本。',
+      'import.needTitle': '请填写书名。',
+      'import.tooLarge': '文件超过 30 MB 上限。',
+      'import.done': '已导入《{title}》。对我说「拆解《{title}》」，我会按提交时的选择生成。',
+      'source.title': '已导入 TXT',
+      'source.pending': '待拆解',
+      'source.processing': '拆解中',
+      'source.done': '已拆解',
+      'source.failed': '失败',
+      'source.cards': '素材卡',
+      'source.skill': 'skill',
+      'source.skillSlug': '调用名：{slug}',
+      'source.cardCount': '已生成 {count} 张卡',
+      'source.hint': '导入后对我说「拆解《书名》」，我会读取文本并按提交时的选项生成。',
+      'header.docHint': '素材文档：{file}',
+      'filter.level': '全部层级',
+      'level.scene': '场景',
+      'level.arc': '卷级套路',
+      'level.book': '全书大纲',
+      'form.level': '层级',
+      'source.copyPrompt': '复制拆解指令',
+      'source.copied': '已复制拆解指令，粘贴到对话框发送即可。',
+      'source.remove': '移除记录',
+      'source.confirmRemove': '确认移除记录',
+      'source.cancelRemove': '取消',
+      'source.removeHint': '移除记录会删除内部阅读副本，但保留根目录原 TXT 和已生成的素材卡。',
+      'filter.scope': '适用题材（全部）',
+      'filter.useCount': '使用次数（全部）',
+      'useFilter.unused': '未用过（0 次）',
+      'useFilter.light': '用过 1–2 次',
+      'useFilter.heavy': '用过 3 次及以上',
+      'filter.rating': '评分（全部）',
+      'filter.ratingUnrated': '只看未评分',
+      'filter.ratingMin': '{n} 星及以上',
+      'sort.updated': '最近更新',
+      'sort.rating': '评分从高到低',
+      'sort.useDesc': '使用次数从多到少',
+      'sort.useAsc': '使用次数从少到多',
+      'filter.sort': '排序',
+      'form.scope': '适用题材',
+      'form.scopePlaceholder': '如：玄幻 / 古言；留空表示通用',
+      'form.scopeHint': '留空表示通用（任何题材都能用）；填具体题材后只在对应题材的书里优先推荐',
+      'form.rating': '评分',
+      'form.ratingNone': '未评分',
+      'form.usageLog': '使用记录（每行一条，格式：第X章｜备注）',
+      'form.usageLogHint': '行数即使用次数；修改这里会同步使用次数。例如：第12章｜当众翻盘',
+      'card.useCount': '使用 {count} 次',
+      'card.rateLabel': '评 {n} 星',
+      'card.rateCancel': '取消评分',
+      'card.rateHint': '点星打分，再点当前星级取消评分',
+      'card.useOnce': '+1 使用',
+      'card.undoUse': '-1',
+      'card.markReady': '标为可用',
+      'header.combo': '组合抽卡',
+      'header.tagMerge': '标签整理',
+      'header.backup': '导出备份',
+      'header.restore': '导入备份',
+      'header.coolAvoid': '避开最近用过',
+      'header.coolChapters': '{n} 章内',
+      'header.coolingHint': '开启后，抽卡（单张与组合）会避开最近 N 章使用过的卡',
+      'inspiration.useForPlan': '复制用卡指令',
+      'inspiration.copySingleMsg': '请结合我当前小说的世界观、人物和上下文，参考这张素材卡给我一个本章方案：标题《{title}》，id={id}，可借鉴技法={technique}',
+      'inspiration.copiedPrompt': '已复制指令，粘贴到对话框发送即可让我按它出方案。',
+      'draw.emptyPool': '当前筛选或「避开最近用过」条件下没有可抽的卡。',
+      'combo.title': '组合灵感（冲突 + 人物 + 钩子）',
+      'combo.slot0': '冲突 / 桥段',
+      'combo.slot1': '人物 / 情绪',
+      'combo.slot2': '钩子 / 转折',
+      'combo.swap': '换这张',
+      'combo.againAll': '整组重抽',
+      'combo.copyAll': '复制这套组合',
+      'combo.close': '收起组合',
+      'combo.prompt': '请结合我当前小说的世界观、人物和章纲，把下面三张素材卡的技法组合成一章的具体方案（先给章纲，不要直接写正文）：\n1.【冲突/桥段】{t1}（id={id1}）：{tech1}\n2.【人物/情绪】{t2}（id={id2}）：{tech2}\n3.【钩子/转折】{t3}（id={id3}）：{tech3}',
+      'tagMerge.title': '标签合并 / 改名',
+      'tagMerge.hint': '勾选要合并的标签（选 1 个即改名，选多个即合并），再填写合并后的目标标签名。',
+      'tagMerge.selectedCount': '已选 {n} 个标签',
+      'tagMerge.targetLabel': '合并为标签名',
+      'tagMerge.targetPlaceholder': '如：当众打脸',
+      'tagMerge.affected': '将影响 {n} 张卡',
+      'tagMerge.submit': '执行合并',
+      'tagMerge.empty': '还没有标签',
+      'tagMerge.needSelection': '请至少勾选一个标签，并填写目标标签名。',
+      'tagMerge.noop': '目标标签与原来的标签一样，不需要合并。',
+      'tagMerge.done': '已处理标签，共更新 {count} 张卡。',
+      'backup.exportDone': '已导出 {count} 张卡的备份文件（保存在下载目录）。',
+      'backup.exportError': '导出备份失败：{message}',
+      'backup.importDone': '合并导入完成：新增 {imported} 张，跳过重复或无效 {skipped} 张。',
+      'backup.importError': '导入备份失败：{message}',
+      'stats.scoreLine': '平均评分 {avg}（已评 {rated} 张）· 未用过 {unused} 张',
+      'stats.levelLine': '全书大纲 {book} · 卷级套路 {arc} · 场景 {scene}',
+    }
+
+    const EN = {
+      'tab.title': 'Novel material library',
+      'guide.description': 'Collect deconstruction cards, import TXT for candidate cards and writing skills, filter and draw inspiration cards',
+      'header.add': 'New card',
+      'header.random': 'Random card',
+      'header.refresh': 'Refresh',
+      'header.count': '{count} cards',
+      'header.workspace': 'Workspace: {title}',
+      'header.fileHint': 'Saved in this workspace at {file}; the session AI can read it directly',
+      'header.results': 'Showing {shown} of {total}',
+      'search.placeholder': 'Search titles, excerpts, techniques, sources…',
+      'filter.type': 'All types',
+      'filter.tag': 'All tags',
+      'filter.status': 'All statuses',
+      'filter.clear': 'Clear filters',
+      'filter.uncategorized': 'Uncategorized',
+      'status.draft': 'Inbox',
+      'status.ready': 'Ready',
+      'status.used': 'Used',
+      'stats.title': 'Type and tag stats',
+      'stats.types': 'Types',
+      'stats.tags': 'Tags',
+      'stats.empty': 'None yet',
+      'stats.statusLine': 'Inbox {draft} · Ready {ready} · Used {used}',
+      'stats.hint': 'Click a type or tag to filter',
+      'card.edit': 'Edit',
+      'card.delete': 'Delete',
+      'card.confirmDelete': 'Confirm delete',
+      'card.cancel': 'Cancel',
+      'card.expand': 'Show details',
+      'card.collapse': 'Hide details',
+      'card.updatedAt': 'Updated {date}',
+      'card.source': 'Source',
+      'card.breakdown': 'Scene breakdown',
+      'card.variation': 'My variation',
+      'card.excerpt': 'Excerpt',
+      'card.tags': 'Tags',
+      'card.sourceTitle': 'Work',
+      'card.sourceAuthor': 'Author',
+      'card.sourceLocation': 'Chapter / location',
+      'card.sourceNote': 'Source note',
+      'card.noDetails': 'No more details yet',
+      'field.goal': 'Goal',
+      'field.obstacle': 'Obstacle',
+      'field.cost': 'Cost',
+      'field.informationGap': 'Information gap',
+      'field.emotionalBeat': 'Emotional beat',
+      'field.technique': 'Technique to borrow',
+      'inspiration.title': 'Inspiration card',
+      'inspiration.again': 'Draw again',
+      'inspiration.close': 'Close',
+      'inspiration.fromFiltered': 'Drawn from the current filtered cards',
+      'inspiration.fromAll': 'Drawn from all cards',
+      'empty.title': 'Your library is empty',
+      'empty.body': 'Record your first deconstruction card with its source, scene breakdown, and your own variation. Then filter by type, tag, and status, or draw a random card for inspiration.',
+      'empty.action': 'Add the first card',
+      'noResults.title': 'No cards match these filters',
+      'noResults.body': 'Try another keyword or clear the filters.',
+      'noResults.clear': 'Clear filters',
+      'loading': 'Loading the material library…',
+      'error.load': 'Could not load the library: {message}',
+      'error.retry': 'Retry',
+      'error.save': 'Could not save: {message}',
+      'error.delete': 'Could not delete: {message}',
+      'error.unknown': 'Unknown error',
+      'form.createTitle': 'New material card',
+      'form.editTitle': 'Edit material card',
+      'form.back': 'Back to library',
+      'form.cancel': 'Cancel',
+      'form.save': 'Save',
+      'form.saving': 'Saving…',
+      'form.title': 'Title',
+      'form.titlePlaceholder': 'Name this material card',
+      'form.titleRequired': 'Enter a title',
+      'form.type': 'Type',
+      'form.typePlaceholder': 'e.g. Scene / Character / Mystery',
+      'form.status': 'Status',
+      'form.tags': 'Tags',
+      'form.tagsHint': 'Separate with commas or new lines, e.g. twist, ensemble',
+      'form.sourceSection': 'Source',
+      'form.sourceTitle': 'Work',
+      'form.sourceAuthor': 'Author',
+      'form.sourceLocation': 'Chapter / page / location',
+      'form.sourceNote': 'Source note',
+      'form.breakdownSection': 'Scene breakdown',
+      'form.breakdownHint': 'Optional; fill only the parts you noticed',
+      'form.goal': 'Goal',
+      'form.obstacle': 'Obstacle',
+      'form.cost': 'Cost',
+      'form.informationGap': 'Information gap',
+      'form.emotionalBeat': 'Emotional beat',
+      'form.technique': 'Technique to borrow',
+      'form.variation': 'My variation',
+      'form.variationPlaceholder': 'How would you adapt this for your own story?',
+      'form.excerpt': 'Short excerpt (optional)',
+      'form.excerptPlaceholder': 'A short quote from the source',
+      'header.import': 'Import TXT',
+      'import.title': 'Import TXT',
+      'import.back': 'Back to library',
+      'import.file': 'TXT file',
+      'import.fileHint': 'UTF-8 / GBK / UTF-16 supported; the original file is kept in the workspace root.',
+      'import.fileChoose': 'Choose a TXT file…',
+      'import.fileNone': 'No file chosen',
+      'import.bookTitle': 'Book title',
+      'import.bookTitlePlaceholder': 'Defaults to the file name',
+      'import.author': 'Author (optional)',
+      'import.note': 'Source note (optional)',
+      'import.notePlaceholder': 'e.g. public domain / author-authorized / free public text',
+      'import.targets': 'Generate on import',
+      'import.cards': 'Deconstruction cards (go to Inbox)',
+      'import.skill': 'Writing skill (explicitly invoked)',
+      'import.skillHint': 'The skill is named after the book. DSH requires a lowercase ASCII kebab-case id, so Chinese titles are transliterated to pinyin; the original title stays in the skill heading and description.',
+      'import.confirm': 'I confirm I have the right to use this text (public domain, author-authorized, or openly licensed).',
+      'import.submit': 'Import',
+      'import.submitting': 'Importing…',
+      'import.error': 'Import failed: {message}',
+      'import.needFile': 'Choose a TXT file first.',
+      'import.needTarget': 'Select at least cards or skill.',
+      'import.needConfirm': 'Confirm you have the right to use this text first.',
+      'import.needTitle': 'Enter a book title.',
+      'import.tooLarge': 'The file exceeds the 30 MB limit.',
+      'import.done': 'Imported {title}. Tell me “拆解《{title}》” to process it with the options you chose.',
+      'source.title': 'Imported TXT',
+      'source.pending': 'Pending',
+      'source.processing': 'Processing',
+      'source.done': 'Done',
+      'source.failed': 'Failed',
+      'source.cards': 'cards',
+      'source.skill': 'skill',
+      'source.skillSlug': 'Invocation name: {slug}',
+      'source.cardCount': '{count} cards generated',
+      'source.hint': 'After importing, tell me “拆解《title》” to generate the selected outputs.',
+      'header.docHint': 'Material document: {file}',
+      'filter.level': 'All levels',
+      'level.scene': 'Scene',
+      'level.arc': 'Arc / volume trope',
+      'level.book': 'Book outline',
+      'form.level': 'Level',
+      'source.copyPrompt': 'Copy deconstruct prompt',
+      'source.copied': 'Prompt copied. Paste it into chat and send to start deconstruction.',
+      'source.remove': 'Remove record',
+      'source.confirmRemove': 'Confirm remove',
+      'source.cancelRemove': 'Cancel',
+      'source.removeHint': 'Removing a source deletes its internal reading copy but keeps the root TXT and generated cards.',
+      'filter.scope': 'Genre / scope (all)',
+      'filter.useCount': 'Usage count (all)',
+      'useFilter.unused': 'Unused (0)',
+      'useFilter.light': 'Used 1–2 times',
+      'useFilter.heavy': 'Used 3+ times',
+      'filter.rating': 'Rating (all)',
+      'filter.ratingUnrated': 'Unrated only',
+      'filter.ratingMin': '{n} stars and up',
+      'sort.updated': 'Recently updated',
+      'sort.rating': 'Rating: high to low',
+      'sort.useDesc': 'Most used first',
+      'sort.useAsc': 'Least used first',
+      'filter.sort': 'Sort',
+      'form.scope': 'Genre / scope',
+      'form.scopePlaceholder': 'e.g. fantasy / comedy; blank = general',
+      'form.scopeHint': 'Blank means general (any genre); a specific genre restricts where it is recommended first.',
+      'form.rating': 'Rating',
+      'form.ratingNone': 'Unrated',
+      'form.usageLog': 'Usage records (one per line: label | note)',
+      'form.usageLogHint': 'Line count sets useCount. Example: Ch.12 | Public reversal',
+      'card.useCount': 'Used {count}x',
+      'card.rateLabel': 'Rate {n} stars',
+      'card.rateCancel': 'Clear rating',
+      'card.rateHint': 'Click a star to rate; click the current star again to clear',
+      'card.useOnce': '+1 use',
+      'card.undoUse': '-1',
+      'card.markReady': 'Mark ready',
+      'header.combo': 'Combo draw',
+      'header.tagMerge': 'Tags',
+      'header.backup': 'Backup',
+      'header.restore': 'Merge backup',
+      'header.coolAvoid': 'Avoid recent',
+      'header.coolChapters': 'last {n} ch.',
+      'header.coolingHint': 'When enabled, random draws skip cards used in the last N chapters',
+      'inspiration.useForPlan': 'Copy prompt',
+      'inspiration.copySingleMsg': 'Using my novel\'s setting and characters, propose a chapter outline inspired by this card: 《{title}》, id={id}, technique={technique}',
+      'inspiration.copiedPrompt': 'Prompt copied. Paste it into chat to get an outline proposal.',
+      'draw.emptyPool': 'No cards available under the current filters or cooling rule.',
+      'combo.title': 'Combo inspiration (conflict + character + hook)',
+      'combo.slot0': 'Conflict / trope',
+      'combo.slot1': 'Character / emotion',
+      'combo.slot2': 'Hook / twist',
+      'combo.swap': 'Swap',
+      'combo.againAll': 'Draw again',
+      'combo.copyAll': 'Copy combo',
+      'combo.close': 'Close',
+      'combo.prompt': 'Combine these three material cards into a chapter outline for my current novel (outline only, no prose yet):\n1. Conflict: {t1} (id={id1}): {tech1}\n2. Character: {t2} (id={id2}): {tech2}\n3. Hook: {t3} (id={id3}): {tech3}',
+      'tagMerge.title': 'Merge / rename tags',
+      'tagMerge.hint': 'Select tags to merge (1 tag = rename, multiple = merge), then enter the target tag name.',
+      'tagMerge.selectedCount': '{n} tags selected',
+      'tagMerge.targetLabel': 'Target tag',
+      'tagMerge.targetPlaceholder': 'e.g. public face-slap',
+      'tagMerge.affected': 'Affects {n} cards',
+      'tagMerge.submit': 'Merge tags',
+      'tagMerge.empty': 'No tags yet',
+      'tagMerge.needSelection': 'Select at least one tag and enter a target tag name.',
+      'tagMerge.noop': 'Target tag is the same as the selected tag; nothing to do.',
+      'tagMerge.done': 'Tags updated on {count} cards.',
+      'backup.exportDone': 'Backup exported ({count} cards, saved to Downloads).',
+      'backup.exportError': 'Backup export failed: {message}',
+      'backup.importDone': 'Backup merged: {imported} added, {skipped} duplicates/invalid skipped.',
+      'backup.importError': 'Backup import failed: {message}',
+      'stats.scoreLine': 'Average rating {avg} ({rated} rated) · Unused {unused}',
+      'stats.levelLine': 'Book outline {book} · Arc {arc} · Scene {scene}',
+    }
+
+    const CSS = `
+.nml-root{--nml-border:var(--dsw-alias-border-l1);--nml-border-strong:var(--dsw-alias-border-l2);--nml-text:var(--dsw-alias-label-primary);--nml-muted:var(--dsw-alias-label-secondary);--nml-accent:var(--dsw-alias-brand-primary);--nml-surface:var(--dsw-alias-bg-layer-1);--nml-surface-2:var(--dsw-alias-bg-layer-2);--nml-hover:color-mix(in srgb,var(--dsw-alias-label-primary) 7%,transparent);--nml-accent-soft:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent);display:flex;flex:1 1 auto;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:hidden;box-sizing:border-box;color:var(--nml-text);background:var(--dsw-alias-bg-base);font-size:13px;line-height:1.5}
+.nml-root *,.nml-root *::before,.nml-root *::after{box-sizing:border-box}
+.nml-header{display:flex;flex:none;flex-direction:column;gap:6px;padding:12px 12px 10px;border-bottom:1px solid var(--nml-border);background:var(--dsw-alias-bg-base)}
+.nml-title-row{display:flex;align-items:center;gap:8px;min-width:0}
+.nml-title{flex:1 1 auto;min-width:0;margin:0;font-size:15px;font-weight:600;line-height:1.3;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.nml-count{flex:none;padding:1px 8px;border-radius:999px;background:var(--nml-surface-2);color:var(--nml-muted);font-size:11px;line-height:1.6;font-variant-numeric:tabular-nums}
+.nml-workspace{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px;color:var(--nml-muted)}
+.nml-actions{display:flex;flex-wrap:wrap;gap:6px}
+.nml-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;padding:4px 10px;border:1px solid var(--nml-border);border-radius:8px;background:var(--nml-surface);color:var(--nml-text);font:inherit;font-size:12px;line-height:1.3;white-space:nowrap;cursor:pointer;transition:background .12s ease,border-color .12s ease}
+.nml-btn:focus-visible{outline:2px solid var(--nml-accent);outline-offset:1px}
+.nml-btn:disabled{opacity:.45;cursor:not-allowed}
+.nml-btn-primary{background:var(--nml-accent);border-color:transparent;color:var(--dsw-alias-bg-base)}
+.nml-btn-danger{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,var(--nml-border))}
+.nml-btn-ghost{min-height:24px;padding:2px 6px;background:transparent;border-color:transparent;color:var(--nml-muted)}
+.nml-btn-small{min-height:24px;padding:2px 8px;font-size:11px}
+.nml-icon-btn{display:inline-flex;flex:none;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--nml-muted);font:inherit;font-size:11px;line-height:1;cursor:pointer}
+.nml-icon-btn:focus-visible{outline:2px solid var(--nml-accent);outline-offset:1px}
+.nml-icon-btn:disabled{opacity:.45;cursor:not-allowed}
+@media (hover:hover){.nml-btn:hover:not(:disabled){background:var(--nml-hover);border-color:var(--nml-border-strong)}.nml-btn-primary:hover:not(:disabled){background:var(--nml-accent);border-color:transparent;filter:brightness(1.08)}.nml-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}.nml-icon-btn:hover:not(:disabled){background:var(--nml-hover);color:var(--nml-text)}}
+.nml-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:10px 12px 24px}
+.nml-input,.nml-select,.nml-textarea{width:100%;min-width:0;padding:6px 8px;border:1px solid var(--nml-border);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--nml-text);font:inherit;font-size:12px;line-height:1.45;outline:none}
+.nml-input::placeholder,.nml-textarea::placeholder{color:var(--nml-muted);opacity:.85}
+.nml-input:focus,.nml-select:focus,.nml-textarea:focus{border-color:var(--nml-accent);box-shadow:0 0 0 2px var(--nml-accent-soft)}
+.nml-textarea{min-height:56px;resize:vertical}
+.nml-select{padding-right:4px}
+.nml-search{width:100%;padding:7px 10px}
+.nml-toolbar{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+.nml-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.nml-filter-note{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;font-size:11px;color:var(--nml-muted)}
+.nml-stats{margin-bottom:10px;overflow:hidden;border:1px solid var(--nml-border);border-radius:10px;background:var(--nml-surface)}
+.nml-stats>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;font-size:12px;font-weight:600;cursor:pointer;list-style:none;user-select:none}
+.nml-stats>summary::-webkit-details-marker{display:none}
+.nml-stats-arrow{color:var(--nml-muted);font-size:10px;transition:transform .12s ease}
+.nml-stats[open] .nml-stats-arrow{transform:rotate(180deg)}
+.nml-stats-body{display:flex;flex-direction:column;gap:8px;padding:0 10px 10px}
+.nml-stats-status{padding:6px 8px;border-radius:7px;background:var(--nml-surface-2);font-size:11px;color:var(--nml-muted)}
+.nml-stats-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.nml-stats-col-title{margin:0 0 4px;font-size:11px;font-weight:600;color:var(--nml-muted)}
+.nml-stat-list{display:flex;flex-direction:column;gap:1px;min-width:0}
+.nml-stat-row{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;min-width:0;padding:3px 5px;border:0;border-radius:6px;background:transparent;color:var(--nml-text);font:inherit;font-size:12px;text-align:left;cursor:pointer}
+.nml-stat-row:focus-visible{outline:2px solid var(--nml-accent);outline-offset:-1px}
+.nml-stat-row[aria-pressed='true']{background:var(--nml-accent-soft);color:var(--nml-accent)}
+.nml-stat-label{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.nml-stat-count{flex:none;color:var(--nml-muted);font-variant-numeric:tabular-nums}
+.nml-stat-row[aria-pressed='true'] .nml-stat-count{color:inherit}
+.nml-stats-hint{margin:0;font-size:11px;color:var(--nml-muted)}
+@media (hover:hover){.nml-stat-row:hover{background:var(--nml-hover)}}
+.nml-list{display:flex;flex-direction:column;gap:8px}
+.nml-card{min-width:0;padding:10px;border:1px solid var(--nml-border);border-radius:10px;background:var(--nml-surface)}
+.nml-card-head{display:flex;align-items:flex-start;gap:4px}
+.nml-card-title{flex:1 1 auto;min-width:0;margin:0;font-size:13px;font-weight:600;line-height:1.45;overflow-wrap:anywhere}
+.nml-badges{display:flex;flex-wrap:wrap;gap:4px;min-width:0;margin-top:6px}
+.nml-badge{display:inline-flex;align-items:center;max-width:100%;padding:1px 7px;border:1px solid transparent;border-radius:999px;background:var(--nml-surface-2);color:var(--nml-muted);font:inherit;font-size:11px;line-height:1.55;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+button.nml-badge{cursor:pointer}
+button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offset:1px}
+.nml-badge-type{background:var(--nml-accent-soft);color:var(--nml-accent)}
+.nml-badge-draft{color:var(--dsw-alias-state-warn-primary)}
+.nml-badge-ready{color:var(--dsw-alias-state-success-primary)}
+.nml-badge-used{color:var(--dsw-alias-state-idle-primary)}
+.nml-source-line{margin-top:6px;font-size:11px;color:var(--nml-muted);overflow-wrap:anywhere}
+.nml-excerpt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin:6px 0 0;padding:4px 8px;border-left:2px solid var(--nml-border-strong);color:var(--nml-muted);font-size:12px;font-style:italic;white-space:pre-wrap;overflow-wrap:anywhere}
+.nml-card-footer{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:8px}
+.nml-card-date{flex:1 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px;color:var(--nml-muted)}
+.nml-card-actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.nml-detail{display:flex;flex-direction:column;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--nml-border)}
+.nml-detail-section{display:flex;flex-direction:column;gap:4px}
+.nml-detail-title{margin:0;font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--nml-muted)}
+.nml-kv{display:grid;grid-template-columns:64px minmax(0,1fr);gap:4px 8px;margin:0;font-size:12px}
+.nml-kv dt{color:var(--nml-muted)}
+.nml-kv dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.nml-detail-text{margin:0;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.nml-quote{margin:0;padding:6px 9px;border-left:2px solid var(--nml-border-strong);border-radius:0 6px 6px 0;background:var(--nml-surface-2);font-size:12px;font-style:italic;white-space:pre-wrap;overflow-wrap:anywhere}
+.nml-inspiration{margin-bottom:10px;padding:10px;border:1px solid var(--nml-accent);border-radius:12px;background:var(--nml-accent-soft)}
+.nml-inspiration-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;margin-bottom:6px}
+.nml-inspiration-title{display:inline-flex;align-items:center;gap:5px;margin:0;font-size:12px;font-weight:700;color:var(--nml-accent)}
+.nml-inspiration-hint{font-size:11px;color:var(--nml-muted)}
+.nml-inspiration-name{margin:0;font-size:14px;font-weight:600;line-height:1.45;overflow-wrap:anywhere}
+.nml-inspiration-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.nml-editor{display:flex;flex:1 1 auto;flex-direction:column;min-height:0}
+.nml-editor-head{display:flex;flex:none;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--nml-border)}
+.nml-editor-title{margin:0;font-size:14px;font-weight:600}
+.nml-editor-scroll{display:flex;flex:1 1 auto;flex-direction:column;gap:10px;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:12px}
+.nml-editor-footer{display:flex;flex:none;justify-content:flex-end;gap:8px;padding:10px 12px;border-top:1px solid var(--nml-border);background:var(--dsw-alias-bg-base)}
+.nml-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.nml-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.nml-label{font-size:12px;font-weight:600;color:var(--nml-text)}
+.nml-required{margin-left:2px;color:var(--dsw-alias-state-error-primary)}
+.nml-hint{margin:0;font-size:11px;line-height:1.45;color:var(--nml-muted)}
+.nml-section-title{display:flex;align-items:center;gap:6px;margin:4px 0 0;padding-top:10px;border-top:1px solid var(--nml-border);font-size:12px;font-weight:700}
+.nml-section-title::before{content:'';width:3px;height:12px;border-radius:2px;background:var(--nml-accent)}
+.nml-error{padding:8px 10px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,var(--nml-border));border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);color:var(--dsw-alias-state-error-primary);font-size:12px;overflow-wrap:anywhere}
+.nml-state{display:flex;flex-direction:column;align-items:center;gap:10px;padding:28px 14px;text-align:center;color:var(--nml-muted)}
+.nml-state-title{margin:0;font-size:14px;font-weight:600;color:var(--nml-text)}
+.nml-state-body{margin:0;max-width:34em;font-size:12px;line-height:1.6}
+.nml-empty-icon{color:var(--nml-accent);opacity:.85}
+.nml-spinner{width:18px;height:18px;border:2px solid var(--nml-border-strong);border-top-color:var(--nml-accent);border-radius:50%;animation:nml-spin .8s linear infinite}
+.nml-file-hint{margin:12px 0 0;font-size:11px;line-height:1.45;color:var(--nml-muted);overflow-wrap:anywhere}
+.nml-import-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.nml-import-file{font-size:12px;color:var(--nml-muted);overflow-wrap:anywhere;min-width:0}
+.nml-check{display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.45;cursor:pointer}
+.nml-check input{flex:none;margin:3px 0 0}
+.nml-notice{margin-bottom:10px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-success-primary) 40%,var(--nml-border));border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 8%,transparent);color:var(--dsw-alias-state-success-primary);font-size:12px;overflow-wrap:anywhere}
+.nml-sources{margin-bottom:10px;overflow:hidden;border:1px solid var(--nml-border);border-radius:10px;background:var(--nml-surface)}
+.nml-sources>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;font-size:12px;font-weight:600;cursor:pointer;list-style:none;user-select:none}
+.nml-sources>summary::-webkit-details-marker{display:none}
+.nml-sources-body{display:flex;flex-direction:column;gap:6px;padding:0 10px 10px}
+.nml-source-item{display:flex;flex-direction:column;gap:3px;padding:7px 8px;border-radius:8px;background:var(--nml-surface-2)}
+.nml-source-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.nml-source-name{font-size:12px;font-weight:600;overflow-wrap:anywhere}
+.nml-source-meta{font-size:11px;color:var(--nml-muted);overflow-wrap:anywhere}
+.nml-stars{display:inline-flex;align-items:center;gap:0}
+.nml-star{border:0;background:transparent;padding:1px 2px;font-size:13px;line-height:1.2;cursor:pointer;color:var(--nml-muted)}
+.nml-star-on{color:var(--dsw-alias-state-warn-primary)}
+.nml-card-meta-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;font-size:11px;color:var(--nml-muted)}
+.nml-tools-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.nml-cool{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--nml-muted);margin-left:auto}
+.nml-cool .nml-select{width:auto;padding:2px 4px;font-size:11px}
+.nml-combo{display:flex;flex-direction:column;gap:8px;margin-bottom:10px;padding:10px;border:1px solid var(--nml-accent);border-radius:12px;background:var(--nml-accent-soft)}
+.nml-combo-slot{padding:8px;border:1px solid var(--nml-border);border-radius:9px;background:var(--nml-surface)}
+.nml-combo-label{font-size:11px;font-weight:700;color:var(--nml-accent);margin-bottom:4px}
+@keyframes nml-spin{to{transform:rotate(360deg)}}
+@media (max-width:340px){.nml-stats-columns{grid-template-columns:1fr}.nml-form-grid{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){.nml-spinner{animation:none}}
+`
+
+    function isRecord(value) {
+      return typeof value === 'object' && value !== null && !Array.isArray(value)
+    }
+
+    function stringValue(value) {
+      return typeof value === 'string' ? value : ''
+    }
+
+    function errorText(error, fallback) {
+      if (isRecord(error) && typeof error.message === 'string' && error.message !== '') return error.message
+      return fallback
+    }
+
+    function normalizeCard(raw) {
+      const value = isRecord(raw) ? raw : {}
+      const source = isRecord(value.source) ? value.source : {}
+      const breakdown = isRecord(value.breakdown) ? value.breakdown : {}
+      const usageLog = Array.isArray(value.usageLog)
+        ? value.usageLog.map(entry => {
+            if (typeof entry === 'string') return { label: entry, at: '', note: '' }
+            const item = isRecord(entry) ? entry : {}
+            return { label: stringValue(item.label), at: stringValue(item.at), note: stringValue(item.note) }
+          }).filter(entry => entry.label !== '')
+        : []
+      const ratingNum = Number(value.rating)
+      const useNum = Number(value.useCount)
+      return {
+        id: stringValue(value.id),
+        title: stringValue(value.title),
+        type: stringValue(value.type),
+        level: LEVELS.includes(value.level) ? value.level : 'scene',
+        tags: Array.isArray(value.tags) ? value.tags.filter(tag => typeof tag === 'string') : [],
+        status: STATUSES.includes(value.status) ? value.status : 'ready',
+        rating: Number.isFinite(ratingNum) ? Math.max(0, Math.min(5, Math.round(ratingNum))) : 0,
+        useCount: Number.isFinite(useNum) ? Math.max(0, Math.round(useNum)) : usageLog.length,
+        usageLog,
+        scope: stringValue(value.scope).trim(),
+        source: {
+          title: stringValue(source.title),
+          author: stringValue(source.author),
+          location: stringValue(source.location),
+          note: stringValue(source.note),
+        },
+        breakdown: {
+          goal: stringValue(breakdown.goal),
+          obstacle: stringValue(breakdown.obstacle),
+          cost: stringValue(breakdown.cost),
+          informationGap: stringValue(breakdown.informationGap),
+          emotionalBeat: stringValue(breakdown.emotionalBeat),
+          technique: stringValue(breakdown.technique),
+        },
+        variation: stringValue(value.variation),
+        excerpt: stringValue(value.excerpt),
+        createdAt: stringValue(value.createdAt),
+        updatedAt: stringValue(value.updatedAt),
+      }
+    }
+
+    function cardSearchText(card, t) {
+      return [
+        card.title,
+        card.type,
+        card.scope,
+        t('level.' + card.level),
+        t('status.' + card.status),
+        ...card.tags,
+        card.source.title,
+        card.source.author,
+        card.source.location,
+        card.source.note,
+        card.breakdown.goal,
+        card.breakdown.obstacle,
+        card.breakdown.cost,
+        card.breakdown.informationGap,
+        card.breakdown.emotionalBeat,
+        card.breakdown.technique,
+        card.variation,
+        card.excerpt,
+      ].join('\n').toLowerCase()
+    }
+
+    const CN_DIGITS = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }
+
+    function chineseNumberToInt(str) {
+      let total = 0
+      let section = 0
+      let number = 0
+      for (const ch of str) {
+        if (Object.prototype.hasOwnProperty.call(CN_DIGITS, ch)) {
+          number = CN_DIGITS[ch]
+        } else if (ch === '十' || ch === '百' || ch === '千') {
+          const unit = ch === '十' ? 10 : ch === '百' ? 100 : 1000
+          section += (number === 0 ? 1 : number) * unit
+          number = 0
+        } else if (ch === '万') {
+          total += (section + number || 1) * 10000
+          section = 0
+          number = 0
+        } else {
+          return 0
+        }
+      }
+      return total + section + number
+    }
+
+    function chapterNumberFromLabel(label) {
+      const str = String(label || '')
+      const mCn = str.match(/第\s*([零〇一二三四五六七八九十百千万两]+)\s*[章节回]/)
+      if (mCn) {
+        const n = chineseNumberToInt(mCn[1])
+        return n > 0 ? n : 0
+      }
+      const mAr = str.match(/第\s*(\d{1,5})\s*[章节回]/) || str.match(/(\d{1,5})/)
+      if (mAr) {
+        const n = Number(mAr[1])
+        return n > 0 ? n : 0
+      }
+      return 0
+    }
+
+    function globalMaxUsedChapter(cards) {
+      let max = 0
+      for (const card of cards) {
+        for (const entry of (Array.isArray(card.usageLog) ? card.usageLog : [])) {
+          const n = chapterNumberFromLabel(entry.label)
+          if (n > max) max = n
+        }
+      }
+      return max
+    }
+
+    function isCardInCooling(card, globalMaxChapter, windowChapters) {
+      if (!Array.isArray(card.usageLog) || card.usageLog.length === 0) {
+        return false
+      }
+      let ownMax = 0
+      for (const entry of card.usageLog) {
+        const n = chapterNumberFromLabel(entry.label)
+        if (n > ownMax) ownMax = n
+      }
+      if (globalMaxChapter > 0 && ownMax > 0) {
+        return ownMax >= globalMaxChapter - windowChapters + 1
+      }
+      // Fallback for labels without chapter numbers (e.g. 手动记录): last 7 days.
+      const lastAt = Date.parse(card.usageLog[card.usageLog.length - 1].at)
+      return !Number.isNaN(lastAt) && (Date.now() - lastAt) < 7 * 24 * 3600 * 1000
+    }
+
+    function cardMatchesSlot(card, slotIndex) {
+      const haystack = (String(card.type || '') + ' ' + (card.tags || []).join(' ') + ' ' + String(card.breakdown?.technique || '')).toLowerCase()
+      const has = words => words.some(w => haystack.includes(w))
+      if (slotIndex === 0) {
+        return card.level === 'scene' || has(['桥段', '场景', '冲突', '反转', '动作', '套路', '冲突升级'])
+      }
+      if (slotIndex === 1) {
+        return has(['人物', '动机', '关系', '情绪', '心理', '性格', '感情', '女主', '男主', '配角'])
+      }
+      return has(['钩子', '悬念', '转折', '伏笔', '结尾', '留白', '章末'])
+    }
+
+    function randomFrom(list) {
+      if (list.length === 0) return null
+      return list[Math.floor(Math.random() * list.length)]
+    }
+
+    function pickComboSlot(basePool, slotIndex, excludeIds) {
+      const notExcluded = basePool.filter(c => !excludeIds.includes(c.id))
+      if (notExcluded.length === 0) return null
+      const typed = notExcluded.filter(c => cardMatchesSlot(c, slotIndex))
+      if (typed.length > 0) return randomFrom(typed)
+      return randomFrom(notExcluded)
+    }
+
+    async function copyTextToClipboard(textValue) {
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(textValue)
+          return true
+        }
+      } catch (_err) {
+        // Fall through to textarea fallback.
+      }
+      try {
+        const area = document.createElement('textarea')
+        area.value = textValue
+        area.style.position = 'fixed'
+        area.style.opacity = '0'
+        document.body.appendChild(area)
+        area.select()
+        const ok = document.execCommand('copy')
+        document.body.removeChild(area)
+        return ok
+      } catch (_err2) {
+        return false
+      }
+    }
+
+    function Stars({ value, t, busy, onRate }) {
+      const rating = typeof value === 'number' ? value : 0
+      return h('span', { className: 'nml-stars', title: t('card.rateHint') },
+        [1, 2, 3, 4, 5].map(n => h('button', {
+          key: n,
+          type: 'button',
+          className: 'nml-star' + (n <= rating ? ' nml-star-on' : ''),
+          'aria-label': n === rating ? t('card.rateCancel') : t('card.rateLabel', { n }),
+          disabled: busy,
+          onClick: () => onRate(n === rating ? 0 : n),
+        }, n <= rating ? '★' : '☆'))
+      )
+    }
+
+    function normalizeSourceRecord(raw) {
+      const value = isRecord(raw) ? raw : {}
+      return {
+        id: stringValue(value.id),
+        title: stringValue(value.title),
+        author: stringValue(value.author),
+        note: stringValue(value.note),
+        fileName: stringValue(value.fileName),
+        originalPath: stringValue(value.originalPath),
+        textPath: stringValue(value.textPath),
+        encoding: stringValue(value.encoding),
+        bytes: typeof value.bytes === 'number' ? value.bytes : 0,
+        charCount: typeof value.charCount === 'number' ? value.charCount : 0,
+        importedAt: stringValue(value.importedAt),
+        status: stringValue(value.status) || 'pending',
+        generateCards: value.generateCards !== false,
+        generateSkill: value.generateSkill !== false,
+        skillTitle: stringValue(value.skillTitle),
+        skillSlug: stringValue(value.skillSlug),
+        skillPath: stringValue(value.skillPath),
+        cardCount: typeof value.cardCount === 'number' ? value.cardCount : 0,
+      }
+    }
+
+    function readFileAsDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result || ''))
+        reader.onerror = () => reject(reader.error || new Error('read failed'))
+        reader.readAsDataURL(file)
+      })
+    }
+
+    function ImportForm({ t, busy, error, onCancel, onSubmit }) {
+      const [fileName, setFileName] = useState('')
+      const [contentBase64, setContentBase64] = useState('')
+      const [fileBytes, setFileBytes] = useState(0)
+      const [title, setTitle] = useState('')
+      const [author, setAuthor] = useState('')
+      const [note, setNote] = useState('')
+      const [wantCards, setWantCards] = useState(true)
+      const [wantSkill, setWantSkill] = useState(true)
+      const [confirmed, setConfirmed] = useState(false)
+      const [localError, setLocalError] = useState(null)
+      const fileRef = useRef(null)
+
+      const pickFile = async event => {
+        const file = event.target.files && event.target.files[0]
+        if (!file) return
+        setLocalError(null)
+        if (file.size > 30 * 1024 * 1024) {
+          setLocalError(t('import.tooLarge'))
+          return
+        }
+        try {
+          const dataUrl = await readFileAsDataUrl(file)
+          const comma = dataUrl.indexOf(',')
+          if (comma < 0) throw new Error('invalid data url')
+          setContentBase64(dataUrl.slice(comma + 1))
+          setFileBytes(file.size)
+          setFileName(file.name)
+          setTitle(previous => previous.trim() !== '' ? previous : file.name.replace(/\.[^.]+$/, ''))
+        } catch (err) {
+          setLocalError(t('import.error', { message: errorText(err, t('error.unknown')) }))
+        }
+      }
+
+      const submit = event => {
+        event.preventDefault()
+        if (busy) return
+        if (contentBase64 === '') {
+          setLocalError(t('import.needFile'))
+          return
+        }
+        if (title.trim() === '') {
+          setLocalError(t('import.needTitle'))
+          return
+        }
+        if (!wantCards && !wantSkill) {
+          setLocalError(t('import.needTarget'))
+          return
+        }
+        if (!confirmed) {
+          setLocalError(t('import.needConfirm'))
+          return
+        }
+        setLocalError(null)
+        onSubmit({
+          fileName,
+          title: title.trim(),
+          author: author.trim(),
+          note: note.trim(),
+          contentBase64,
+          options: { cards: wantCards, skill: wantSkill },
+        })
+      }
+
+      return h('form', { className: 'nml-editor', onSubmit: submit, noValidate: true },
+        h('div', { className: 'nml-editor-head' },
+          h('button', { type: 'button', className: 'nml-icon-btn', disabled: busy, 'aria-label': t('import.back'), title: t('import.back'), onClick: onCancel }, '←'),
+          h('h2', { className: 'nml-editor-title' }, t('import.title'))
+        ),
+        h('div', { className: 'nml-editor-scroll' },
+          localError !== null ? h('div', { className: 'nml-error', role: 'alert' }, localError) : null,
+          error !== null ? h('div', { className: 'nml-error', role: 'alert' }, error) : null,
+          h('div', { className: 'nml-field' },
+            h('span', { className: 'nml-label' }, t('import.file')),
+            h('div', { className: 'nml-import-row' },
+              h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: () => { if (fileRef.current) fileRef.current.click() } }, t('import.fileChoose')),
+              h('span', { className: 'nml-import-file' }, fileName === '' ? t('import.fileNone') : fileName + ' · ' + Math.max(1, Math.round(fileBytes / 1024)) + ' KB')
+            ),
+            h('input', { ref: fileRef, type: 'file', accept: '.txt,text/plain', style: { display: 'none' }, onChange: pickFile }),
+            h('span', { className: 'nml-hint' }, t('import.fileHint'))
+          ),
+          h('label', { className: 'nml-field' },
+            h('span', { className: 'nml-label' }, t('import.bookTitle')),
+            h('input', { className: 'nml-input', type: 'text', value: title, placeholder: t('import.bookTitlePlaceholder'), maxLength: 200, onChange: event => setTitle(event.target.value) })
+          ),
+          h('label', { className: 'nml-field' },
+            h('span', { className: 'nml-label' }, t('import.author')),
+            h('input', { className: 'nml-input', type: 'text', value: author, maxLength: 120, onChange: event => setAuthor(event.target.value) })
+          ),
+          h('label', { className: 'nml-field' },
+            h('span', { className: 'nml-label' }, t('import.note')),
+            h('textarea', { className: 'nml-textarea', rows: 2, value: note, placeholder: t('import.notePlaceholder'), maxLength: 2000, onChange: event => setNote(event.target.value) })
+          ),
+          h('h3', { className: 'nml-section-title' }, t('import.targets')),
+          h('label', { className: 'nml-check' },
+            h('input', { type: 'checkbox', checked: wantCards, onChange: event => setWantCards(event.target.checked) }),
+            h('span', null, t('import.cards'))
+          ),
+          h('label', { className: 'nml-check' },
+            h('input', { type: 'checkbox', checked: wantSkill, onChange: event => setWantSkill(event.target.checked) }),
+            h('span', null, t('import.skill'))
+          ),
+          h('p', { className: 'nml-hint' }, t('import.skillHint')),
+          h('label', { className: 'nml-check' },
+            h('input', { type: 'checkbox', checked: confirmed, onChange: event => setConfirmed(event.target.checked) }),
+            h('span', null, t('import.confirm'))
+          )
+        ),
+        h('div', { className: 'nml-editor-footer' },
+          h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: onCancel }, t('form.cancel')),
+          h('button', { type: 'submit', className: 'nml-btn nml-btn-primary', disabled: busy }, busy ? t('import.submitting') : t('import.submit'))
+        )
+      )
+    }
+
+    function SourcesPanel({ t, sources, busy, confirmingId, copiedId, onCopy, onRequestRemove, onConfirmRemove, onCancelRemove }) {
+      if (sources.length === 0) return null
+      return h('details', { className: 'nml-sources' },
+        h('summary', null,
+          h('span', null, t('source.title') + ' (' + sources.length + ')'),
+          h('span', { 'aria-hidden': true }, '▾')
+        ),
+        h('div', { className: 'nml-sources-body' },
+          sources.map(source => {
+            const targets = [source.generateCards ? t('source.cards') : '', source.generateSkill ? t('source.skill') : ''].filter(Boolean).join(' + ')
+            return h('div', { key: source.id, className: 'nml-source-item' },
+              h('div', { className: 'nml-source-head' },
+                h('span', { className: 'nml-source-name' }, source.title || source.fileName || t('source.title')),
+                h('span', { className: 'nml-badge' }, t('source.' + (source.status || 'pending')))
+              ),
+              h('span', { className: 'nml-source-meta' }, targets + (source.cardCount > 0 ? ' · ' + t('source.cardCount', { count: source.cardCount }) : '')),
+              source.generateSkill && source.skillSlug ? h('span', { className: 'nml-source-meta' }, t('source.skillSlug', { slug: source.skillSlug })) : null,
+              h('span', { className: 'nml-source-meta' }, source.originalPath || ''),
+              h('div', { className: 'nml-card-actions' },
+                h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => onCopy(source) }, t('source.copyPrompt')),
+                confirmingId === source.id
+                  ? h(Fragment, null,
+                      h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-danger', disabled: busy, onClick: () => onConfirmRemove(source.id) }, t('source.confirmRemove')),
+                      h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: onCancelRemove }, t('source.cancelRemove'))
+                    )
+                  : h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-danger', disabled: busy, onClick: () => onRequestRemove(source.id) }, t('source.remove'))
+              ),
+              confirmingId === source.id ? h('span', { className: 'nml-hint' }, t('source.removeHint')) : null
+            )
+          }),
+          h('p', { className: 'nml-hint' }, t('source.hint'))
+        )
+      )
+    }
+
+    function parseTags(value) {
+      const tags = []
+      for (const part of String(value).split(/[,，、;；\n]/)) {
+        const tag = part.trim().replace(/^#+/, '')
+        if (tag !== '' && !tags.includes(tag)) tags.push(tag)
+      }
+      return tags
+    }
+
+    function emptyDraft() {
+      return {
+        title: '',
+        type: '',
+        level: 'scene',
+        status: 'ready',
+        scope: '',
+        rating: '0',
+        usageText: '',
+        tags: '',
+        sourceTitle: '',
+        sourceAuthor: '',
+        sourceLocation: '',
+        sourceNote: '',
+        goal: '',
+        obstacle: '',
+        cost: '',
+        informationGap: '',
+        emotionalBeat: '',
+        technique: '',
+        variation: '',
+        excerpt: '',
+      }
+    }
+
+    function draftFromCard(card) {
+      if (card === null || card === undefined) return emptyDraft()
+      const source = isRecord(card.source) ? card.source : {}
+      const breakdown = isRecord(card.breakdown) ? card.breakdown : {}
+      return {
+        title: card.title || '',
+        type: card.type || '',
+        level: LEVELS.includes(card.level) ? card.level : 'scene',
+        status: STATUSES.includes(card.status) ? card.status : 'ready',
+        scope: card.scope || '',
+        rating: String(typeof card.rating === 'number' ? card.rating : 0),
+        usageText: (Array.isArray(card.usageLog) ? card.usageLog : [])
+          .map(entry => (entry.note ? entry.label + '｜' + entry.note : entry.label))
+          .join('\n'),
+        tags: Array.isArray(card.tags) ? card.tags.join(', ') : '',
+        sourceTitle: source.title || '',
+        sourceAuthor: source.author || '',
+        sourceLocation: source.location || '',
+        sourceNote: source.note || '',
+        goal: breakdown.goal || '',
+        obstacle: breakdown.obstacle || '',
+        cost: breakdown.cost || '',
+        informationGap: breakdown.informationGap || '',
+        emotionalBeat: breakdown.emotionalBeat || '',
+        technique: breakdown.technique || '',
+        variation: card.variation || '',
+        excerpt: card.excerpt || '',
+      }
+    }
+
+    function buildDraft(form) {
+      const usageLog = String(form.usageText || '')
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean)
+        .map(line => {
+          const parts = line.split(/[｜|]/)
+          return { label: parts[0].trim().slice(0, 80), at: new Date().toISOString(), note: parts.slice(1).join('｜').trim().slice(0, 300) }
+        })
+        .filter(entry => entry.label !== '')
+        .slice(-50)
+      return {
+        title: form.title.trim(),
+        type: form.type.trim(),
+        level: LEVELS.includes(form.level) ? form.level : 'scene',
+        tags: parseTags(form.tags),
+        status: STATUSES.includes(form.status) ? form.status : 'ready',
+        scope: form.scope.trim(),
+        rating: Number(form.rating) || 0,
+        usageLog,
+        useCount: usageLog.length,
+        source: {
+          title: form.sourceTitle.trim(),
+          author: form.sourceAuthor.trim(),
+          location: form.sourceLocation.trim(),
+          note: form.sourceNote.trim(),
+        },
+        breakdown: {
+          goal: form.goal.trim(),
+          obstacle: form.obstacle.trim(),
+          cost: form.cost.trim(),
+          informationGap: form.informationGap.trim(),
+          emotionalBeat: form.emotionalBeat.trim(),
+          technique: form.technique.trim(),
+        },
+        variation: form.variation.trim(),
+        excerpt: form.excerpt.trim(),
+      }
+    }
+
+    function formatDate(value) {
+      const time = Date.parse(value)
+      if (Number.isNaN(time)) return ''
+      try {
+        return new Date(time).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+      } catch (_error) {
+        return new Date(time).toLocaleDateString()
+      }
+    }
+
+    function NovelIcon({ size = 18 }) {
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 36 36',
+        fill: 'none',
+        'aria-hidden': true,
+        focusable: 'false',
+        style: { display: 'block', flex: 'none' },
+      },
+        h('path', { d: 'M18 11.1C15.6 9.5 12.7 8.8 9.2 9c-.9 0-1.7.8-1.7 1.7v13.6c0 1 .9 1.8 1.9 1.7 3-.1 5.8.6 8.6 2.1V11.1Z', fill: '#2E6F8E' }),
+        h('path', { d: 'M18 11.1c2.4-1.6 5.3-2.3 8.8-2.1.9 0 1.7.8 1.7 1.7v13.6c0 1-.9 1.8-1.9 1.7-3-.1-5.8.6-8.6 2.1V11.1Z', fill: '#4F9BBB' }),
+        h('path', { d: 'M18 11.1v16.5', stroke: '#1F546E', strokeWidth: 1.4, strokeLinecap: 'round' }),
+        h('path', { d: 'M23.6 9.4h4.2v8.9l-2.1-1.7-2.1 1.7V9.4Z', fill: '#D99A3D' }),
+        h('path', { d: 'M10.2 15.2c1.6.1 2.6.5 3.4 1.1M10.2 19.1c1.6.1 2.6.5 3.4 1.1', stroke: '#8FC4D9', strokeWidth: 1.2, strokeLinecap: 'round' }),
+        h('path', { d: 'M30.2 5.2c.2 1.6.8 2.2 2.4 2.4-1.6.2-2.2.8-2.4 2.4-.2-1.6-.8-2.2-2.4-2.4 1.6-.2 2.2-.8 2.4-2.4Z', fill: '#E0A548' })
+      )
+    }
+
+    function autoOpenCurrentSession(ctx, kind) {
+      let stopped = false
+      let timer = null
+      let unsubscribe = null
+      let attempts = 0
+      const cleanup = () => {
+        stopped = true
+        if (timer !== null) {
+          clearTimeout(timer)
+          timer = null
+        }
+        if (unsubscribe !== null) {
+          const stop = unsubscribe
+          unsubscribe = null
+          stop()
+        }
+      }
+      const attempt = () => {
+        if (stopped) return
+        const mounted = ctx.sidebarRight.mounted.getSnapshot()
+        if (mounted === undefined) {
+          if (unsubscribe === null) {
+            unsubscribe = ctx.sidebarRight.mounted.subscribe(() => {
+              attempts = 0
+              attempt()
+            })
+          }
+          return
+        }
+        const exists = ctx.sidebarRight.openTabs.getSnapshot().some(tab => tab.sessionId === mounted && tab.kind === kind)
+        if (exists) {
+          cleanup()
+          return
+        }
+        try {
+          ctx.sidebarRight.openTab(kind)
+          cleanup()
+        } catch (error) {
+          attempts += 1
+          if (attempts > 20) {
+            console.warn('[novel-materials] could not open the right-sidebar tab automatically:', error)
+            cleanup()
+            return
+          }
+          timer = setTimeout(() => {
+            timer = null
+            attempt()
+          }, 150)
+        }
+      }
+      attempt()
+      return cleanup
+    }
+
+    function CardDetails({ card, t }) {
+      const sourceRows = [
+        [t('card.sourceTitle'), card.source.title],
+        [t('card.sourceAuthor'), card.source.author],
+        [t('card.sourceLocation'), card.source.location],
+        [t('card.sourceNote'), card.source.note],
+      ].filter(row => row[1] !== '')
+      const breakdownRows = [
+        [t('field.goal'), card.breakdown.goal],
+        [t('field.obstacle'), card.breakdown.obstacle],
+        [t('field.cost'), card.breakdown.cost],
+        [t('field.informationGap'), card.breakdown.informationGap],
+        [t('field.emotionalBeat'), card.breakdown.emotionalBeat],
+        [t('field.technique'), card.breakdown.technique],
+      ].filter(row => row[1] !== '')
+      const hasAny = sourceRows.length > 0 || breakdownRows.length > 0 || card.variation !== '' || card.excerpt !== ''
+      if (!hasAny) {
+        return h('div', { className: 'nml-detail' }, h('p', { className: 'nml-hint' }, t('card.noDetails')))
+      }
+      const definitionList = rows => h('dl', { className: 'nml-kv' }, rows.flatMap(([label, value]) => [
+        h('dt', { key: 'dt:' + label }, label),
+        h('dd', { key: 'dd:' + label }, value),
+      ]))
+      return h('div', { className: 'nml-detail' },
+        sourceRows.length > 0
+          ? h('section', { className: 'nml-detail-section' },
+              h('h4', { className: 'nml-detail-title' }, t('card.source')),
+              definitionList(sourceRows))
+          : null,
+        breakdownRows.length > 0
+          ? h('section', { className: 'nml-detail-section' },
+              h('h4', { className: 'nml-detail-title' }, t('card.breakdown')),
+              definitionList(breakdownRows))
+          : null,
+        card.variation !== ''
+          ? h('section', { className: 'nml-detail-section' },
+              h('h4', { className: 'nml-detail-title' }, t('card.variation')),
+              h('p', { className: 'nml-detail-text' }, card.variation))
+          : null,
+        card.excerpt !== ''
+          ? h('section', { className: 'nml-detail-section' },
+              h('h4', { className: 'nml-detail-title' }, t('card.excerpt')),
+              h('blockquote', { className: 'nml-quote' }, card.excerpt))
+          : null
+      )
+    }
+
+    function QuickRatingRow({ card, t, busy, onRate, onUseCount }) {
+      const useCount = typeof card.useCount === 'number' ? card.useCount : 0
+      return h('div', { className: 'nml-card-meta-row' },
+        h(Stars, { value: card.rating, t, busy, onRate: rating => onRate(card.id, rating) }),
+        h('span', { className: 'nml-card-date' }, t('card.useCount', { count: useCount })),
+        h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-ghost', disabled: busy, title: t('card.useOnce'), onClick: () => onUseCount(card.id, 1) }, t('card.useOnce')),
+        useCount > 0
+          ? h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-ghost', disabled: busy, title: t('card.undoUse'), onClick: () => onUseCount(card.id, -1) }, t('card.undoUse'))
+          : null
+      )
+    }
+
+    function CardItem({ card, t, busy, confirming, onEdit, onRequestDelete, onConfirmDelete, onCancelDelete, onTypeClick, onTagClick, onScopeClick, onRate, onUseCount, onQuickStatus }) {
+      const [open, setOpen] = useState(false)
+      const status = STATUSES.includes(card.status) ? card.status : 'ready'
+      const level = LEVELS.includes(card.level) ? card.level : 'scene'
+      const sourceLine = [card.source.title, card.source.author, card.source.location].filter(Boolean).join(' · ')
+      const date = formatDate(card.updatedAt)
+      return h('article', { className: 'nml-card', role: 'listitem' },
+        h('div', { className: 'nml-card-head' },
+          h('h3', { className: 'nml-card-title' }, card.title),
+          h('button', {
+            type: 'button',
+            className: 'nml-icon-btn',
+            'aria-expanded': open,
+            'aria-label': open ? t('card.collapse') : t('card.expand'),
+            title: open ? t('card.collapse') : t('card.expand'),
+            onClick: () => setOpen(value => !value),
+          }, open ? '▴' : '▾')
+        ),
+        h('div', { className: 'nml-badges' },
+          card.type !== t('level.' + level) ? h('span', { className: 'nml-badge' }, t('level.' + level)) : null,
+          h('button', {
+            type: 'button',
+            className: 'nml-badge nml-badge-type',
+            title: t('filter.type'),
+            onClick: () => onTypeClick(card.type || ''),
+          }, card.type || t('filter.uncategorized')),
+          h('span', { className: 'nml-badge nml-badge-' + status }, t('status.' + status)),
+          card.scope !== ''
+            ? h('button', { type: 'button', className: 'nml-badge', title: t('filter.scope'), onClick: () => onScopeClick(card.scope) }, card.scope)
+            : null,
+          card.tags.map(tag => h('button', {
+            key: tag,
+            type: 'button',
+            className: 'nml-badge',
+            title: '#' + tag,
+            onClick: () => onTagClick(tag),
+          }, '#' + tag))
+        ),
+        sourceLine !== '' ? h('div', { className: 'nml-source-line' }, sourceLine) : null,
+        h(QuickRatingRow, { card, t, busy, onRate, onUseCount }),
+        !open && card.excerpt !== '' ? h('blockquote', { className: 'nml-excerpt' }, card.excerpt) : null,
+        open ? h(CardDetails, { card, t }) : null,
+        h('div', { className: 'nml-card-footer' },
+          date !== '' ? h('span', { className: 'nml-card-date' }, t('card.updatedAt', { date })) : h('span', { className: 'nml-card-date' }),
+          h('div', { className: 'nml-card-actions' },
+            confirming
+              ? h(Fragment, null,
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-danger', disabled: busy, onClick: () => onConfirmDelete(card.id) }, t('card.confirmDelete')),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: onCancelDelete }, t('card.cancel')))
+              : h(Fragment, null,
+                  status !== 'ready'
+                    ? h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => onQuickStatus(card.id, 'ready') }, t('card.markReady'))
+                    : null,
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => onEdit(card) }, t('card.edit')),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-danger', disabled: busy, onClick: () => onRequestDelete(card.id) }, t('card.delete')))
+          )
+        )
+      )
+    }
+
+    function InspirationCard({ card, t, fromFiltered, onAgain, onClose, againDisabled, busy, onRate, onUseCount, onCopyPlan, onQuickStatus }) {
+      const status = STATUSES.includes(card.status) ? card.status : 'ready'
+      return h('section', { className: 'nml-inspiration', 'aria-label': t('inspiration.title') },
+        h('div', { className: 'nml-inspiration-head' },
+          h('h3', { className: 'nml-inspiration-title' }, h('span', { 'aria-hidden': true }, '✦'), t('inspiration.title')),
+          h('span', { className: 'nml-inspiration-hint' }, fromFiltered ? t('inspiration.fromFiltered') : t('inspiration.fromAll'))
+        ),
+        h('p', { className: 'nml-inspiration-name' }, card.title),
+        h('div', { className: 'nml-badges' },
+          h('span', { className: 'nml-badge nml-badge-type' }, card.type || t('filter.uncategorized')),
+          h('span', { className: 'nml-badge nml-badge-' + status }, t('status.' + status)),
+          card.scope !== '' ? h('span', { className: 'nml-badge' }, card.scope) : null,
+          card.tags.map(tag => h('span', { key: tag, className: 'nml-badge' }, '#' + tag))
+        ),
+        h(QuickRatingRow, { card, t, busy, onRate, onUseCount }),
+        h(CardDetails, { card, t }),
+        h('div', { className: 'nml-inspiration-actions' },
+          h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: againDisabled, onClick: onAgain }, t('inspiration.again')),
+          h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-primary', disabled: busy, onClick: onCopyPlan }, t('inspiration.useForPlan')),
+          status !== 'ready'
+            ? h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => onQuickStatus(card.id, 'ready') }, t('card.markReady'))
+            : null,
+          h('button', { type: 'button', className: 'nml-btn nml-btn-small', onClick: onClose }, t('inspiration.close'))
+        )
+      )
+    }
+
+    function ComboPanel({ t, slots, busy, poolSize, hintText, onSwap, onAgainAll, onCopyAll, onClose, onRate, onUseCount }) {
+      const available = slots.filter(Boolean).length
+      return h('section', { className: 'nml-combo', 'aria-label': t('combo.title') },
+        h('div', { className: 'nml-inspiration-head' },
+          h('h3', { className: 'nml-inspiration-title' }, h('span', { 'aria-hidden': true }, '✦'), t('combo.title')),
+          h('span', { className: 'nml-inspiration-hint' }, hintText || '')
+        ),
+        slots.map((card, idx) => h('div', { key: 'combo-slot-' + idx, className: 'nml-combo-slot' },
+          h('div', { className: 'nml-combo-label' }, t('combo.slot' + idx)),
+          card === null
+            ? h('p', { className: 'nml-hint' }, t('draw.emptyPool'))
+            : h(Fragment, null,
+                h('p', { className: 'nml-inspiration-name', style: { margin: '0 0 4px' } }, card.title),
+                h('div', { className: 'nml-badges' },
+                  h('span', { className: 'nml-badge nml-badge-type' }, card.type || t('filter.uncategorized')),
+                  card.scope !== '' ? h('span', { className: 'nml-badge' }, card.scope) : null,
+                  card.tags.slice(0, 4).map(tag => h('span', { key: tag, className: 'nml-badge' }, '#' + tag))
+                ),
+                h(QuickRatingRow, { card, t, busy, onRate, onUseCount }),
+                card.breakdown.technique !== ''
+                  ? h('p', { className: 'nml-detail-text', style: { marginTop: '4px' } },
+                      h('strong', null, t('field.technique') + '：'), card.breakdown.technique)
+                  : null,
+                card.variation !== '' ? h('p', { className: 'nml-hint', style: { marginTop: '4px' } }, card.variation) : null,
+                h('div', { style: { marginTop: '6px' } },
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || poolSize < 2, onClick: () => onSwap(idx) }, t('combo.swap'))
+                )
+              )
+        )),
+        h('div', { className: 'nml-inspiration-actions' },
+          h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || poolSize === 0, onClick: onAgainAll }, t('combo.againAll')),
+          h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-primary', disabled: busy || available === 0, onClick: onCopyAll }, t('combo.copyAll')),
+          h('button', { type: 'button', className: 'nml-btn nml-btn-small', onClick: onClose }, t('combo.close'))
+        )
+      )
+    }
+
+    function TagMergeForm({ t, cards, tagCounts, busy, error, onCancel, onSubmit }) {
+      const [selected, setSelected] = useState([])
+      const [target, setTarget] = useState('')
+      const [localError, setLocalError] = useState(null)
+      const toggle = tag => setSelected(prev => prev.includes(tag) ? prev.filter(x => x !== tag) : [...prev, tag])
+      const affected = cards.filter(card => Array.isArray(card.tags) && card.tags.some(tag => selected.includes(tag))).length
+      const submit = event => {
+        event.preventDefault()
+        if (busy) return
+        if (selected.length === 0 || target.trim() === '') {
+          setLocalError(t('tagMerge.needSelection'))
+          return
+        }
+        if (selected.length === 1 && selected[0] === target.trim().replace(/^#+/, '')) {
+          setLocalError(t('tagMerge.noop'))
+          return
+        }
+        setLocalError(null)
+        onSubmit(selected, target.trim().replace(/^#+/, ''))
+      }
+      return h('form', { className: 'nml-editor', onSubmit: submit, noValidate: true },
+        h('div', { className: 'nml-editor-head' },
+          h('button', { type: 'button', className: 'nml-icon-btn', disabled: busy, 'aria-label': t('form.back'), title: t('form.back'), onClick: onCancel }, '←'),
+          h('h2', { className: 'nml-editor-title' }, t('tagMerge.title'))
+        ),
+        h('div', { className: 'nml-editor-scroll' },
+          localError !== null ? h('div', { className: 'nml-error', role: 'alert' }, localError) : null,
+          error !== null ? h('div', { className: 'nml-error', role: 'alert' }, error) : null,
+          h('p', { className: 'nml-hint' }, t('tagMerge.hint')),
+          tagCounts.length === 0
+            ? h('p', { className: 'nml-hint' }, t('tagMerge.empty'))
+            : h('div', { className: 'nml-stat-list' },
+                tagCounts.map(([tag, count]) => h('label', { key: 'tm:' + tag, className: 'nml-check' },
+                  h('input', { type: 'checkbox', checked: selected.includes(tag), onChange: () => toggle(tag) }),
+                  h('span', null, '#' + tag + ' (' + count + ')')
+                ))
+              ),
+          h('label', { className: 'nml-field' },
+            h('span', { className: 'nml-label' }, t('tagMerge.targetLabel')),
+            h('input', { className: 'nml-input', type: 'text', value: target, placeholder: t('tagMerge.targetPlaceholder'), maxLength: 40, onChange: e => setTarget(e.target.value) })
+          ),
+          h('p', { className: 'nml-hint' },
+            t('tagMerge.selectedCount', { n: selected.length }) + ' · ' + t('tagMerge.affected', { n: affected })
+          )
+        ),
+        h('div', { className: 'nml-editor-footer' },
+          h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: onCancel }, t('form.cancel')),
+          h('button', { type: 'submit', className: 'nml-btn nml-btn-primary', disabled: busy || selected.length === 0 || target.trim() === '' }, t('tagMerge.submit'))
+        )
+      )
+    }
+
+    function StatsPanel({ t, cards, typeCounts, tagCounts, statusCounts, typeFilter, tagFilter, onToggleType, onToggleTag }) {
+      const ratedCards = cards.filter(card => card.rating > 0)
+      const avgRating = ratedCards.length > 0
+        ? (ratedCards.reduce((sum, card) => sum + card.rating, 0) / ratedCards.length).toFixed(1)
+        : '0.0'
+      const unusedCount = cards.filter(card => (card.useCount || 0) === 0).length
+      const levelCounts = {
+        book: cards.filter(card => card.level === 'book').length,
+        arc: cards.filter(card => card.level === 'arc').length,
+        scene: cards.filter(card => card.level === 'scene').length,
+      }
+      const typeList = typeCounts.length === 0
+        ? h('p', { className: 'nml-hint' }, t('stats.empty'))
+        : h('div', { className: 'nml-stat-list' }, typeCounts.map(([key, count]) => h('button', {
+            key: 'stat-type:' + key,
+            type: 'button',
+            className: 'nml-stat-row',
+            'aria-pressed': typeFilter === 't:' + key,
+            onClick: () => onToggleType(key),
+          }, h('span', { className: 'nml-stat-label' }, key || t('filter.uncategorized')), h('span', { className: 'nml-stat-count' }, String(count)))))
+      const tagList = tagCounts.length === 0
+        ? h('p', { className: 'nml-hint' }, t('stats.empty'))
+        : h('div', { className: 'nml-stat-list' }, tagCounts.map(([tag, count]) => h('button', {
+            key: 'stat-tag:' + tag,
+            type: 'button',
+            className: 'nml-stat-row',
+            'aria-pressed': tagFilter === 'g:' + tag,
+            onClick: () => onToggleTag(tag),
+          }, h('span', { className: 'nml-stat-label' }, '#' + tag), h('span', { className: 'nml-stat-count' }, String(count)))))
+      return h('details', { className: 'nml-stats' },
+        h('summary', null,
+          h('span', null, t('stats.title')),
+          h('span', { className: 'nml-stats-arrow', 'aria-hidden': true }, '▾')
+        ),
+        h('div', { className: 'nml-stats-body' },
+          h('div', { className: 'nml-stats-status' }, t('stats.statusLine', {
+            draft: statusCounts.draft,
+            ready: statusCounts.ready,
+            used: statusCounts.used,
+          })),
+          h('div', { className: 'nml-stats-status' }, t('stats.scoreLine', { avg: avgRating, rated: ratedCards.length, unused: unusedCount })),
+          h('div', { className: 'nml-stats-status' }, t('stats.levelLine', levelCounts)),
+          h('div', { className: 'nml-stats-columns' },
+            h('div', null, h('h3', { className: 'nml-stats-col-title' }, t('stats.types')), typeList),
+            h('div', null, h('h3', { className: 'nml-stats-col-title' }, t('stats.tags')), tagList)
+          ),
+          h('p', { className: 'nml-stats-hint' }, t('stats.hint'))
+        )
+      )
+    }
+
+    function CardForm({ t, mode, initialCard, busy, error, typeOptions, scopeOptions, onCancel, onSubmit }) {
+      const [form, setForm] = useState(() => draftFromCard(initialCard))
+      const [localError, setLocalError] = useState(null)
+      const setField = name => event => {
+        const value = event.target.value
+        setForm(previous => ({ ...previous, [name]: value }))
+        if (name === 'title' && localError !== null) setLocalError(null)
+      }
+      const submit = event => {
+        event.preventDefault()
+        if (busy) return
+        if (form.title.trim() === '') {
+          setLocalError(t('form.titleRequired'))
+          return
+        }
+        onSubmit(buildDraft(form))
+      }
+      const keyDown = event => {
+        if (event.key === 'Escape' && !busy && !(event.nativeEvent && event.nativeEvent.isComposing)) {
+          event.preventDefault()
+          event.stopPropagation()
+          onCancel()
+        }
+      }
+      const field = (label, control, options = {}) => h('label', { className: 'nml-field' },
+        h('span', { className: 'nml-label' },
+          label,
+          options.required ? h('span', { className: 'nml-required', 'aria-hidden': true }, '*') : null
+        ),
+        control,
+        options.hint ? h('span', { className: 'nml-hint' }, options.hint) : null
+      )
+      const textInput = (name, placeholder, maxLength) => h('input', {
+        className: 'nml-input',
+        type: 'text',
+        value: form[name],
+        placeholder,
+        maxLength,
+        onChange: setField(name),
+        autoFocus: name === 'title',
+        required: name === 'title',
+      })
+      const textArea = (name, rows, maxLength, placeholder) => h('textarea', {
+        className: 'nml-textarea',
+        rows,
+        value: form[name],
+        placeholder,
+        maxLength,
+        onChange: setField(name),
+      })
+      return h('form', { className: 'nml-editor', onSubmit: submit, onKeyDown: keyDown, noValidate: true },
+        h('div', { className: 'nml-editor-head' },
+          h('button', { type: 'button', className: 'nml-icon-btn', disabled: busy, 'aria-label': t('form.back'), title: t('form.back'), onClick: onCancel }, '←'),
+          h('h2', { className: 'nml-editor-title' }, mode === 'edit' ? t('form.editTitle') : t('form.createTitle'))
+        ),
+        h('div', { className: 'nml-editor-scroll' },
+          localError !== null ? h('div', { className: 'nml-error', role: 'alert' }, localError) : null,
+          error !== null ? h('div', { className: 'nml-error', role: 'alert' }, error) : null,
+          field(t('form.title'), textInput('title', t('form.titlePlaceholder'), 200), { required: true }),
+          h('div', { className: 'nml-form-grid' },
+            field(t('form.level'), h('select', { className: 'nml-select', value: form.level, onChange: setField('level') },
+              LEVELS.map(level => h('option', { key: level, value: level }, t('level.' + level))))),
+            field(t('form.status'), h('select', { className: 'nml-select', value: form.status, onChange: setField('status') },
+              STATUSES.map(status => h('option', { key: status, value: status }, t('status.' + status)))))
+          ),
+          field(t('form.type'), h('input', {
+            className: 'nml-input',
+            type: 'text',
+            value: form.type,
+            placeholder: t('form.typePlaceholder'),
+            maxLength: 80,
+            list: 'nml-type-options',
+            onChange: setField('type'),
+          })),
+          typeOptions.length > 0
+            ? h('datalist', { id: 'nml-type-options' }, typeOptions.map(option => h('option', { key: option, value: option })))
+            : null,
+          field(t('form.tags'), textInput('tags', '', 600), { hint: t('form.tagsHint') }),
+          h('div', { className: 'nml-form-grid' },
+            field(t('form.rating'), h('select', { className: 'nml-select', value: form.rating, onChange: setField('rating') },
+              [0, 1, 2, 3, 4, 5].map(n => h('option', { key: n, value: String(n) },
+                n === 0 ? t('form.ratingNone') : '★'.repeat(n) + '（' + n + ' 星）')))),
+            field(t('form.scope'), h('input', {
+              className: 'nml-input',
+              type: 'text',
+              value: form.scope,
+              placeholder: t('form.scopePlaceholder'),
+              maxLength: 40,
+              list: 'nml-scope-options',
+              onChange: setField('scope'),
+            }), { hint: t('form.scopeHint') })
+          ),
+          scopeOptions && scopeOptions.length > 0
+            ? h('datalist', { id: 'nml-scope-options' },
+                scopeOptions.filter(s => s !== '').map(s => h('option', { key: 'scope-opt:' + s, value: s })))
+            : null,
+          field(t('form.usageLog'), textArea('usageText', 2, 6000, '第12章｜当众翻盘'), { hint: t('form.usageLogHint') }),
+          h('h3', { className: 'nml-section-title' }, t('form.sourceSection')),
+          field(t('form.sourceTitle'), textInput('sourceTitle', '', 200)),
+          h('div', { className: 'nml-form-grid' },
+            field(t('form.sourceAuthor'), textInput('sourceAuthor', '', 120)),
+            field(t('form.sourceLocation'), textInput('sourceLocation', '', 160))
+          ),
+          field(t('form.sourceNote'), textArea('sourceNote', 2, 2000)),
+          h('h3', { className: 'nml-section-title' }, t('form.breakdownSection')),
+          h('p', { className: 'nml-hint' }, t('form.breakdownHint')),
+          field(t('form.goal'), textArea('goal', 2, 6000)),
+          field(t('form.obstacle'), textArea('obstacle', 2, 6000)),
+          field(t('form.cost'), textArea('cost', 2, 6000)),
+          field(t('form.informationGap'), textArea('informationGap', 2, 6000)),
+          field(t('form.emotionalBeat'), textArea('emotionalBeat', 2, 6000)),
+          field(t('form.technique'), textArea('technique', 3, 6000)),
+          field(t('form.variation'), textArea('variation', 3, 12000, t('form.variationPlaceholder'))),
+          field(t('form.excerpt'), textArea('excerpt', 2, 2000, t('form.excerptPlaceholder')))
+        ),
+        h('div', { className: 'nml-editor-footer' },
+          h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: onCancel }, t('form.cancel')),
+          h('button', { type: 'submit', className: 'nml-btn nml-btn-primary', disabled: busy }, busy ? t('form.saving') : t('form.save'))
+        )
+      )
+    }
+
+    function Title({ t }) {
+      return h('span', {
+        style: { display: 'inline-flex', alignItems: 'center', gap: '5px', minWidth: 0 },
+      },
+        h(NovelIcon, { size: 14 }),
+        h('span', { style: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' } }, t('tab.title'))
+      )
+    }
+
+    return {
+      inject: ['slots', 'locale', 'connection', 'sidebarRight', 'sidebarRightTabs'],
+      apply(ctx) {
+        const KIND = PACKAGE + ':novel-materials'
+        const ID = PACKAGE
+        const t = ctx.locale.bind(NS)
+
+        const call = async (endpoint, payload, signal) => {
+          try {
+            const result = await ctx.connection.rpc.call(CHANNEL, endpoint, payload, signal)
+            if (isRecord(result) && (result.ok === true || result.ok === false)) return result
+            return { ok: false, error: { code: 'novel-materials/transport', message: '' } }
+          } catch (error) {
+            if (isRecord(error) && error.name === 'AbortError') throw error
+            return { ok: false, error: { code: 'novel-materials/transport', message: errorText(error, '') } }
+          }
+        }
+
+        function Body({ sessionId, t }) {
+          const [cards, setCards] = useState([])
+          const [workspace, setWorkspace] = useState(null)
+          const [file, setFile] = useState('')
+          const [docFile, setDocFile] = useState('')
+          const [sources, setSources] = useState([])
+          const [importOpen, setImportOpen] = useState(false)
+          const [importing, setImporting] = useState(false)
+          const [importError, setImportError] = useState(null)
+          const [notice, setNotice] = useState(null)
+          const [loading, setLoading] = useState(true)
+          const [loadError, setLoadError] = useState(null)
+          const [reloadToken, setReloadToken] = useState(0)
+          const [query, setQuery] = useState('')
+          const [typeFilter, setTypeFilter] = useState('')
+          const [tagFilter, setTagFilter] = useState('')
+          const [statusFilter, setStatusFilter] = useState('')
+          const [levelFilter, setLevelFilter] = useState('')
+          const [scopeFilter, setScopeFilter] = useState('')
+          const [useFilter, setUseFilter] = useState('')
+          const [ratingFilter, setRatingFilter] = useState('')
+          const [sortBy, setSortBy] = useState('updated')
+          const [avoidRecent, setAvoidRecent] = useState(false)
+          const [coolChapters, setCoolChapters] = useState(5)
+          const [comboIds, setComboIds] = useState(null)
+          const [tagMergeOpen, setTagMergeOpen] = useState(false)
+          const [tagMergeError, setTagMergeError] = useState(null)
+          const [editing, setEditing] = useState(null)
+          const [inspirationId, setInspirationId] = useState(null)
+          const [confirmingId, setConfirmingId] = useState(null)
+          const [confirmingSourceId, setConfirmingSourceId] = useState(null)
+          const [copiedSourceId, setCopiedSourceId] = useState(null)
+          const [busy, setBusy] = useState(false)
+          const [actionError, setActionError] = useState(null)
+          const scrollRef = useRef(null)
+          const backupInputRef = useRef(null)
+          const quietGuardRef = useRef({})
+          quietGuardRef.current = { editing, importOpen, busy: busy || importing, loading }
+
+          useEffect(() => {
+            setCards([])
+            setWorkspace(null)
+            setFile('')
+            setDocFile('')
+            setSources([])
+            setImportOpen(false)
+            setImporting(false)
+            setImportError(null)
+            setNotice(null)
+            setLoadError(null)
+            setQuery('')
+            setTypeFilter('')
+            setTagFilter('')
+            setStatusFilter('')
+            setLevelFilter('')
+            setScopeFilter('')
+            setUseFilter('')
+            setRatingFilter('')
+            setSortBy('updated')
+            setAvoidRecent(false)
+            setCoolChapters(5)
+            setComboIds(null)
+            setTagMergeOpen(false)
+            setTagMergeError(null)
+            setConfirmingSourceId(null)
+            setCopiedSourceId(null)
+            setEditing(null)
+            setInspirationId(null)
+            setConfirmingId(null)
+            setBusy(false)
+            setActionError(null)
+          }, [sessionId])
+
+          useEffect(() => {
+            let alive = true
+            const controller = new AbortController()
+            setLoading(true)
+            setLoadError(null)
+            if (typeof sessionId !== 'string' || sessionId === '') {
+              setLoading(false)
+              setLoadError(t('error.load', { message: t('error.unknown') }))
+              return () => { alive = false; controller.abort() }
+            }
+            call('load', { sessionId }, controller.signal).then(result => {
+              if (!alive) return
+              if (result.ok) {
+                const value = isRecord(result.value) ? result.value : {}
+                setCards(Array.isArray(value.cards) ? value.cards.map(normalizeCard).filter(card => card.id !== '') : [])
+                setWorkspace(isRecord(value.workspace) ? value.workspace : null)
+                setFile(typeof value.file === 'string' ? value.file : '')
+                setDocFile(typeof value.docFile === 'string' ? value.docFile : '')
+                setSources(Array.isArray(value.sources) ? value.sources.map(normalizeSourceRecord) : [])
+                setLoadError(null)
+              } else {
+                setLoadError(t('error.load', { message: errorText(result.error, t('error.unknown')) }))
+              }
+              setLoading(false)
+            }).catch(error => {
+              if (!alive) return
+              if (isRecord(error) && error.name === 'AbortError') return
+              setLoadError(t('error.load', { message: errorText(error, t('error.unknown')) }))
+              setLoading(false)
+            })
+            return () => { alive = false; controller.abort() }
+          }, [sessionId, reloadToken])
+
+          // Quietly pick up cards written by the session AI (or another tab)
+          // without disturbing an open form or the user's current filters.
+          useEffect(() => {
+            if (typeof sessionId !== 'string' || sessionId === '') return undefined
+            const timer = setInterval(() => {
+              const guard = quietGuardRef.current
+              if (guard.editing !== null || guard.importOpen || guard.busy || guard.loading) return
+              call('load', { sessionId }).then(result => {
+                if (!result.ok) return
+                const value = isRecord(result.value) ? result.value : {}
+                setCards(Array.isArray(value.cards) ? value.cards.map(normalizeCard).filter(card => card.id !== '') : [])
+                setSources(Array.isArray(value.sources) ? value.sources.map(normalizeSourceRecord) : [])
+                if (typeof value.docFile === 'string') setDocFile(value.docFile)
+              }).catch(() => undefined)
+            }, 20000)
+            return () => clearInterval(timer)
+          }, [sessionId])
+
+          const sortedAll = useMemo(() => cards.slice().sort((left, right) => {
+            const leftTime = Date.parse(left.updatedAt)
+            const rightTime = Date.parse(right.updatedAt)
+            return (Number.isNaN(rightTime) ? 0 : rightTime) - (Number.isNaN(leftTime) ? 0 : leftTime)
+          }), [cards])
+
+          const typeCounts = useMemo(() => {
+            const counts = new Map()
+            for (const card of cards) {
+              const key = card.type || ''
+              counts.set(key, (counts.get(key) || 0) + 1)
+            }
+            return Array.from(counts.entries()).sort((left, right) => right[1] - left[1] || String(left[0]).localeCompare(String(right[0])))
+          }, [cards])
+
+          const tagCounts = useMemo(() => {
+            const counts = new Map()
+            for (const card of cards) {
+              for (const tag of card.tags) counts.set(tag, (counts.get(tag) || 0) + 1)
+            }
+            return Array.from(counts.entries()).sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+          }, [cards])
+
+          const statusCounts = useMemo(() => ({
+            draft: cards.filter(card => card.status === 'draft').length,
+            ready: cards.filter(card => card.status === 'ready').length,
+            used: cards.filter(card => card.status === 'used').length,
+          }), [cards])
+
+          const scopeOptions = useMemo(() => {
+            const set = new Set()
+            for (const card of cards) if (card.scope !== '') set.add(card.scope)
+            return Array.from(set).sort((a, b) => a.localeCompare(b))
+          }, [cards])
+
+          const activeFilters = query.trim() !== '' || typeFilter !== '' || tagFilter !== '' || statusFilter !== '' || levelFilter !== ''
+            || scopeFilter !== '' || useFilter !== '' || ratingFilter !== ''
+          const selectedTag = tagFilter.startsWith('g:') ? tagFilter.slice(2) : ''
+
+          const filteredSorted = useMemo(() => {
+            const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+            const list = sortedAll.filter(card => {
+              if (typeFilter !== '' && ('t:' + (card.type || '')) !== typeFilter) return false
+              if (selectedTag !== '' && !card.tags.includes(selectedTag)) return false
+              if (statusFilter !== '' && card.status !== statusFilter) return false
+              if (levelFilter !== '' && card.level !== levelFilter) return false
+              if (scopeFilter !== '' && (card.scope || '通用') !== scopeFilter) return false
+              if (useFilter === 'unused' && card.useCount !== 0) return false
+              if (useFilter === 'light' && !(card.useCount >= 1 && card.useCount <= 2)) return false
+              if (useFilter === 'heavy' && card.useCount < 3) return false
+              if (ratingFilter === 'unrated' && card.rating !== 0) return false
+              if (ratingFilter !== '' && ratingFilter !== 'unrated' && card.rating < Number(ratingFilter)) return false
+              if (terms.length === 0) return true
+              const haystack = cardSearchText(card, t)
+              return terms.every(term => haystack.includes(term))
+            })
+            if (sortBy === 'rating') {
+              return list.slice().sort((a, b) => b.rating - a.rating || (b.useCount || 0) - (a.useCount || 0))
+            }
+            if (sortBy === 'useDesc') return list.slice().sort((a, b) => (b.useCount || 0) - (a.useCount || 0))
+            if (sortBy === 'useAsc') return list.slice().sort((a, b) => (a.useCount || 0) - (b.useCount || 0))
+            return list
+          }, [sortedAll, query, typeFilter, selectedTag, statusFilter, levelFilter, scopeFilter, useFilter, ratingFilter, sortBy, t])
+
+          const inspiration = useMemo(() => {
+            if (inspirationId === null) return null
+            return cards.find(card => card.id === inspirationId) || null
+          }, [cards, inspirationId])
+
+          const comboCards = useMemo(() => {
+            if (!Array.isArray(comboIds)) return null
+            return comboIds.map(id => cards.find(card => card.id === id) || null)
+          }, [cards, comboIds])
+
+          const pool = activeFilters ? filteredSorted : sortedAll
+          const maxUsedChapter = useMemo(() => globalMaxUsedChapter(cards), [cards])
+          const drawPool = useMemo(() => {
+            if (!avoidRecent) return pool
+            return pool.filter(card => !isCardInCooling(card, maxUsedChapter, coolChapters))
+          }, [pool, avoidRecent, maxUsedChapter, coolChapters])
+          const randomDisabled = pool.length === 0 || busy
+          const initialBlocked = cards.length === 0 && (loading || loadError !== null)
+
+          const clearFilters = () => {
+            setQuery('')
+            setTypeFilter('')
+            setTagFilter('')
+            setStatusFilter('')
+            setLevelFilter('')
+            setScopeFilter('')
+            setUseFilter('')
+            setRatingFilter('')
+            setSortBy('updated')
+          }
+          const toggleTypeFilter = key => {
+            const next = 't:' + key
+            setTypeFilter(previous => previous === next ? '' : next)
+          }
+          const toggleTagFilter = tag => {
+            const next = 'g:' + tag
+            setTagFilter(previous => previous === next ? '' : next)
+          }
+          const toggleScopeFilter = scope => {
+            setScopeFilter(previous => previous === scope ? '' : scope)
+          }
+          const scrollToTop = () => {
+            if (scrollRef.current !== null && typeof scrollRef.current.scrollTo === 'function') {
+              scrollRef.current.scrollTo({ top: 0, behavior: 'smooth' })
+            }
+          }
+          const drawInspiration = () => {
+            const currentPool = drawPool
+            if (currentPool.length === 0) {
+              setNotice(t('draw.emptyPool'))
+              return
+            }
+            setNotice(null)
+            setComboIds(null)
+            let index = Math.floor(Math.random() * currentPool.length)
+            if (currentPool.length > 1 && currentPool[index].id === inspirationId) index = (index + 1) % currentPool.length
+            setInspirationId(currentPool[index].id)
+            scrollToTop()
+          }
+          const drawCombo = () => {
+            const currentPool = drawPool
+            if (currentPool.length === 0) {
+              setNotice(t('draw.emptyPool'))
+              return
+            }
+            setNotice(null)
+            setInspirationId(null)
+            const first = pickComboSlot(currentPool, 0, [])
+            const second = pickComboSlot(currentPool, 1, first ? [first.id] : [])
+            const third = pickComboSlot(currentPool, 2, [first, second].filter(Boolean).map(c => c.id))
+            setComboIds([first, second, third].map(c => c ? c.id : ''))
+            scrollToTop()
+          }
+          const swapComboSlot = index => {
+            if (!Array.isArray(comboIds) || drawPool.length === 0) return
+            const others = comboIds.filter((id, i) => i !== index)
+            const picked = pickComboSlot(drawPool, index, others)
+            if (!picked) return
+            const next = comboIds.slice()
+            next[index] = picked.id
+            setComboIds(next)
+          }
+          const startCreate = () => {
+            setActionError(null)
+            setConfirmingId(null)
+            setEditing({ mode: 'create', card: null })
+          }
+          const startEdit = card => {
+            setActionError(null)
+            setConfirmingId(null)
+            setEditing({ mode: 'edit', card })
+          }
+          const cancelEdit = () => {
+            if (!busy) {
+              setEditing(null)
+              setActionError(null)
+            }
+          }
+          const refresh = () => {
+            if (!loading && !busy) setReloadToken(value => value + 1)
+          }
+          const saveCard = async draft => {
+            if (busy) return
+            const mode = editing !== null && editing.mode === 'edit' ? 'edit' : 'create'
+            const editingId = mode === 'edit' && editing !== null && editing.card !== null ? editing.card.id : ''
+            setBusy(true)
+            setActionError(null)
+            try {
+              const result = mode === 'edit'
+                ? await call('update', { sessionId, id: editingId, card: draft })
+                : await call('create', { sessionId, card: draft })
+              if (result.ok) {
+                const saved = normalizeCard(isRecord(result.value) ? result.value.card : {})
+                if (saved.id === '') {
+                  setActionError(t('error.save', { message: t('error.unknown') }))
+                  return
+                }
+                setCards(previous => {
+                  const index = previous.findIndex(card => card.id === saved.id)
+                  if (index === -1) return previous.concat([saved])
+                  const next = previous.slice()
+                  next[index] = saved
+                  return next
+                })
+                setEditing(null)
+                setConfirmingId(null)
+              } else {
+                setActionError(t('error.save', { message: errorText(result.error, t('error.unknown')) }))
+              }
+            } catch (error) {
+              setActionError(t('error.save', { message: errorText(error, t('error.unknown')) }))
+            } finally {
+              setBusy(false)
+            }
+          }
+          const deleteCard = async id => {
+            if (busy) return
+            setBusy(true)
+            setActionError(null)
+            try {
+              const result = await call('delete', { sessionId, id })
+              if (result.ok) {
+                setCards(previous => previous.filter(card => card.id !== id))
+                setInspirationId(previous => previous === id ? null : previous)
+                setConfirmingId(null)
+              } else {
+                setActionError(t('error.delete', { message: errorText(result.error, t('error.unknown')) }))
+              }
+            } catch (error) {
+              setActionError(t('error.delete', { message: errorText(error, t('error.unknown')) }))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const startImport = () => {
+            setActionError(null)
+            setConfirmingId(null)
+            setImportError(null)
+            setImportOpen(true)
+          }
+          const cancelImport = () => {
+            if (importing) return
+            setImportOpen(false)
+            setImportError(null)
+          }
+          const handleImport = async draft => {
+            if (importing) return
+            setImporting(true)
+            setImportError(null)
+            setNotice(null)
+            try {
+              const result = await call('import', { sessionId, ...draft })
+              if (result.ok) {
+                const value = isRecord(result.value) ? result.value : {}
+                const source = normalizeSourceRecord(value.source)
+                setSources(previous => [source, ...previous.filter(item => item.id !== source.id)])
+                if (typeof value.docFile === 'string') setDocFile(value.docFile)
+                setImportOpen(false)
+                setNotice(t('import.done', { title: source.title }))
+              } else {
+                setImportError(t('import.error', { message: errorText(result.error, t('error.unknown')) }))
+              }
+            } catch (error) {
+              setImportError(t('import.error', { message: errorText(error, t('error.unknown')) }))
+            } finally {
+              setImporting(false)
+            }
+          }
+
+          const handleCopySource = async source => {
+            const textToCopy = `请拆解《${source.title}》（来源 id：${source.id}），按我导入时勾选的选项生成。`
+            let okCopy = false
+            try {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(textToCopy)
+                okCopy = true
+              }
+            } catch (_err) {
+              okCopy = false
+            }
+            if (!okCopy) {
+              try {
+                const area = document.createElement('textarea')
+                area.value = textToCopy
+                area.style.position = 'fixed'
+                area.style.opacity = '0'
+                document.body.appendChild(area)
+                area.select()
+                okCopy = document.execCommand('copy')
+                document.body.removeChild(area)
+              } catch (_err2) {
+                okCopy = false
+              }
+            }
+            if (okCopy) {
+              setCopiedSourceId(source.id)
+              setNotice(t('source.copied'))
+              setTimeout(() => setCopiedSourceId(current => current === source.id ? null : current), 8000)
+            } else {
+              setNotice(textToCopy)
+            }
+          }
+
+          const handleRemoveSource = async id => {
+            if (busy) return
+            setBusy(true)
+            setActionError(null)
+            try {
+              const result = await call('deleteSource', { sessionId, id })
+              if (result.ok) {
+                setSources(previous => previous.filter(item => item.id !== id))
+                setConfirmingSourceId(null)
+              } else {
+                setActionError(errorText(result.error, t('error.unknown')))
+              }
+            } catch (error) {
+              setActionError(errorText(error, t('error.unknown')))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const replaceCardInState = savedRaw => {
+            const saved = normalizeCard(savedRaw)
+            if (saved.id !== '') {
+              setCards(previous => previous.map(card => card.id === saved.id ? saved : card))
+            }
+          }
+
+          const handleRate = async (id, rating) => {
+            if (busy) return
+            setBusy(true)
+            setActionError(null)
+            try {
+              const result = await call('patchCard', { sessionId, id, patch: { rating } })
+              if (result.ok && isRecord(result.value)) replaceCardInState(result.value.card)
+              else setActionError(errorText(result.error, t('error.unknown')))
+            } catch (error) {
+              setActionError(errorText(error, t('error.unknown')))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const handleQuickStatus = async (id, status) => {
+            if (busy) return
+            setBusy(true)
+            setActionError(null)
+            try {
+              const result = await call('patchCard', { sessionId, id, patch: { status } })
+              if (result.ok && isRecord(result.value)) replaceCardInState(result.value.card)
+              else setActionError(errorText(result.error, t('error.unknown')))
+            } catch (error) {
+              setActionError(errorText(error, t('error.unknown')))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const handleUseCount = async (id, delta) => {
+            if (busy) return
+            setBusy(true)
+            setActionError(null)
+            try {
+              const result = await call('useCard', { sessionId, id, delta })
+              if (result.ok && isRecord(result.value)) replaceCardInState(result.value.card)
+              else setActionError(errorText(result.error, t('error.unknown')))
+            } catch (error) {
+              setActionError(errorText(error, t('error.unknown')))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const handleMergeTags = async (from, to) => {
+            if (busy) return
+            setBusy(true)
+            setTagMergeError(null)
+            try {
+              const result = await call('mergeTags', { sessionId, from, to })
+              if (result.ok && isRecord(result.value)) {
+                const value = result.value
+                if (Array.isArray(value.cards)) setCards(value.cards.map(normalizeCard).filter(card => card.id !== ''))
+                setTagMergeOpen(false)
+                setNotice(t('tagMerge.done', { count: typeof value.changedCount === 'number' ? value.changedCount : 0 }))
+              } else {
+                setTagMergeError(errorText(result.error, t('error.unknown')))
+              }
+            } catch (error) {
+              setTagMergeError(errorText(error, t('error.unknown')))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const handleExportBackup = async () => {
+            if (busy) return
+            setBusy(true)
+            setActionError(null)
+            try {
+              const result = await call('exportBackup', { sessionId })
+              if (!result.ok || !isRecord(result.value)) {
+                setNotice(t('backup.exportError', { message: errorText(result.error, t('error.unknown')) }))
+                return
+              }
+              const payload = result.value
+              const count = Array.isArray(payload.cards) ? payload.cards.length : 0
+              const json = JSON.stringify(payload, null, 2)
+              const blob = new Blob([json], { type: 'application/json;charset=utf-8' })
+              const url = URL.createObjectURL(blob)
+              const stamp = new Date().toISOString().slice(0, 10)
+              const link = document.createElement('a')
+              link.href = url
+              link.download = `小说素材库备份-${stamp}.json`
+              document.body.appendChild(link)
+              link.click()
+              document.body.removeChild(link)
+              setTimeout(() => URL.revokeObjectURL(url), 5000)
+              setNotice(t('backup.exportDone', { count }))
+            } catch (error) {
+              setNotice(t('backup.exportError', { message: errorText(error, t('error.unknown')) }))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const handleRestoreFile = async event => {
+            const input = event.target
+            const file = input && input.files && input.files[0]
+            if (!file || busy) return
+            setBusy(true)
+            setNotice(null)
+            setActionError(null)
+            try {
+              const raw = (await file.text()).replace(/^\uFEFF/, '')
+              const parsed = JSON.parse(raw)
+              const backupCards = Array.isArray(parsed) ? parsed : (isRecord(parsed) && Array.isArray(parsed.cards) ? parsed.cards : null)
+              if (!backupCards) throw new Error('备份文件中没有 cards 数组')
+              const result = await call('importBackup', { sessionId, cards: backupCards })
+              if (result.ok && isRecord(result.value)) {
+                const value = result.value
+                setReloadToken(v => v + 1)
+                setNotice(t('backup.importDone', { imported: value.imported || 0, skipped: value.skipped || 0 }))
+              } else {
+                setNotice(t('backup.importError', { message: errorText(result.error, t('error.unknown')) }))
+              }
+            } catch (error) {
+              setNotice(t('backup.importError', { message: errorText(error, t('error.unknown')) }))
+            } finally {
+              if (input) input.value = ''
+              setBusy(false)
+            }
+          }
+
+          const handleCopySinglePlan = async () => {
+            if (!inspiration) return
+            const promptText = t('inspiration.copySingleMsg', {
+              title: inspiration.title,
+              id: inspiration.id,
+              technique: inspiration.breakdown.technique || inspiration.variation || inspiration.title,
+            })
+            const okCopy = await copyTextToClipboard(promptText)
+            setNotice(okCopy ? t('inspiration.copiedPrompt') : promptText)
+          }
+
+          const handleCopyComboPlan = async () => {
+            const list = Array.isArray(comboCards) ? comboCards : []
+            const at = i => list[i] || null
+            const a = at(0)
+            const b = at(1)
+            const c = at(2)
+            const promptText = t('combo.prompt', {
+              t1: a ? a.title : '（从库里挑）',
+              id1: a ? a.id : '',
+              tech1: a ? (a.breakdown.technique || a.variation || a.title) : '',
+              t2: b ? b.title : '（从库里挑）',
+              id2: b ? b.id : '',
+              tech2: b ? (b.breakdown.technique || b.variation || b.title) : '',
+              t3: c ? c.title : '（从库里挑）',
+              id3: c ? c.id : '',
+              tech3: c ? (c.breakdown.technique || c.variation || c.title) : '',
+            })
+            const okCopy = await copyTextToClipboard(promptText)
+            setNotice(okCopy ? t('inspiration.copiedPrompt') : promptText)
+          }
+
+          if (tagMergeOpen) {
+            return h('div', { className: 'nml-root' },
+              h('style', null, CSS),
+              h(TagMergeForm, {
+                key: 'tag-merge',
+                t,
+                cards,
+                tagCounts,
+                busy,
+                error: tagMergeError,
+                onCancel: () => { if (!busy) { setTagMergeOpen(false); setTagMergeError(null) } },
+                onSubmit: handleMergeTags,
+              })
+            )
+          }
+
+          if (importOpen) {
+            return h('div', { className: 'nml-root' },
+              h('style', null, CSS),
+              h(ImportForm, {
+                key: 'import',
+                t,
+                busy: importing,
+                error: importError,
+                onCancel: cancelImport,
+                onSubmit: handleImport,
+              })
+            )
+          }
+
+          if (editing !== null) {
+            return h('div', { className: 'nml-root' },
+              h('style', null, CSS),
+              h(CardForm, {
+                key: 'editor:' + editing.mode + ':' + (editing.card !== null ? editing.card.id : 'new'),
+                t,
+                mode: editing.mode,
+                initialCard: editing.card,
+                busy,
+                error: actionError,
+                typeOptions: typeCounts.map(([key]) => key).filter(key => key !== ''),
+                scopeOptions,
+                onCancel: cancelEdit,
+                onSubmit: saveCard,
+              })
+            )
+          }
+
+          const header = h('header', { className: 'nml-header' },
+            h('div', { className: 'nml-title-row' },
+              h(NovelIcon, { size: 20 }),
+              h('h2', { className: 'nml-title' }, t('tab.title')),
+              h('span', { className: 'nml-count' }, t('header.count', { count: cards.length }))
+            ),
+            workspace !== null
+              ? h('div', { className: 'nml-workspace', title: workspace.path || '' }, t('header.workspace', { title: workspace.title || workspace.path || '' }))
+              : null,
+            h('div', { className: 'nml-actions' },
+              h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || initialBlocked, onClick: startCreate }, t('header.add')),
+              h('button', { type: 'button', className: 'nml-btn', disabled: loading || busy || importing, onClick: startImport }, t('header.import')),
+              h('button', { type: 'button', className: 'nml-btn', disabled: randomDisabled, title: activeFilters ? t('inspiration.fromFiltered') : t('inspiration.fromAll'), onClick: drawInspiration }, t('header.random')),
+              h('button', { type: 'button', className: 'nml-btn', disabled: randomDisabled, title: t('combo.title'), onClick: drawCombo }, t('header.combo'))
+            ),
+            h('div', { className: 'nml-tools-row' },
+              h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || cards.length === 0, onClick: () => { setTagMergeError(null); setActionError(null); setTagMergeOpen(true) } }, t('header.tagMerge')),
+              h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || cards.length === 0, onClick: handleExportBackup }, t('header.backup')),
+              h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => { if (backupInputRef.current) backupInputRef.current.click() } }, t('header.restore')),
+              h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: loading || busy, onClick: refresh }, t('header.refresh')),
+              h('input', { ref: backupInputRef, type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: handleRestoreFile }),
+              h('label', { className: 'nml-cool', title: t('header.coolingHint') },
+                h('input', { type: 'checkbox', checked: avoidRecent, onChange: event => setAvoidRecent(event.target.checked) }),
+                h('span', null, t('header.coolAvoid'))
+              ),
+              h('select', { className: 'nml-select', style: { width: 'auto', padding: '2px 4px', fontSize: '11px' }, disabled: !avoidRecent, value: String(coolChapters), 'aria-label': t('header.coolAvoid'), onChange: event => setCoolChapters(Number(event.target.value) || 5) },
+                [3, 5, 10].map(n => h('option', { key: n, value: String(n) }, t('header.coolChapters', { n })))
+              )
+            )
+          )
+
+          const toolbar = h('div', { className: 'nml-toolbar' },
+            h('input', {
+              type: 'search',
+              className: 'nml-input nml-search',
+              value: query,
+              placeholder: t('search.placeholder'),
+              'aria-label': t('search.placeholder'),
+              onChange: event => setQuery(event.target.value),
+            }),
+            h('div', { className: 'nml-filters' },
+              h('select', { className: 'nml-select', value: typeFilter, 'aria-label': t('filter.type'), onChange: event => setTypeFilter(event.target.value) },
+                h('option', { value: '' }, t('filter.type')),
+                typeCounts.map(([key, count]) => h('option', { key: 'type:' + key, value: 't:' + key }, (key || t('filter.uncategorized')) + ' (' + count + ')'))
+              ),
+              h('select', { className: 'nml-select', value: tagFilter, 'aria-label': t('filter.tag'), onChange: event => setTagFilter(event.target.value) },
+                h('option', { value: '' }, t('filter.tag')),
+                tagCounts.map(([tag, count]) => h('option', { key: 'tag:' + tag, value: 'g:' + tag }, '#' + tag + ' (' + count + ')'))
+              ),
+              h('select', { className: 'nml-select', value: statusFilter, 'aria-label': t('filter.status'), onChange: event => setStatusFilter(event.target.value) },
+                h('option', { value: '' }, t('filter.status')),
+                STATUSES.map(status => h('option', { key: status, value: status }, t('status.' + status) + ' (' + statusCounts[status] + ')'))
+              ),
+              h('select', { className: 'nml-select', value: levelFilter, 'aria-label': t('filter.level'), onChange: event => setLevelFilter(event.target.value) },
+                h('option', { value: '' }, t('filter.level')),
+                LEVELS.map(level => h('option', { key: level, value: level }, t('level.' + level)))
+              ),
+              h('select', { className: 'nml-select', value: scopeFilter, 'aria-label': t('filter.scope'), onChange: event => setScopeFilter(event.target.value) },
+                h('option', { value: '' }, t('filter.scope')),
+                scopeOptions.map(scope => h('option', { key: 'scope:' + scope, value: scope }, scope))
+              ),
+              h('select', { className: 'nml-select', value: useFilter, 'aria-label': t('filter.useCount'), onChange: event => setUseFilter(event.target.value) },
+                h('option', { value: '' }, t('filter.useCount')),
+                h('option', { value: 'unused' }, t('useFilter.unused')),
+                h('option', { value: 'light' }, t('useFilter.light')),
+                h('option', { value: 'heavy' }, t('useFilter.heavy'))
+              ),
+              h('select', { className: 'nml-select', value: ratingFilter, 'aria-label': t('filter.rating'), onChange: event => setRatingFilter(event.target.value) },
+                h('option', { value: '' }, t('filter.rating')),
+                h('option', { value: 'unrated' }, t('filter.ratingUnrated')),
+                [1, 2, 3, 4, 5].map(n => h('option', { key: n, value: String(n) }, t('filter.ratingMin', { n })))
+              )
+            ),
+            h('div', { className: 'nml-tools-row' },
+              h('span', { className: 'nml-hint' }, t('filter.sort') || '排序'),
+              h('select', { className: 'nml-select', style: { flex: '1 1 auto', width: 'auto' }, value: sortBy, onChange: event => setSortBy(event.target.value), 'aria-label': '排序' },
+                h('option', { value: 'updated' }, t('sort.updated')),
+                h('option', { value: 'rating' }, t('sort.rating')),
+                h('option', { value: 'useDesc' }, t('sort.useDesc')),
+                h('option', { value: 'useAsc' }, t('sort.useAsc'))
+              )
+            ),
+            activeFilters
+              ? h('div', { className: 'nml-filter-note' },
+                  h('span', null, t('header.results', { shown: filteredSorted.length, total: cards.length })),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-ghost', onClick: clearFilters }, t('filter.clear'))
+                )
+              : null
+          )
+
+          let content
+          if (loading && cards.length === 0) {
+            content = h('div', { className: 'nml-state', role: 'status' },
+              h('span', { className: 'nml-spinner', 'aria-hidden': true }),
+              h('span', null, t('loading'))
+            )
+          } else if (loadError !== null && cards.length === 0) {
+            content = h('div', { className: 'nml-state' },
+              h('div', { className: 'nml-error', role: 'alert' }, loadError),
+              h('button', { type: 'button', className: 'nml-btn', onClick: refresh }, t('error.retry'))
+            )
+          } else if (cards.length === 0) {
+            content = h('div', { className: 'nml-state' },
+              h('div', { className: 'nml-empty-icon' }, h(NovelIcon, { size: 44 })),
+              h('h3', { className: 'nml-state-title' }, t('empty.title')),
+              h('p', { className: 'nml-state-body' }, t('empty.body')),
+              h('button', { type: 'button', className: 'nml-btn nml-btn-primary', onClick: startCreate }, t('empty.action'))
+            )
+          } else if (filteredSorted.length === 0) {
+            content = h('div', { className: 'nml-state' },
+              h('h3', { className: 'nml-state-title' }, t('noResults.title')),
+              h('p', { className: 'nml-state-body' }, t('noResults.body')),
+              h('button', { type: 'button', className: 'nml-btn', onClick: clearFilters }, t('noResults.clear'))
+            )
+          } else {
+            content = h('div', { className: 'nml-list', role: 'list' },
+              filteredSorted.map(card => h(CardItem, {
+                key: card.id,
+                card,
+                t,
+                busy,
+                confirming: confirmingId === card.id,
+                onEdit: startEdit,
+                onRequestDelete: id => setConfirmingId(id),
+                onConfirmDelete: deleteCard,
+                onCancelDelete: () => setConfirmingId(null),
+                onTypeClick: toggleTypeFilter,
+                onTagClick: toggleTagFilter,
+                onScopeClick: toggleScopeFilter,
+                onRate: handleRate,
+                onUseCount: handleUseCount,
+                onQuickStatus: handleQuickStatus,
+              }))
+            )
+          }
+
+          return h('div', { className: 'nml-root' },
+            h('style', null, CSS),
+            header,
+            h('div', { className: 'nml-scroll', ref: scrollRef },
+              loadError !== null && cards.length > 0 ? h('div', { className: 'nml-error', role: 'alert' }, loadError) : null,
+              actionError !== null ? h('div', { className: 'nml-error', role: 'alert' }, actionError) : null,
+              notice !== null ? h('div', { className: 'nml-notice', role: 'status' }, notice) : null,
+              inspiration !== null
+                ? h(InspirationCard, {
+                    card: inspiration,
+                    t,
+                    fromFiltered: activeFilters,
+                    againDisabled: randomDisabled,
+                    onAgain: drawInspiration,
+                    onClose: () => setInspirationId(null),
+                    busy,
+                    onRate: handleRate,
+                    onUseCount: handleUseCount,
+                    onCopyPlan: handleCopySinglePlan,
+                    onQuickStatus: handleQuickStatus,
+                  })
+                : null,
+              comboCards !== null
+                ? h(ComboPanel, {
+                    t,
+                    slots: comboCards,
+                    busy,
+                    poolSize: drawPool.length,
+                    hintText: avoidRecent ? (t('header.coolAvoid') + ' ' + t('header.coolChapters', { n: coolChapters })) : (activeFilters ? t('inspiration.fromFiltered') : t('inspiration.fromAll')),
+                    onSwap: swapComboSlot,
+                    onAgainAll: drawCombo,
+                    onCopyAll: handleCopyComboPlan,
+                    onClose: () => setComboIds(null),
+                    onRate: handleRate,
+                    onUseCount: handleUseCount,
+                  })
+                : null,
+              toolbar,
+              h(StatsPanel, {
+                t,
+                cards,
+                typeCounts,
+                tagCounts,
+                statusCounts,
+                typeFilter,
+                tagFilter,
+                onToggleType: toggleTypeFilter,
+                onToggleTag: toggleTagFilter,
+              }),
+              h(SourcesPanel, {
+                t,
+                sources,
+                busy,
+                confirmingId: confirmingSourceId,
+                copiedId: copiedSourceId,
+                onCopy: handleCopySource,
+                onRequestRemove: id => { setActionError(null); setConfirmingSourceId(id) },
+                onConfirmRemove: handleRemoveSource,
+                onCancelRemove: () => setConfirmingSourceId(null),
+              }),
+              content,
+              file !== '' ? h('p', { className: 'nml-file-hint' }, t('header.fileHint', { file })) : null,
+              docFile !== '' ? h('p', { className: 'nml-file-hint' }, t('header.docHint', { file: docFile })) : null
+            )
+          )
+        }
+
+        ctx.effect(() => {
+          const disposeLocale = ctx.locale.register(NS, { zh: ZH, en: EN })
+          const disposeType = ctx.sidebarRightTabs.register({
+            id: ID,
+            kind: KIND,
+            title: () => t('tab.title'),
+            guide: [{
+              id: 'novel-materials',
+              order: 40,
+              title: () => t('tab.title'),
+              description: () => t('guide.description'),
+              icon: NovelIcon,
+            }],
+          })
+          const disposeBody = ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+            name: 'sidebar.right.pane.tab',
+            key: ID,
+            locale: NS,
+          }, Body))
+          const disposeTitle = ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+            name: 'sidebar.right.pane.tab.title',
+            key: ID,
+            locale: NS,
+          }, Title))
+          const stopAutoOpen = autoOpenCurrentSession(ctx, KIND)
+          return () => {
+            stopAutoOpen()
+            const openTabs = ctx.sidebarRight.openTabs.getSnapshot()
+            for (const tab of openTabs) {
+              if (tab.kind !== KIND) continue
+              try {
+                ctx.sidebarRight.closeIn(tab.sessionId, tab.tabId)
+              } catch (error) {
+                console.warn('[novel-materials] could not close its right-sidebar tab:', error)
+              }
+            }
+            disposeTitle()
+            disposeBody()
+            disposeType()
+            disposeLocale()
+          }
+        }, 'novel-materials: right-sidebar tab and registration')
+      },
+    }
+  },
+})

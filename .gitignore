@@ -1,0 +1,27 @@
+# 用户素材与分析缓存：绝不提交
+.dsh/
+小说素材.md
+小说素材_自动生成.md
+
+# 依赖与构建产物
+node_modules/
+coverage/
+
+# 环境变量与本地密钥
+.env
+.env.*
+*.pem
+*.key
+
+# 日志、备份与临时文件
+*.log
+*.tmp
+*.bak
+*.bak-*
+*.swp
+*~
+
+# 操作系统文件
+.DS_Store
+Thumbs.db
+desktop.ini
