@@ -25,3 +25,6 @@ coverage/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 本地测试与验收记录：仅本机保留，不随仓库发布
+docs/uat/

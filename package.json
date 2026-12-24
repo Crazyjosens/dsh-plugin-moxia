@@ -1,24 +1,26 @@
 {
-  "name": "dsh-plugin-novel-materials",
-  "version": "1.2.0",
-  "description": "A right-sidebar novel material library for collecting, filtering, searching, and drawing deconstruction cards from the current workspace.",
+  "name": "dsh-plugin-moxia",
+  "version": "2.0.0",
+  "description": "Moxia (墨匣): a right-sidebar novel creation workspace for DeepSeek Harness. Collect and deconstruct material cards, manage file-first novel projects, run a five-role writing and review workbench, and export TXT, Markdown, DOCX or EPUB3.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Crazyjosens/dsh-plugin-novel-materials.git"
+    "url": "git+https://github.com/Crazyjosens/dsh-plugin-moxia.git"
   },
-  "homepage": "https://github.com/Crazyjosens/dsh-plugin-novel-materials#readme",
+  "homepage": "https://github.com/Crazyjosens/dsh-plugin-moxia#readme",
   "bugs": {
-    "url": "https://github.com/Crazyjosens/dsh-plugin-novel-materials/issues"
+    "url": "https://github.com/Crazyjosens/dsh-plugin-moxia/issues"
   },
   "keywords": [
     "dsh",
     "dsh-plugin",
     "deepseek-harness",
+    "moxia",
     "novel",
     "writing",
     "deconstruction",
     "material-library",
+    "novel-workbench",
     "chinese-web-novel"
   ],
   "engines": {

@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Novel material library",
-    "description": "Adds a Novel material library tab to the right sidebar. Save, edit, delete, filter, and full-text search deconstruction cards by type, tag, and status; draw a random inspiration card; and view type and tag statistics. Cards are stored at .dsh/novel-materials/library.json in the current workspace so the session's AI can read them. Open it from the right-sidebar guide entry, or use the tab opened automatically for the current session."
+    "title": "Moxia",
+    "description": "Adds Moxia, a novel creation workbench, to the right sidebar: collect, filter, search and draw deconstruction cards; import TXT books for three-level cards and writing skills; manage novels with file-first premises, characters, worldbuilding, outlines, immutable draft versions and long-term memory; run a five-role writing, review and continuity-audit workbench; and export accepted chapters as TXT, Markdown, DOCX or EPUB3. All data stays in the current workspace."
   }
 }

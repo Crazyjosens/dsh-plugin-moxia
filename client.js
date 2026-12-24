@@ -1,18 +1,18 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-plugin-novel-materials',
+  id: 'dsh-plugin-moxia',
   factory(require) {
     const React = require('react')
     const h = React.createElement
     const { Fragment, useEffect, useMemo, useRef, useState } = React
 
-    const PACKAGE = 'dsh-plugin-novel-materials'
-    const CHANNEL = '/dsh-plugin-novel-materials'
+    const PACKAGE = 'dsh-plugin-moxia'
+    const CHANNEL = '/dsh-plugin-moxia'
     const NS = 'novelMaterials'
     const STATUSES = ['draft', 'ready', 'used']
     const LEVELS = ['scene', 'arc', 'book']
 
     const ZH = {
-      'tab.title': '小说素材库',
+      'tab.title': '墨匣',
       'studio.tabTitle': '作品管理',
       'guide.description': '积累拆书素材，导入 TXT 生成候选卡与写作 skill，筛选并随机抽取灵感卡',
       'header.add': '新增素材',
@@ -257,7 +257,7 @@ window.__ModuleLoader__.load({
     }
 
     const EN = {
-      'tab.title': 'Novel material library',
+      'tab.title': 'Moxia',
       'studio.tabTitle': 'Novel projects',
       'guide.description': 'Collect deconstruction cards, import TXT for candidate cards and writing skills, filter and draw inspiration cards',
       'header.add': 'New card',
@@ -2385,7 +2385,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               const stamp = new Date().toISOString().slice(0, 10)
               const link = document.createElement('a')
               link.href = url
-              link.download = `小说素材库备份-${stamp}.json`
+      link.download = `墨匣备份-${stamp}.json`
               document.body.appendChild(link)
               link.click()
               document.body.removeChild(link)
@@ -3004,7 +3004,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               h('div', { className: 'nml-state-body' },
                 field('作品目录名（工作区内的文件夹）', textInput(form.newDir, value => setField('newDir', value), '例如：小说1 / 我的新书')),
                 field('书名', textInput(form.newTitle, value => setField('newTitle', value), '作品书名')),
-                field('题材（可选）', textInput(form.newGenre, value => setField('newGenre', value), '例如：古言 / 古言 / 玄幻')),
+                field('题材（可选）', textInput(form.newGenre, value => setField('newGenre', value), '例如：古言 / 现言 / 玄幻')),
                 h('label', { className: 'nml-check' }, h('input', { type: 'checkbox', checked: form.newAdopt === true, onChange: event => setField('newAdopt', event.target.checked) }), h('span', null, '接管/初始化已有兼容目录（不覆盖已有文件）')),
                 h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: createNewProject }, busy ? tt('loading') : '创建/初始化作品'))
               )

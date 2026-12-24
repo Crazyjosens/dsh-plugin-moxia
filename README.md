@@ -1,6 +1,6 @@
-# 小说素材库 · dsh-plugin-novel-materials
+# 墨匣 · dsh-plugin-moxia
 
-一个为 DeepSeek Harness（DSH）打造的右侧边栏插件：积累、筛选、抽取拆书素材卡，把导入的 TXT 拆解成「全书大纲 / 卷级套路 / 场景」三层卡片与可复用的写作 skill，并以 `Chuangzuo.md` 的 MD/CSV 文件布局管理工作、人物、世界观、大纲、正文版本、记忆与专项 Skill。
+**墨匣（Moxia）** 是一个为 DeepSeek Harness（DSH）打造的右侧边栏小说创作工作台：积累、筛选、抽取拆书素材卡，把导入的 TXT 拆解成「全书大纲 / 卷级套路 / 场景」三层卡片与可复用的写作 skill，并以 `Chuangzuo.md` 的 MD/CSV 文件布局管理多部作品的故事内核、人物、世界观、大纲、正文版本、长篇记忆与专项 Skill，提供五角色创作工作台、审稿审计与多种格式导出。
 
 > 所有素材、原书 TXT、分析笔记都只保存在你自己的电脑上。插件不包含任何用户数据，也不附带任何受版权保护的书籍示例。
 
@@ -44,18 +44,18 @@
 
 - **DSH**：在 Windows 上的 DSH `0.3.0-rc.5` 实测可用；`package.json` 声明 `engines.dsh: "^0.3.0-rc.5"`。其他版本尚未验证，升级 DSH 后如遇兼容问题请先提交 issue。
 - **Node.js**：AI 执行拆解时会调用自带的 `library-tool.mjs`、`analyze-text.mjs`，需要 `node` 命令在 PATH 中可用（实测 Node.js 24.12.0）。
-- 运行时依赖仅 `minisearch@7.3.0` 与 `fflate@0.8.2`（均 MIT、纯 JavaScript、无原生模块），安装或更新插件后需在正式仓库目录执行 `npm install --omit=dev`。无需构建步骤；搜索、锁、事务、备份与导出均不访问网络。
+- 运行时依赖仅 `minisearch@7.3.0` 与 `fflate@0.8.2`（均 MIT、纯 JavaScript、无原生模块）。通过 DSH 插件管理器安装时会自动安装这两个依赖；若以本地目录链接方式手动启用，请在仓库目录执行一次 `npm install --omit=dev`。无需构建步骤；搜索、锁、事务、备份、导出与模型调用之外的逻辑均不访问网络。
 
 ## 安装
 
 1. 克隆本仓库到本地任意目录：
 
    ```bash
-   git clone https://github.com/Crazyjosens/dsh-plugin-novel-materials.git
+   git clone https://github.com/Crazyjosens/dsh-plugin-moxia.git
    ```
 
-2. 打开 DSH 的 **插件（Plugins）** 页面，选择 **添加插件（Add plugin）**，选中刚克隆的 `dsh-plugin-novel-materials` 目录（即包含 `package.json` 的那一层）。
-3. 确认插件已启用。右侧边栏会出现「小说素材库」标签页；如果没有立即出现，请新开一个会话或重启 DSH 后再看。
+2. 打开 DSH 的 **插件（Plugins）** 页面，选择 **添加插件（Add plugin）**，选中刚克隆的 `dsh-plugin-moxia` 目录（即包含 `package.json` 的那一层）。
+3. 确认插件已启用。右侧边栏会出现「墨匣」标签页；如果没有立即出现，请新开一个会话或重启 DSH 后再看。
 
 更新时在仓库目录执行 `git pull`，再在 DSH 中重新加载 / 启用该插件即可。停用或移除插件会移除右侧栏标签页、样式和 RPC 通道，但不会删除工作区里的素材卡、来源记录、TXT、分析缓存和自动生成的文档。
 
@@ -63,7 +63,7 @@
 
 ### 手动积累
 
-打开右侧边栏「小说素材库」，点击新增卡片，填写标题、层级、类型、标签与拆解字段即可。所有改动会立即写入当前工作区的 `.dsh/novel-materials/`。
+打开右侧边栏「墨匣」，点击新增卡片，填写标题、层级、类型、标签与拆解字段即可。所有改动会立即写入当前工作区的 `.dsh/novel-materials/`。
 
 ### TXT 拆解流程
 
@@ -164,7 +164,7 @@ node analyze-text.mjs "<workspace>" "<sourceId>" --manual "<chapters.json>"
 - `05_drafts/ch_NNN/vN.md` 不可变：普通内容编辑产生 `vN+1`；“回滚”把旧版内容保存为新版本并置为`修改中`，不删除任何历史版本。
 - 章节/文稿正式定稿、世界观核心设定修改、候选记忆应用都需要作者在界面中明确确认。正常验收要求工作台当前稿通过质量门并完成校对；未满足门禁的工作台验收属于作者显式特批，须填写原因并记入该次运行的 `run.json` 与 `chapter_progress.csv`；手动定稿同样属于作者显式特批，原因记入 `chapter_progress.csv`（没有工作台运行记录）。`project-tool.mjs` 对 AI 只读或写候选，不提供修改正式 MD/CSV 的写入命令。
 - 世界观当前支持按条目编辑与锁定；人物状态以 `04_state/characters_state.md` 为权威并同步角色卡摘要，历史保留在 CSV。重要物品通过候选记忆应用或 owner RPC `itemSave` 修改；当前界面尚未单独提供物品编辑表单。
-- 新阶段暂未实现独立审稿工作台、关系图、导出 EPUB/DOCX；完整的多级大纲与正文版本功能已经可用。
+- 本阶段聚焦多级大纲与正文版本；独立审稿中心、关系图看板与 DOCX/EPUB 导出已在第三阶段补齐（见下文「已知限制」与 [docs/workbench.md](docs/workbench.md)）。
 - 详细的数据格式、AI 候选记忆格式和操作说明见 [docs/projects.md](docs/projects.md)。
 
 ## 数据存放位置
@@ -213,8 +213,8 @@ node analyze-text.mjs "<workspace>" "<sourceId>" --manual "<chapters.json>"
 
 ## 已知限制
 
-- 仅在 Windows + DSH `0.3.0-rc.5` 上测试过，macOS / Linux 与其他 DSH 版本未验证。
-- 仅支持 TXT，不支持 EPUB / DOCX / PDF / 扫描件 OCR。
+- 开发与界面验收在 Windows + DSH `0.3.0-rc.5` 上进行，CI 在 Ubuntu + Node 20/24 上运行单元测试；macOS 与其他 DSH 版本未验证。
+- 导入仅支持 TXT，不支持导入 EPUB / DOCX / PDF 或扫描件 OCR；导出支持 TXT / Markdown / DOCX / EPUB3（默认仅导出已验收版本）。
 - 拆解质量取决于当前会话模型与阅读覆盖范围；插件会要求 AI 如实说明哪些章节细读、哪些略读，但不能保证分析一定准确。
 - 素材库为单用户本地工具设计，不含多人协作或云同步。
 - 第三阶段已覆盖单模型五角色创作工作台、独立审稿中心/质量门、十章连续性审计、卷末对账、结局前伏笔检查、人物关系图/时间线/伏笔/进度看板、文本质量分析、TXT/Markdown/DOCX/EPUB 导出，以及第二轮五处规则修正；多智能体八席位剧组模式（L2）和可选向量语义检索尚未实现。
@@ -280,7 +280,7 @@ node analyze-text.mjs "<workspace>" "<sourceId>" --manual "<chapters.json>"
 需要 Node.js 20 及以上（CI 在 Node 20 与 24 上运行）。安装运行时依赖后运行测试：
 
 ```bash
-# 首次安装依赖（仅 MiniSearch；无原生模块）
+# 首次安装依赖（MiniSearch 与 fflate，均纯 JS、无原生模块）
 npm install --ignore-scripts
 
 # 运行全部测试（Node 内置测试运行器）
@@ -302,4 +302,4 @@ node scripts/build-pinyin-data.mjs <path-to-Unihan_Readings.txt>
 
 ## 许可证
 
-本项目代码与文档采用 [MIT License](LICENSE)。第三方依赖 MiniSearch（MIT）与第三方数据 Unicode Unihan 按其自身许可证授权，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目代码与文档采用 [MIT License](LICENSE)。第三方依赖 MiniSearch、fflate（均 MIT）与第三方数据 Unicode Unihan 按其自身许可证授权，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

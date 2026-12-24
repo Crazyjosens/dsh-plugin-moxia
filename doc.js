@@ -65,7 +65,7 @@ export function renderMaterialDocument(cards, sources, now = new Date()) {
     '',
     '# 小说素材',
     '',
-    '> 本文件由「小说素材库」自动生成；请勿手工编辑，改动会被覆盖。',
+    '> 本文件由「墨匣」自动生成；请勿手工编辑，改动会被覆盖。',
     '> 数据源：`.dsh/novel-materials/library.json`、`.dsh/novel-materials/sources.json`。',
     `> 更新时间：${formatTime(now)}`,
     `> 当前共 ${cardList.length} 张素材卡，${sourceList.length} 个已导入 TXT。`,
