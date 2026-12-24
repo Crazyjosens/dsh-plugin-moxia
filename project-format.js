@@ -87,6 +87,7 @@ export function parseMarkdownSections(textValue) {
   let meta = {}
   let current = null
   const metaLines = []
+  const preambleLines = []
   let inMeta = true
   for (const line of normalized.split('\n')) {
     const h1 = line.match(/^#\s+(.+?)\s*$/)
@@ -107,15 +108,17 @@ export function parseMarkdownSections(textValue) {
   for (const line of metaLines) {
     const match = line.match(/^- ([A-Za-z0-9_]+):(.*)$/)
     if (match) meta[match[1]] = match[2].trim()
+    else if (line.trim() !== '') preambleLines.push(line)
   }
   return {
     title,
     meta,
+    preamble: preambleLines.join('\n').trim(),
     sections: sections.map(section => ({ title: section.title, content: section.lines.join('\n').trim() })),
   }
 }
 
-export function renderMarkdownSections({ title, meta = {}, sections = [] }) {
+export function renderMarkdownSections({ title, meta = {}, preamble = '', sections = [] }) {
   const lines = []
   if (title) lines.push(`# ${title}`, '')
   for (const [key, value] of Object.entries(meta)) {
@@ -124,6 +127,7 @@ export function renderMarkdownSections({ title, meta = {}, sections = [] }) {
     lines.push(`- ${key}: ${textValue}`)
   }
   if (Object.keys(meta).length > 0) lines.push('')
+  if (preamble && String(preamble).trim() !== '') lines.push(String(preamble).trimEnd(), '')
   for (const section of sections) {
     lines.push(`## ${section.title}`, '')
     if (section.content && String(section.content).trim() !== '') lines.push(String(section.content).trimEnd())

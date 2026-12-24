@@ -2808,6 +2808,13 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           const [search, setSearch] = useState({ query: '', emotion: '', result: null, context: null })
           const [skillNames, setSkillNames] = useState([])
           const [skillConflicts, setSkillConflicts] = useState([])
+          const [workbench, setWorkbench] = useState(null)
+          const [wbFinalText, setWbFinalText] = useState('')
+          const [wbPlan, setWbPlan] = useState(null)
+          const [reviewCenter, setReviewCenter] = useState({ result: null, reports: [], auditStatus: null, auditResult: null, reconcile: null, ending: null })
+          const [dashboard, setDashboard] = useState(null)
+          const [analysis, setAnalysis] = useState({ result: null })
+          const [exportState, setExportState] = useState({ format: 'markdown', volume: '', chapter: '', includeUnfinalized: false, author: '', result: null })
           const loadedRef = useRef('')
 
           const callChecked = async (endpoint, payload) => {
@@ -2845,6 +2852,13 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 loadedRef.current = pid
                 setEditor({})
                 setSearch({ query: '', emotion: '', result: null, context: null })
+                setWorkbench(null)
+                setWbFinalText('')
+                setWbPlan(null)
+                setReviewCenter({ result: null, reports: [], auditStatus: null, auditResult: null, reconcile: null, ending: null })
+                setDashboard(null)
+                setAnalysis({ result: null })
+                setExportState({ format: 'markdown', volume: '', chapter: '', includeUnfinalized: false, author: '', result: null })
                 const next = {
                   premise: p.documents.premise || '',
                   newDir: '', newTitle: '', newGenre: '', newAdopt: false,
@@ -2853,6 +2867,11 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   summaryScope: 'book', summaryVolume: (o.volumes || [])[0]?.id || '', summaryChapter: (o.chapters || []).slice(-1)[0]?.id || '',
                   summaryText: m.bookSummary || '', summaryEvents: '', summaryConflicts: '', summaryCharacters: '',
                   techQuery: '',
+                  wbChapter: (o.chapters || []).slice(-1)[0]?.id || '', wbGoals: '', wbConstraints: '',
+                  wbPlanType: 'chapter', wbPlanInstructions: '',
+                  auditChapter: (o.chapters || []).filter(ch => ch.status === '已定稿').slice(-1)[0]?.id || '',
+                  auditUpTo: '', reconcileVolume: (o.volumes || [])[0]?.id || '', endingWithAi: false,
+                  analysisChapter: (o.chapters || []).slice(-1)[0]?.id || '', analysisVersion: '',
                 }
                 for (const section of (o.book.sections || [])) next['book:' + section.title] = section.content || ''
                 for (const section of (w.sections || [])) { next['world:' + section.title] = section.content || ''; next['worldLock:' + section.title] = section.locked === true }
@@ -2889,6 +2908,42 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             callChecked('techniquesList', {}).then(value => { if (alive) setData(previous => ({ ...previous, techniques: value.techniques || [] })) }).catch(err => { if (alive) setError(errorText(err, '')) })
             return () => { alive = false }
           }, [tab, sessionId])
+
+          const loadWbFor = async (chapterId, runId) => {
+            if (!chapterId) return
+            setBusy(true)
+            setError('')
+            try {
+              const value = await callChecked('workbenchGet', { projectId, chapterId, runId: runId || '' })
+              setWorkbench(value)
+              setWbFinalText(value.proofread || value.draft || value.finalText || '')
+            } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
+          }
+          const refreshReviewCenter = async () => {
+            try {
+              const [reports, status] = await Promise.all([
+                callChecked('reviewReports', { projectId }),
+                callChecked('auditStatus', { projectId }),
+              ])
+              setReviewCenter(previous => ({ ...previous, reports: reports.reports || [], auditStatus: status }))
+            } catch (err) { setError(errorText(err, '')) }
+          }
+          const loadDashboard = async () => {
+            setBusy(true)
+            setError('')
+            try {
+              const value = await callChecked('dashboardGet', { projectId })
+              setDashboard(value)
+            } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
+          }
+          useEffect(() => {
+            if (tab === 'workbench' && projectId && data.outline) {
+              const cid = form.wbChapter || (data.outline.chapters || []).slice(-1)[0]?.id || ''
+              if (cid) loadWbFor(cid)
+            }
+            if (tab === 'review' && projectId) refreshReviewCenter()
+            if (tab === 'dashboard' && projectId) loadDashboard()
+          }, [tab, projectId])
 
           const mutate = async (endpoint, payload, message) => {
             if (busy) return undefined
@@ -3172,7 +3227,30 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 field('人物', textInput(form.timelineCharacters || '', value => setField('timelineCharacters', value)))
               ),
               field('描述', textArea(form.timelineDescription || '', value => setField('timelineDescription', value), 2)),
-              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn', disabled: busy || !String(form.timelineTitle || '').trim(), onClick: () => mutate('timelineSave', { event: { title: form.timelineTitle || '', chapter: form.timelineChapter || '', storyTime: form.timelineStoryTime || '', narrativeOrder: form.timelineOrder || '', line: form.timelineLine || '主线', characters: form.timelineCharacters || '', description: form.timelineDescription || '' } }, '时间线事件已保存') }, '添加时间线事件'))
+              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn', disabled: busy || !String(form.timelineTitle || '').trim(), onClick: () => mutate('timelineSave', { event: { title: form.timelineTitle || '', chapter: form.timelineChapter || '', storyTime: form.timelineStoryTime || '', narrativeOrder: form.timelineOrder || '', line: form.timelineLine || '主线', characters: form.timelineCharacters || '', description: form.timelineDescription || '' } }, '时间线事件已保存') }, '添加时间线事件')),
+              h('h3', { className: 'nml-section-title' }, '人物状态历史（04_state/character_state_history.csv）'),
+              (memory.stateHistory || []).length > 0 ? h('div', { className: 'nml-notice' }, (memory.stateHistory || []).slice(-20).reverse().map((row, index) => h('div', { key: 'state-h-' + index }, `${row.recorded_at || ''} · ${row['更新章节'] || '—'} · ${row['姓名'] || row.character}：${row['位置'] || '—'} / ${row['状态'] || '—'}${row['更新原因'] ? '（' + row['更新原因'] + '）' : ''}`))) : h('p', { className: 'nml-hint' }, '尚无人物状态变化历史。每次更新人物状态都会追加一节到历史 CSV。'),
+              h('h3', { className: 'nml-section-title' }, '重要物品与归属（04_state/memory/items.csv）'),
+              h('div', { className: 'nml-tools-row' }, h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'item', id: '', item: '', owner: '', location: '', status: '', chapter: '', notes: '' }) }, '新增重要物品')),
+              (memory.items || []).map(row => h('div', { key: 'item-' + row.id, className: 'nml-source-item' },
+                h('div', { className: 'nml-source-head' }, h('strong', null, row.item || row.id), h('span', { className: 'nml-badge' }, row.status || '状态未填')),
+                h('span', { className: 'nml-source-meta' }, `持有：${row.owner || '未知'} · 位置：${row.location || '未知'} · 更新章节：${row.chapter || '—'}${row.notes ? ' · ' + row.notes : ''}`),
+                h('div', { className: 'nml-card-actions' },
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'item', ...row }) }, '编辑'),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-danger', disabled: busy, onClick: () => { if (window.confirm(`删除重要物品“${row.item}”？`)) mutate('itemDelete', { id: row.id }, '重要物品已删除') } }, '删除')
+                )
+              )),
+              editor.kind === 'item' ? h('div', { style: { border: '1px solid var(--nml-border)', borderRadius: '8px', padding: '8px', marginTop: '8px' } },
+                h('div', { className: 'nml-form-grid' },
+                  field('物品名', textInput(editor.item || '', value => setEditor(previous => ({ ...previous, item: value })))),
+                  field('持有者', textInput(editor.owner || '', value => setEditor(previous => ({ ...previous, owner: value })))),
+                  field('位置', textInput(editor.location || '', value => setEditor(previous => ({ ...previous, location: value })))),
+                  field('状态', textInput(editor.status || '', value => setEditor(previous => ({ ...previous, status: value }))))),
+                h('div', { className: 'nml-form-grid' },
+                  field('更新章节', textInput(editor.chapter || '', value => setEditor(previous => ({ ...previous, chapter: value })))),
+                  field('备注', textInput(editor.notes || '', value => setEditor(previous => ({ ...previous, notes: value }))))),
+                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !String(editor.item || '').trim(), onClick: async () => { const res = await mutate('itemSave', { item: { id: editor.id || undefined, item: editor.item, owner: editor.owner, location: editor.location, status: editor.status, chapter: editor.chapter, notes: editor.notes } }, '重要物品已保存'); if (res) closeEditor() } }, '保存物品'), h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭'))
+              ) : null
             )
             const renderRecommend = () => h(Fragment, null,
               h('div', { className: 'nml-form-grid' },
@@ -3181,11 +3259,11 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 field('情绪目标（可选）', textInput(search.emotion || '', value => setSearch(previous => ({ ...previous, emotion: value }))))
               ),
               h('div', { className: 'nml-card-actions' },
-                h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: async () => { setBusy(true); setError(''); try { const value = await callChecked('recommendCards', { projectId, chapter: search.chapter || (outline.chapters || []).slice(-1)[0]?.id || '', query: search.query || '', emotion: search.emotion || '', limit: 5 }); setSearch(previous => ({ ...previous, result: value })) } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '检索当前作品素材'),
-                h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: async () => { setBusy(true); setError(''); try { const value = await callChecked('writingContext', { projectId, chapter: search.chapter || (outline.chapters || []).slice(-1)[0]?.id || '', query: search.query || '', emotion: search.emotion || '', maxChars: 12000 }); setSearch(previous => ({ ...previous, context: value })) } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '组装写作上下文')
+                h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: async () => { setBusy(true); setError(''); try { const value = await callChecked('recommendCards', { projectId, chapter: search.chapter || (outline.chapters || []).slice(-1)[0]?.id || '', query: search.query || '', emotion: search.emotion || '', limit: 2 }); setSearch(previous => ({ ...previous, result: value })) } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '检索当前作品素材'),
+                h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: async () => { setBusy(true); setError(''); try { const value = await callChecked('writingContext', { projectId, chapter: search.chapter || (outline.chapters || []).slice(-1)[0]?.id || '', query: search.query || '', emotion: search.emotion || '', maxChars: 12000, materialLimit: 2 }); setSearch(previous => ({ ...previous, context: value })) } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '组装写作上下文')
               ),
               search.result ? h('div', null,
-                h('p', { className: 'nml-hint' }, `本地规则评分（不调用模型）：共 ${search.result.counts.activeCards} 张活跃卡，按当前作品题材/章纲/关键词/评分/使用冷却排序；只借鉴方法，不机械照搬。`),
+                h('p', { className: 'nml-hint' }, `本地规则评分（不调用模型）：共 ${search.result.counts.activeCards} 张活跃卡，默认按 Chuangzuo.md 推荐 1–2 张，按当前作品题材/章纲/关键词/评分/使用冷却排序；只借鉴方法，不机械照搬。正式使用记录仅在章节验收后写入。`),
                 (search.result.recommendations || []).map((item, index) => h('div', { key: item.cardId, className: 'nml-source-item' },
                   h('div', { className: 'nml-source-head' }, h('strong', null, `${index + 1}. ${item.title}`), h('span', { className: 'nml-badge' }, `匹配 ${item.score}`)),
                   h('span', { className: 'nml-source-meta' }, `题材：${item.scope} · 类型：${item.type || '—'} · 评分：${item.rating || '未评分'} · 累计使用：${item.useCount}`),
@@ -3194,7 +3272,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   h('span', { className: 'nml-source-meta' }, '可迁移方法：' + item.method),
                   h('span', { className: 'nml-source-meta' }, '风险：' + (item.risks.join('；') || '无特别风险，仍需原创化')),
                   h('span', { className: 'nml-source-meta' }, '原创化建议：' + item.variationSuggestion),
-                  h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: async () => { if (!window.confirm('确认已在创作中采用这张卡的叙事方法，并记录一次当前作品/章节的使用吗？')) return; const chapter = (outline.chapters || []).find(ch => ch.id === (search.chapter || (outline.chapters || []).slice(-1)[0]?.id)); const n = chapter ? (String(chapter.id).match(/\d+/) || ['0'])[0] : '?'; const res = await mutate('useCard', { id: item.cardId, label: `第${Number(n)}章`, note: `作品《${project.title}》本章确认采用；${item.method}`.slice(0, 280), projectId, chapterId: chapter?.id || '', volumeId: chapter?.volume || '', markUsed: true }, '已记录一次使用（关联当前作品/章节）'); if (res) setSearch(previous => ({ ...previous, result: null })) } }, '采用并记录使用'))
+                  h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || !((outline.chapters || []).find(ch => ch.id === (search.chapter || (outline.chapters || []).slice(-1)[0]?.id))?.status === '已定稿'), title: '正式使用记录只能在作者验收/定稿后写入；验收前请先在工作台采用，或等待验收后再记录。', onClick: async () => { if (!window.confirm('确认已在创作中采用这张卡的叙事方法，并记录一次当前作品/章节的使用吗？')) return; const chapter = (outline.chapters || []).find(ch => ch.id === (search.chapter || (outline.chapters || []).slice(-1)[0]?.id)); const n = chapter ? (String(chapter.id).match(/\d+/) || ['0'])[0] : '?'; const res = await mutate('useCard', { id: item.cardId, label: `第${Number(n)}章`, note: `作品《${project.title}》验收后确认采用；${item.method}`.slice(0, 280), projectId, chapterId: chapter?.id || '', volumeId: chapter?.volume || '', markUsed: true }, '已记录一次使用（关联当前作品/章节，仅验收后允许）'); if (res) setSearch(previous => ({ ...previous, result: null })) } }, (outline.chapters || []).find(ch => ch.id === (search.chapter || (outline.chapters || []).slice(-1)[0]?.id))?.status === '已定稿' ? '采用并记录使用（已验收）' : '验收后才能记录使用'))
                 ))
               ) : null,
               search.context ? h('div', null,
@@ -3249,6 +3327,188 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 (data.skills && data.skills.conflicts || []).filter(conflict => conflict.code === 'default-preference-missing' || conflict.code === 'duplicate-skill-name').map(conflict => h('p', { key: conflict.code + conflict.message, className: 'nml-hint' }, '⚠ ' + conflict.message))
               )
             }
+            const renderWorkbench = () => {
+              const wb = workbench
+              const run = wb && wb.run
+              const chapterChoices = (outline.chapters || []).map(ch => [ch.id, `${ch.id} ${ch.title} · ${ch.status}`])
+              const statusLabels = { context_ready: '上下文已准备，等待写手初稿', draft_ready: '有初稿，等待审稿', reviewed: '已审稿/质量门已判定', review_invalid: '审稿输出格式无效，需重审', revised: '已修改，需重新审稿', proofread_ready: '已校对，等待作者验收', accepted: '作者已验收' }
+              const runAction = async action => {
+                if (busy || !run) return
+                setBusy(true); setError(''); setNotice('')
+                try {
+                  const value = await callChecked('workbenchRole', { projectId, runId: run.id, action })
+                  await loadWbFor(run.chapterId, run.id)
+                  setNotice(action === 'write' ? '写手已生成候选初稿（尚未保存为正式草稿）' : action === 'review' ? (value.gate && value.gate.verdict === 'pass' ? '审稿完成，质量门通过；仍需校对与作者验收。' : value.gate && value.gate.verdict === 'revise' ? '审稿完成，质量门要求修改；可生成本轮修改稿（最多两轮）。' : '审稿输出无效，质量门不能通过，请重审。') : action === 'revise' ? '修改稿已生成，请重新审稿。' : '校对完成，请作者审阅并确认验收。')
+                } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
+              }
+              const rubricEntries = wb && wb.review && wb.review.review && wb.review.review.rubric ? Object.entries(wb.review.review.rubric) : []
+              return h(Fragment, null,
+                h('h3', { className: 'nml-section-title' }, '章纲门禁与写作上下文'),
+                field('章节（必须先有章节目标，作者确认章纲后才进入写作）', select(form.wbChapter || '', value => { setField('wbChapter', value); setWbPlan(null) }, chapterChoices.length ? chapterChoices : [['', '（尚无章节）']])),
+                field('本章写作目标补充（可选；默认使用章纲目标）', textArea(form.wbGoals || '', value => setField('wbGoals', value), 2)),
+                field('本章限制（可选；默认 12000 字符上下文预算，预算不足会明确报错而不是丢掉核心设定）', textArea(form.wbConstraints || '', value => setField('wbConstraints', value), 2)),
+                h('div', { className: 'nml-card-actions' },
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !form.wbChapter, onClick: async () => { if (!form.wbChapter) return; setBusy(true); setError(''); setNotice(''); try { const value = await callChecked('workbenchStart', { projectId, chapter: form.wbChapter, goals: form.wbGoals || '', constraints: form.wbConstraints || '', maxChars: 12000 }); await loadWbFor(form.wbChapter, value.run.id); setNotice('已组装本章上下文与推荐 1–2 张素材，等待写手生成候选正文。') } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '组装上下文 / 开始新运行'),
+                  h('button', { type: 'button', className: 'nml-btn', disabled: busy || !form.wbChapter, onClick: () => loadWbFor(form.wbChapter) }, '加载本章最近运行')
+                ),
+                h('details', null,
+                  h('summary', null, '策划角色（只生成策划提案，不改正式大纲）'),
+                  h('div', { className: 'nml-form-grid' },
+                    field('策划任务', select(form.wbPlanType || 'chapter', value => setField('wbPlanType', value), [['premise', '故事内核'], ['book', '全书大纲'], ['volume', '分卷大纲'], ['chapter', '章节规划']])),
+                    field('作者给策划的要求', textInput(form.wbPlanInstructions || '', value => setField('wbPlanInstructions', value), '例如：设计第二卷的冲突升级与三处转折'))
+                  ),
+                  h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: async () => { setBusy(true); setError(''); setNotice(''); try { const value = await callChecked('workbenchPlanner', { projectId, type: form.wbPlanType || 'chapter', instructions: form.wbPlanInstructions || '' }); setWbPlan(value); await loadAll(projectId); setNotice('策划建议已保存为未确认提案：' + value.path) } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '生成策划建议（需已配置模型）')),
+                  wbPlan ? h('div', null, h('p', { className: 'nml-hint' }, `未确认提案：${wbPlan.path}`), h('pre', { style: { whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '12px' } }, wbPlan.text)) : null
+                ),
+                run ? h('div', { style: { marginTop: '10px' } },
+                  h('h3', { className: 'nml-section-title' }, `本次运行：${run.id}`),
+                  h('div', { className: 'nml-notice' }, `阶段：${statusLabels[run.stage] || run.stage}${run.acceptedVersion ? ` · 验收版本 ${run.acceptedVersion}` : ''}${run.gate ? ` · 质量门 ${run.gate.verdict}（${run.gate.score ?? '—'}）` : ''}`),
+                  h('p', { className: 'nml-hint' }, `上下文 ${run.contextChars}/${run.contextBudget} 字符 · 修改轮次 ${run.revisionRound || 0}/2 · 推荐素材 ${run.recommendedCardIds?.length || 0} 张${run.recommendedCards?.length ? '：' + run.recommendedCards.map(card => card.title).join('、') : ''}。正式使用记录只在作者验收后写入。`),
+                  h('div', { className: 'nml-card-actions' },
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !!run.currentDraftFile, onClick: () => runAction('write') }, '① 写手生成候选正文'),
+                    h('button', { type: 'button', className: 'nml-btn', disabled: busy || !run.currentDraftFile, onClick: () => runAction('review') }, '② 审稿 + Rubric + 质量门'),
+                    h('button', { type: 'button', className: 'nml-btn', disabled: busy || !run.gate || run.gate.verdict !== 'revise' || (run.revisionRound || 0) >= 2, onClick: () => runAction('revise') }, '③ 写手修改稿（最多两轮）'),
+                    h('button', { type: 'button', className: 'nml-btn', disabled: busy || !run.gate || run.gate.verdict !== 'pass' || run.reviewDraftFile !== run.currentDraftFile, onClick: () => runAction('proofread') }, '④ 校对（不改风格句式）')
+                  ),
+                  run.gate ? h('div', { className: 'nml-notice' },
+                    h('div', null, `质量门：${run.gate.verdict === 'pass' ? '通过（可校对，仍需作者验收）' : run.gate.verdict === 'revise' ? '未通过（先修改再重审）' : '无法判定（需重审或作者裁决）'}`),
+                    h('div', null, `总分 ${run.gate.score ?? '—'} / 阈值 ${run.gate.threshold} · 硬规则 ${run.gate.hardScore ?? '—'} × 0.2 · 结构 ${run.gate.structuralScore ?? '—'} × 0.3 · 编辑 ${run.gate.editorialScore ?? '—'} × 0.5`),
+                    (run.gate.mustFix || []).length ? h('div', null, h('strong', null, '必改项：'), (run.gate.mustFix || []).map((issue, index) => h('div', { key: 'mustfix-' + index }, `${index + 1}. ${issue.problem}${issue.quote ? `（引用：“${issue.quote}”）` : ''} → ${issue.suggestion}`))) : null,
+                    (run.gate.blockers || []).length ? h('div', null, h('strong', null, '阻断问题：'), (run.gate.blockers || []).map((issue, index) => h('div', { key: 'blocker-' + index }, issue.problem))) : null
+                  ) : null,
+                  rubricEntries.length > 0 ? h('p', { className: 'nml-hint' }, 'Rubric：' + rubricEntries.map(([key, item]) => `${key} ${item.score}/5`).join(' · ')) : null,
+                  wb.review && wb.review.review && (wb.review.review.issues || []).length > 0 ? h('details', null, h('summary', null, `审稿意见（${wb.review.review.issues.length} 条，均附原文引用）`), wb.review.review.issues.map((issue, index) => h('div', { key: 'issue-' + index, className: 'nml-source-item' }, h('strong', null, `[${issue.severity}] ${issue.dimension}`), h('div', null, issue.problem), h('div', { className: 'nml-hint' }, `引用：“${issue.quote}”`), h('div', null, `建议：${issue.suggestion}`)))) : null,
+                  run.currentDraftFile ? h('div', null,
+                    h('h3', { className: 'nml-section-title' }, `候选正文（${run.currentDraftFile}，尚未写入正式草稿版本）`),
+                    h('pre', { style: { whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '13px', maxHeight: '240px', overflow: 'auto', border: '1px solid var(--nml-border)', borderRadius: '8px', padding: '8px' } }, wb.draft || ''),
+                    run.stage === 'accepted' ? h('p', { className: 'nml-hint' }, `已验收为正式版本 ${run.acceptedVersion}；正式素材使用记录结果在验收时写入。`) : h(Fragment, null,
+                      field('作者验收正文（校对稿可在此人工修改；验收时会追加为不可变版本并设为已定稿）', textArea(wbFinalText, value => setWbFinalText(value), 14, 4000000)),
+                      h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-danger', disabled: busy || run.stage === 'accepted' || !String(wbFinalText || '').trim(), onClick: async () => { if (!window.confirm(`确认验收 ${run.chapterId} 的正文吗？将保存为正式定稿版本；只有验收成功后才会记录本章采用的素材使用。`)) return; const value = await mutate('workbenchAccept', { runId: run.id, finalText: wbFinalText, confirmed: true }, ''); if (value) { const usage = value.usage || {}; setNotice(`作者已验收：版本 ${value.accepted.version}；素材正式使用记录 ${usage.recorded?.length || 0} 次，重复跳过 ${usage.duplicates?.length || 0} 次${(usage.failed || []).length ? '；失败：' + usage.failed.map(item => item.reason).join('；') : ''}`); await loadWbFor(run.chapterId, run.id) } } }, '⑤ 作者确认验收 / 定稿'))
+                    )
+                  ) : h('p', { className: 'nml-hint' }, '点击“写手生成候选正文”开始。模型调用由 DSH 当前会话所选模型路由执行；不新建对话框。'),
+                  h('details', null, h('summary', null, '查看本次写作上下文与来源'), h('pre', { style: { whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '12px', maxHeight: '320px', overflow: 'auto' } }, wb.contextText || ''))
+                ) : null,
+                (wb && wb.runs && wb.runs.length > 0) ? h('details', null, h('summary', null, `本章历史运行（${wb.runs.length}）`), wb.runs.slice(0, 8).map(item => h('div', { key: item.id, className: 'nml-source-item' }, h('span', null, `${item.id} · ${item.stage} · ${item.updatedAt}`), h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => loadWbFor(item.chapterId, item.id) }, '查看'))) ) : null
+              )
+            }
+            const renderReviewAudit = () => {
+              const rc = reviewCenter
+              const chapters = outline.chapters || []
+              const selectedCh = chapters.find(ch => ch.id === form.auditChapter)
+              const versions = (selectedCh && selectedCh.versions) || []
+              return h(Fragment, null,
+                h('h3', { className: 'nml-section-title' }, '智能审稿中心（Rubric 6 项 + 个人偏好 + 质量门；只报告，不改正文）'),
+                h('div', { className: 'nml-form-grid' },
+                  field('章节', select(form.auditChapter || '', value => { setField('auditChapter', value); setField('rcVersion', '') }, chapters.map(ch => [ch.id, `${ch.id} ${ch.title} · ${ch.status}`]))),
+                  field('已保存版本（默认最新）', select(form.rcVersion || '', value => setField('rcVersion', value), [['', '最新版本'], ...versions.map(v => [v, v])]))
+                ),
+                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !form.auditChapter, onClick: async () => { setBusy(true); setError(''); setNotice(''); try { const value = await callChecked('reviewRun', { projectId, chapter: form.auditChapter, version: form.rcVersion || '' }); setReviewCenter(previous => ({ ...previous, result: value })); setNotice(`审稿完成：质量门 ${value.gate.verdict}（${value.gate.score ?? '—'}）；报告已保存 ${value.reportPath}`); await refreshReviewCenter() } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '运行智能审稿')),
+                rc.result ? h('div', { className: 'nml-notice' },
+                  h('div', null, `《${rc.result.chapterId}》${rc.result.version} · 质量门 ${rc.result.gate.verdict} · 总分 ${rc.result.gate.score ?? '—'} / 阈值 ${rc.result.gate.threshold}`),
+                  h('div', null, `硬规则 ${rc.result.gate.hardScore ?? '—'} × 0.2 · 结构 ${rc.result.gate.structuralScore ?? '—'} × 0.3 · 编辑 ${rc.result.gate.editorialScore ?? '—'} × 0.5`),
+                  rc.result.review && rc.result.review.valid ? h('div', null, 'Rubric：' + Object.entries(rc.result.review.rubric).map(([key, item]) => `${key} ${item.score}/5`).join(' · ')) : h('div', null, '审稿格式无效：' + (rc.result.review?.errors || []).join('；')),
+                  (rc.result.review?.issues || []).slice(0, 12).map((issue, index) => h('div', { key: 'rc-issue-' + index }, `[${issue.severity}] ${issue.dimension}：${issue.problem}（原文：“${issue.quote}”）→ ${issue.suggestion}`)),
+                  (rc.result.review?.preferenceIssues || []).map((issue, index) => h('div', { key: 'rc-pref-' + index }, `偏好问题：${issue.problem}（原文：“${issue.quote}”；依据：${issue.preference}）`)),
+                  h('p', { className: 'nml-hint' }, '报告：' + rc.result.reportPath)
+                ) : null,
+                h('h3', { className: 'nml-section-title' }, '每十章连续性审计'),
+                rc.auditStatus ? h('p', { className: 'nml-hint' }, `最近验收章：${rc.auditStatus.latestAccepted || '—'} · 已审计到：${rc.auditStatus.lastAuditedTo || '—'} · 下次到期：第 ${rc.auditStatus.nextDueAt || '—'} 章${rc.auditStatus.due ? ' · ⚠ 现在应进行连续性审计' : ''}。${rc.auditStatus.note || ''}`) : null,
+                h('div', { className: 'nml-card-actions' },
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: async () => { setBusy(true); setError(''); setNotice(''); try { const value = await callChecked('continuityAudit', { projectId, upToChapter: form.auditUpTo || '' }); setReviewCenter(previous => ({ ...previous, auditResult: value })); setNotice(value.valid ? `连续性审计完成：${value.issues.length} 个问题；报告 ${value.reportPath}` : `审计模型输出无效，已保留原文 ${value.reportPath} 供人工检查`); await refreshReviewCenter() } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '对最近至多10个已验收章节运行连续性审计'),
+                  h('span', { className: 'nml-hint' }, '只读取已验收版本、状态账本、时间线与伏笔；不读未验收草稿。')
+                ),
+                rc.auditResult ? h('div', { className: 'nml-notice' },
+                  h('div', null, `${rc.auditResult.range.from}–${rc.auditResult.range.to}（${rc.auditResult.valid ? '有效报告' : '格式无效'}）`),
+                  rc.auditResult.summary ? h('div', null, rc.auditResult.summary) : null,
+                  (rc.auditResult.issues || []).map((issue, index) => h('div', { key: 'audit-issue-' + index }, `[${issue.severity}] ${issue.chapter || ''} ${issue.type || issue.dimension || ''}：${issue.why}（原文：“${issue.quote}”；冲突：${issue.conflictWith || '—'}）`)),
+                  (rc.auditResult.deterministic?.foreshadowingWarnings || []).map((warning, index) => h('div', { key: 'audit-warn-' + index }, '脚本提醒：' + warning.message)),
+                  h('p', { className: 'nml-hint' }, '报告：' + rc.auditResult.markdownPath)
+                ) : null,
+                h('h3', { className: 'nml-section-title' }, '卷末对账'),
+                h('div', { className: 'nml-tools-row' },
+                  select(form.reconcileVolume || '', value => setField('reconcileVolume', value), (outline.volumes || []).map(v => [v.id, `${v.id} ${v.title}`])),
+                  h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: async () => { setBusy(true); setError(''); setNotice(''); try { const value = await callChecked('volumeReconcile', { projectId, volumeId: form.reconcileVolume || '' }); setReviewCenter(previous => ({ ...previous, reconcile: value })); setNotice('卷末对账报告已保存：' + value.markdownPath); await refreshReviewCenter() } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '生成卷末对账表')
+                ),
+                rc.reconcile ? h('details', { open: true }, h('summary', null, `卷末对账：${rc.reconcile.volumeTitle}（${rc.reconcile.markdownPath}）`), h('pre', { style: { whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '12px' } }, rc.reconcile.markdown)) : null,
+                h('h3', { className: 'nml-section-title' }, '结局前伏笔检查'),
+                h('div', { className: 'nml-tools-row' },
+                  h('label', { className: 'nml-check' }, h('input', { type: 'checkbox', checked: form.endingWithAi === true, onChange: event => setField('endingWithAi', event.target.checked) }), h('span', null, '同时让策划生成回收建议（提案，不改伏笔台账）')),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: async () => { setBusy(true); setError(''); setNotice(''); try { const value = await callChecked('endingForeshadowCheck', { projectId, withAi: form.endingWithAi === true }); setReviewCenter(previous => ({ ...previous, ending: value })); setNotice('结局前伏笔检查报告已保存：' + value.markdownPath); await refreshReviewCenter() } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '运行结局前伏笔检查')
+                ),
+                rc.ending ? h('div', { className: 'nml-notice' },
+                  h('div', null, `总数 ${rc.ending.counts.total} · 未收 ${rc.ending.counts.active} · 过期 ${rc.ending.counts.overdue} · 已回收 ${rc.ending.counts.recovered} · 已废弃 ${rc.ending.counts.abandoned}`),
+                  (rc.ending.active || []).map(row => h('div', { key: 'end-' + row.id }, `${row.overdue ? '⚠ ' : ''}${row.id} ${row['标题'] || ''}｜${row['状态']}｜计划回收 ${row['计划回收章'] || '未定'}｜${row['内容']}`, (row.warnings || []).length ? h('span', { className: 'nml-hint' }, ' — ' + row.warnings.map(w => w.message).join('；')) : null)),
+                  rc.ending.aiPlan ? h('div', null, h('strong', null, 'AI 回收建议（提案，不是正典）：'), h('pre', { style: { whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '12px' } }, rc.ending.aiPlan)) : null,
+                  h('p', { className: 'nml-hint' }, '报告：' + rc.ending.markdownPath)
+                ) : null,
+                h('details', null, h('summary', null, `历史审稿/审计报告（${rc.reports.length}）`), rc.reports.slice(0, 30).map(report => h('div', { key: report.path, className: 'nml-source-meta' }, `${report.createdAt || ''} · ${report.type} · ${report.chapterId || report.volumeId || (report.range ? report.range.from + '–' + report.range.to : '')} · ${report.verdict || (report.valid ? 'valid' : 'invalid')} · ${report.path}`)))
+              )
+            }
+            const renderDashboard = () => {
+              if (!dashboard) return h('div', { className: 'nml-state' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: loadDashboard }, '加载可视化看板'))
+              const p = dashboard.progress || {}
+              const rel = dashboard.relationships || { nodes: [], edges: [] }
+              const nodes = rel.nodes || []
+              const edges = rel.edges || []
+              const positions = {}
+              nodes.forEach((node, index) => { const angle = (Math.PI * 2 * index) / Math.max(1, nodes.length) - Math.PI / 2; positions[node.id] = { x: 300 + 160 * Math.cos(angle), y: 170 + 115 * Math.sin(angle) } })
+              const timelineEvents = (dashboard.timeline && dashboard.timeline.events) || []
+              const storyOrdered = timelineEvents.slice().sort((a, b) => String(a.storyTime || a['故事时间'] || '').localeCompare(String(b.storyTime || b['故事时间'] || '')))
+              const fgItems = (dashboard.foreshadowing && dashboard.foreshadowing.items) || []
+              return h(Fragment, null,
+                h('div', { className: 'nml-notice' }, `写作进度：${p.chapterCount || 0} 章 · 计划 ${p.plannedTotal || 0} 字 · 实际 ${p.actualTotal || 0} 字 · 完成度 ${p.percent || 0}% · 已定稿 ${(p.memory && p.memory.finalizedChapters) || 0} 章 · 正式摘要覆盖 ${Math.round(((p.memory && p.memory.summaryCoverage) || 0) * 100)}% · 伏笔未收 ${(dashboard.foreshadowing && dashboard.foreshadowing.active) || 0}（过期 ${(dashboard.foreshadowing && dashboard.foreshadowing.overdue) || 0}）`),
+                h('div', { style: { height: '10px', background: 'var(--nml-border)', borderRadius: '5px', overflow: 'hidden' } }, h('div', { style: { width: Math.min(100, p.percent || 0) + '%', height: '100%', background: 'var(--nml-accent)' } })),
+                h('p', { className: 'nml-hint' }, '以下均为脚本读取 MD/CSV 后的客观统计，不是模型主观评分。'),
+                h('h3', { className: 'nml-section-title' }, `人物关系图（${nodes.length} 人 · ${edges.length} 条关系）`),
+                h('svg', { viewBox: '0 0 600 340', style: { width: '100%', height: 'auto', display: 'block', background: 'var(--nml-surface)', borderRadius: '8px' } },
+                  edges.map((edge, index) => { const a = positions[edge.source]; const b = positions[edge.target]; return a && b ? h('line', { key: 'edge-' + index, x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: 'var(--dsw-alias-border-l2)', strokeWidth: 1.3 }) : null }),
+                  nodes.map(node => { const pos = positions[node.id]; return h('g', { key: 'node-' + node.id }, h('circle', { cx: pos.x, cy: pos.y, r: 22, fill: 'var(--nml-accent-soft)', stroke: 'var(--nml-accent)', strokeWidth: 1.5 }), h('text', { x: pos.x, y: pos.y + 4, textAnchor: 'middle', fontSize: '12', fill: 'var(--nml-text)' }, node.name)) })
+                ),
+                edges.length ? h('div', null, edges.map((edge, index) => { const a = nodes.find(node => node.id === edge.source); const b = nodes.find(node => node.id === edge.target); return h('span', { key: 'edge-label-' + index, className: 'nml-badge', style: { margin: '2px' }, title: edge.evidence || '' }, `${a ? a.name : edge.source} — ${b ? b.name : edge.target}：${edge.label || '关系'}`) })) : h('p', { className: 'nml-hint' }, '尚未从人物关系中识别到已知角色之间的关系。'),
+                h('h3', { className: 'nml-section-title' }, '时间线：叙述顺序 vs 故事时间'),
+                h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' } },
+                  h('div', null, h('strong', null, '正文叙述顺序'), timelineEvents.map(event => h('div', { key: 'narr-' + event.id, className: 'nml-source-item' }, h('span', null, `${event.chapter || '—'} · ${event.title || event['标题'] || ''}`), h('span', { className: 'nml-source-meta' }, `故事时间：${event.storyTime || event['故事时间'] || '—'} · ${event.line || event['故事线'] || ''}`)))),
+                  h('div', null, h('strong', null, '按故事时间对照'), storyOrdered.map(event => h('div', { key: 'story-' + event.id, className: 'nml-source-item' }, h('span', null, `${event.storyTime || event['故事时间'] || '未记时间'} · ${event.title || event['标题'] || ''}`), h('span', { className: 'nml-source-meta' }, `叙述顺序 ${event.narrativeOrder || event['叙述顺序'] || '—'} · ${event.chapter || '—'}`))))
+                ),
+                h('h3', { className: 'nml-section-title' }, `伏笔看板（未收 ${(dashboard.foreshadowing && dashboard.foreshadowing.active) || 0} · 已回收 ${(dashboard.foreshadowing && dashboard.foreshadowing.recovered) || 0}）`),
+                fgItems.slice(0, 40).map(item => h('div', { key: 'fg-' + (item.id || item.title), className: 'nml-source-item' }, h('div', { className: 'nml-source-head' }, h('strong', null, `${item.id || ''} ${item.title || item['标题'] || item.content || ''}`), h('span', { className: 'nml-badge' }, item.status || item['状态'] || '—'), item.overdue ? h('span', { className: 'nml-badge' }, '⚠ 过期') : null), h('span', { className: 'nml-source-meta' }, item.plannedChapter || item['计划回收章'] ? `计划回收：${item.plannedChapter || item['计划回收章']} · ` : '' + (item.content || item['内容'] || '')))),
+                h('h3', { className: 'nml-section-title' }, '章节进度'),
+                (p.chapters || []).map(ch => h('div', { key: 'prog-' + ch.id, className: 'nml-source-item' }, h('div', { className: 'nml-source-head' }, h('strong', null, `${ch.id || ''} ${ch.title || ''}`), h('span', { className: 'nml-badge' }, ch.status || '')), h('span', { className: 'nml-source-meta' }, `计划 ${ch.plannedWords || ch.planned_words || 0} 字 · 实际 ${ch.actualWords || ch.actual_words || 0} 字 · ${ch.percent ?? 0}%`), h('div', { style: { height: '6px', background: 'var(--nml-border)', borderRadius: '3px', overflow: 'hidden' } }, h('div', { style: { width: Math.min(100, ch.percent || 0) + '%', height: '100%', background: 'var(--nml-accent)' } })))),
+                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: loadDashboard }, '刷新看板'))
+              )
+            }
+            const renderAnalysisExport = () => {
+              const chapters = outline.chapters || []
+              const selectedCh = chapters.find(ch => ch.id === form.analysisChapter)
+              const versions = (selectedCh && selectedCh.versions) || []
+              const a = analysis.result && analysis.result.analysis
+              return h(Fragment, null,
+                h('h3', { className: 'nml-section-title' }, '文本质量分析（脚本客观统计，任何模型评分不会混入）'),
+                h('div', { className: 'nml-form-grid' },
+                  field('章节', select(form.analysisChapter || '', value => { setField('analysisChapter', value); setField('analysisVersion', '') }, chapters.map(ch => [ch.id, `${ch.id} ${ch.title}`]))),
+                  field('版本', select(form.analysisVersion || '', value => setField('analysisVersion', value), [['', '最新版本'], ...versions.map(v => [v, v])]))
+                ),
+                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !form.analysisChapter, onClick: async () => { setBusy(true); setError(''); try { const value = await callChecked('qualityAnalyze', { projectId, chapter: form.analysisChapter, version: form.analysisVersion || '' }); setAnalysis({ result: value }) } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '运行文本质量分析')),
+                analysis.result ? h('div', { className: 'nml-notice' },
+                  h('div', null, `${analysis.result.chapter} · ${analysis.result.version} · ${analysis.result.words || a.nonSpaceChars} 非空白字符`),
+                  h('div', null, `段落 ${a.paragraphCount}（中位 ${a.paragraphLengthMedian} 字，最长 ${a.paragraphLengthMax}）· 句子 ${a.sentenceCount}（平均 ${a.sentenceLengthMean} 字，最长 ${a.sentenceLengthMax}）· 对话占比 ${((a.dialogueCharRatio || 0) * 100).toFixed(1)}%`),
+                  h('div', null, `重复句 ${a.repeatedSentenceCount} · 重复短语 ${a.repeatedPhraseCount} · 过长句 ${a.overlongSentenceCount} · 过长段 ${a.overlongParagraphCount} · 中文旁半角标点 ${a.halfWidthPunctuationCount}`),
+                  h('div', null, '高频词：' + (a.topWords || []).slice(0, 15).map(item => `${item.word || item.text}（${item.count}）`).join('、')),
+                  (a.warnings || []).length ? h('div', null, '提醒：' + (a.warnings || []).map(item => typeof item === 'string' ? item : item.message || JSON.stringify(item)).join('；')) : null
+                ) : null,
+                h('h3', { className: 'nml-section-title' }, '稿件导出（TXT / Markdown / DOCX / EPUB，全部本地生成）'),
+                h('div', { className: 'nml-form-grid' },
+                  field('格式', select(exportState.format, value => setExportState(previous => ({ ...previous, format: value })), [['markdown', 'Markdown (.md)'], ['txt', 'TXT (.txt)'], ['docx', 'Word DOCX (.docx)'], ['epub', 'EPUB3 (.epub)']])),
+                  field('限定卷（整卷可选）', select(exportState.volume, value => setExportState(previous => ({ ...previous, volume: value, chapter: '' })), [['', '全书'], ...(outline.volumes || []).map(v => [v.id, `${v.id} ${v.title}`])])),
+                  field('限定章节（可选，优先于卷）', select(exportState.chapter, value => setExportState(previous => ({ ...previous, chapter: value })), [['', '不限章节'], ...chapters.map(ch => [ch.id, `${ch.id} ${ch.title}`])])),
+                  field('作者署名（可选）', textInput(exportState.author, value => setExportState(previous => ({ ...previous, author: value })), 'EPUB/Word 元数据作者'))
+                ),
+                h('label', { className: 'nml-check' }, h('input', { type: 'checkbox', checked: exportState.includeUnfinalized, onChange: event => setExportState(previous => ({ ...previous, includeUnfinalized: event.target.checked })) }), h('span', null, '包含未验收草稿（默认只导出作者已验收定稿的版本；明确勾选才会导出最新未验收草稿）')),
+                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: async () => { setBusy(true); setError(''); setNotice(''); try { const value = await callChecked('bookExport', { projectId, format: exportState.format, volume: exportState.chapter ? '' : exportState.volume, chapterIds: exportState.chapter ? [exportState.chapter] : undefined, includeUnfinalized: exportState.includeUnfinalized, author: exportState.author || '' }); const binary = atob(value.base64); const bytes = new Uint8Array(binary.length); for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i); const blob = new Blob([bytes], { type: value.mimeType }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = value.fileName; document.body.appendChild(link); link.click(); document.body.removeChild(link); setTimeout(() => URL.revokeObjectURL(url), 5000); setExportState(previous => ({ ...previous, result: { fileName: value.fileName, bytes: value.bytes, chapters: value.chapterCount, chars: value.charCount, format: value.format } })); setNotice(`已生成并下载：${value.fileName}（${value.chapterCount} 章，${value.chars} 字，${value.bytes} 字节）`) } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '导出并下载')),
+                exportState.result ? h('p', { className: 'nml-hint' }, `最近导出：${exportState.result.fileName} · ${exportState.result.format} · ${exportState.result.chapters} 章 · ${exportState.result.chars} 字 · ${exportState.result.bytes} 字节`) : null,
+                h('p', { className: 'nml-hint' }, '版本对比：请到「正文版本」选择章节，切换版本查看，再选择对比版本点击“比较”。')
+              )
+            }
             const renderBody = () => {
               if (tab === 'overview') return renderOverview()
               if (tab === 'characters') return renderCharacters()
@@ -3259,11 +3519,15 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               if (tab === 'recommend') return renderRecommend()
               if (tab === 'techniques') return renderTechniques()
               if (tab === 'skills') return renderSkills()
+              if (tab === 'workbench') return renderWorkbench()
+              if (tab === 'review') return renderReviewAudit()
+              if (tab === 'dashboard') return renderDashboard()
+              if (tab === 'analysis') return renderAnalysisExport()
               return null
             }
             body = h(Fragment, null,
               h('div', { className: 'nml-tools-row', style: { overflowX: 'auto', paddingBottom: '4px' } },
-                [['overview', '项目'], ['characters', '人物'], ['world', '世界观'], ['outline', '大纲'], ['drafts', '正文版本'], ['memory', '记忆与伏笔'], ['recommend', '智能素材'], ['techniques', '技巧库'], ['skills', 'Skill 绑定']].map(([key, label]) => h('button', { key: 'studio-tab-' + key, type: 'button', className: 'nml-btn nml-btn-small' + (tab === key ? ' nml-btn-primary' : ''), disabled: busy, onClick: () => { setTab(key); closeEditor(); setError('') } }, label))
+                [['overview', '项目'], ['characters', '人物'], ['world', '世界观'], ['outline', '大纲'], ['drafts', '正文版本'], ['memory', '记忆与伏笔'], ['recommend', '智能素材'], ['workbench', '创作工作台'], ['review', '审稿与审计'], ['dashboard', '看板'], ['analysis', '分析与导出'], ['techniques', '技巧库'], ['skills', 'Skill 绑定']].map(([key, label]) => h('button', { key: 'studio-tab-' + key, type: 'button', className: 'nml-btn nml-btn-small' + (tab === key ? ' nml-btn-primary' : ''), disabled: busy, onClick: () => { setTab(key); closeEditor(); setError('') } }, label))
               ),
               error ? h('div', { className: 'nml-error', role: 'alert' }, error) : null,
               notice ? h('div', { className: 'nml-notice', role: 'status' }, notice) : null,

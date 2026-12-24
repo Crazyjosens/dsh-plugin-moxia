@@ -419,10 +419,12 @@ test('local intelligent material recommendation uses genre, chapter, rating, coo
     assert.ok(rec.recommendations[0].method.includes('先藏信息'))
     assert.ok(rec.recommendations[0].variationSuggestion.includes('古言'))
     // Other-genre allowed explicitly but penalized.
-    const allowOther = await recommendCards(dir, project.id, { chapter: chapter.id, allowOtherGenre: true })
+    const allowOther = await recommendCards(dir, project.id, { chapter: chapter.id, allowOtherGenre: true, limit: 5 })
     assert.equal(allowOther.recommendations.some(item => item.cardId === 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3'), true)
     assert.ok(allowOther.recommendations.find(item => item.cardId === 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3').risks.some(risk => risk.includes('不同')))
     // Use is recorded with project/volume/chapter context and cooldown blocks same project, not another.
+    await saveChapterDraft(dir, project.id, { chapter: chapter.id, content: '雨夜里，林晚收到一封没有署名的来信。' })
+    await finalizeChapter(dir, project.id, { chapter: chapter.id, confirmed: true })
     const rpc = await rpcHarness(dir)
     const recorded = await rpc('useCard', { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', label: '第1章', projectId: project.id, volumeId: volume.id, chapterId: 'ch_001', markUsed: true, note: '采纳来信结构' })
     assert.equal(recorded.ok, true, JSON.stringify(recorded.error))
@@ -435,16 +437,16 @@ test('local intelligent material recommendation uses genre, chapter, rating, coo
     assert.equal(card.status, 'used')
     const afterUse = await recommendCards(dir, project.id, { chapter: chapter.id })
     assert.equal(afterUse.recommendations.some(item => item.cardId === 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'), false)
-    const include = await recommendCards(dir, project.id, { chapter: chapter.id, includeRecent: true })
+    const include = await recommendCards(dir, project.id, { chapter: chapter.id, includeRecent: true, limit: 5 })
     assert.ok(include.recommendations.find(item => item.cardId === 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1').risks.some(risk => risk.includes('重复')))
     const chapter2 = (await saveChapterPlan(dir, project.id, { title: '第二章', volume: volume.id, goal: '查看来信', pov: '林晚' })).chapter
     const recent2 = await recommendCards(dir, project.id, { chapter: chapter2.id })
     assert.equal(recent2.recommendations.some(item => item.cardId === 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'), false)
     // Far enough chapter later can reuse.
     for (let n = 3; n <= 7; n += 1) await saveChapterPlan(dir, project.id, { title: `第${n}章`, volume: volume.id, goal: '推进' })
-    const far = await recommendCards(dir, project.id, { chapter: 'ch_007' })
+    const far = await recommendCards(dir, project.id, { chapter: 'ch_007', limit: 5 })
     assert.equal(far.recommendations.some(item => item.cardId === 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'), true, 'cooldown should expire after 5 chapters')
-    const otherProject = await recommendCards(dir, second.id, {})
+    const otherProject = await recommendCards(dir, second.id, { limit: 5 })
     assert.equal(otherProject.recommendations.some(item => item.cardId === 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'), true, 'other projects unaffected by cooldown')
     // Unrated draft recent usage in another project doesn't pollute this project.
     const bad = await withStoreTransaction(dir, ({ library }) => {
@@ -452,7 +454,7 @@ test('local intelligent material recommendation uses genre, chapter, rating, coo
       c.usageLog = [{ label: '第1章', at: new Date().toISOString(), note: '', projectId: second.id, chapterId: 'ch_001' }]
       c.useCount = 1
     }, { autoBackup: false })
-    const stillAvailable = await recommendCards(dir, project.id, { chapter: chapter.id })
+    const stillAvailable = await recommendCards(dir, project.id, { chapter: chapter.id, limit: 5 })
     assert.ok(stillAvailable.recommendations.some(item => item.cardId === 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'))
   })
 })

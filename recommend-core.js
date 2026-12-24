@@ -8,7 +8,7 @@ import { LibraryError, isRecord } from './core.js'
 import { tokenizeChinese } from './search-core.js'
 import { readStoreSnapshot } from './transaction-store.js'
 import { getProject, withProjectRead } from './project-store.js'
-import { getOutline, getChapterDraft } from './project-outline.js'
+import { acceptedVersionOf, getOutline, getChapterDraft } from './project-outline.js'
 import { getMemory } from './project-memory.js'
 import { getActiveSkillsForProject } from './skill-store.js'
 import { parseMarkdownSections } from './project-format.js'
@@ -172,7 +172,9 @@ export async function recommendCards(workspace, projectRef, input = {}) {
     })
   }
   recommendations.sort((a, b) => b.score - a.score || (b.rating - a.rating) || (a.useCount - b.useCount) || a.title.localeCompare(b.title, 'zh-CN'))
-  const limit = Number.isInteger(input.limit) ? Math.max(1, Math.min(20, input.limit)) : 5
+  // Chuangzuo.md recommends 1–2 material cards per chapter; callers may
+  // explicitly request more, but the default never floods the context.
+  const limit = Number.isInteger(input.limit) ? Math.max(1, Math.min(20, input.limit)) : 2
   return {
     projectId: project.id,
     projectTitle: project.title,
@@ -193,10 +195,10 @@ export async function recommendCards(workspace, projectRef, input = {}) {
 // ---------------------------------------------------------------------------
 // Context assembly with provenance
 
-function pushSection(sections, priority, title, textValue, source) {
+function pushSection(sections, priority, title, textValue, source, mandatory = false) {
   const value = String(textValue ?? '').trim()
   if (!value) return
-  sections.push({ priority, title, text: value, source, truncated: false, includedChars: 0 })
+  sections.push({ priority, title, text: value, source, truncated: false, includedChars: 0, mandatory })
 }
 
 async function getWorldRelevant(workspace, projectRef) {
@@ -250,16 +252,16 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
   const skills = await getActiveSkillsForProject(workspace, projectRef)
   const world = await getWorldRelevant(workspace, projectRef)
   const characters = await getCharactersRelevant(workspace, projectRef)
-  const recommended = await recommendCards(workspace, projectRef, { chapter: chapter?.id || '', query: input.query || '', emotion: input.emotion || '', limit: input.materialLimit || 3 })
+  const recommended = await recommendCards(workspace, projectRef, { chapter: chapter?.id || '', query: input.query || '', emotion: input.emotion || '', limit: input.materialLimit || 2 })
 
   const sections = []
-  if (skills.defaultSkill) pushSection(sections, 1, '默认创作偏好（novel-creation-preferences，始终生效）', skills.defaultSkill.content, `.dsh/skills/${skills.defaultSkill.directory}/SKILL.md`)
+  if (skills.defaultSkill) pushSection(sections, 1, '默认创作偏好（novel-creation-preferences，始终生效）', skills.defaultSkill.content, `.dsh/skills/${skills.defaultSkill.directory}/SKILL.md`, true)
   for (const skill of skills.specialSkills) pushSection(sections, 8, `作品专项 Skill：${skill.title}（仅本作绑定）`, skill.content, `.dsh/skills/${skill.directory}/SKILL.md`)
   pushSection(sections, 1, '作品元数据与创作偏好', `书名：${project.title}\n题材：${project.genre || '未设置'}\n简介：${project.intro || '未填写'}\n创作偏好：${project.preferences || '未另行设置（沿用默认偏好）'}`, `${project.directory}/.novel/project.json`)
   pushSection(sections, 3, '故事内核（00_premise.md）', project.documents.premise, `${project.directory}/00_premise.md`)
   const lockedWorld = world.filter(section => section.locked)
   const otherWorld = world.filter(section => !section.locked)
-  pushSection(sections, 1, '世界观硬性规则（不得擅自变更）', lockedWorld.map(section => `### ${section.title}\n${section.content}`).join('\n\n'), `${project.directory}/01_world.md`)
+  pushSection(sections, 1, '世界观硬性规则（不得擅自变更）', lockedWorld.map(section => `### ${section.title}\n${section.content}`).join('\n\n'), `${project.directory}/01_world.md`, true)
   if (otherWorld.length > 0) pushSection(sections, 5, '相关世界观设定', otherWorld.map(section => `### ${section.title}\n${section.content}`).join('\n\n'), `${project.directory}/01_world.md`)
 
   // Characters involved in this chapter plan / explicit list, or all if small.
@@ -281,17 +283,23 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
   pushSection(sections, 4, '全书大纲', outline.book.sections.map(section => `### ${section.title}\n${section.content}`).join('\n\n'), `${project.directory}/03_outline/book.md`)
   const volume = chapter?.volume ? outline.volumes.find(item => item.id === chapter.volume) : null
   if (volume) pushSection(sections, 3, `当前卷大纲：${volume.title}`, [volume.goal, volume.conflictEscalation, volume.turningPoints, volume.newForeshadowing, volume.emotionalCurve, volume.volumeEnd].filter(Boolean).join('\n'), `${project.directory}/03_outline/${volume.id}.md`)
-  if (plan) pushSection(sections, 1, `本章详细章纲（${chapter.id} ${chapter.title}）`, CHAPTER_SECTION_DEFS.map(def => `### ${def.title}\n${plan[def.key] || '（未填写）'}`).join('\n\n'), `${project.directory}/03_outline/${chapter.id}.md`)
+  if (plan) pushSection(sections, 1, `本章详细章纲（${chapter.id} ${chapter.title}）`, CHAPTER_SECTION_DEFS.map(def => `### ${def.title}\n${plan[def.key] || '（未填写）'}`).join('\n\n'), `${project.directory}/03_outline/${chapter.id}.md`, true)
   else pushSection(sections, 2, '章节规划', '尚未创建章节大纲；当前为全书/卷级规划阶段。', `${project.directory}/03_outline/`)
 
   if (previous) {
     const summary = (memory.chapterSummaries || []).find(row => row.chapter === previous.id)
     pushSection(sections, 2, `上一章摘要（${previous.id} ${previous.title}）`, summary?.summary || '上一章尚无正式摘要。', `${project.directory}/04_state/memory/chapter_summaries.csv`)
-    if (previous.current_version) {
+    const previousAccepted = acceptedVersionOf(previous)
+    if (previousAccepted) {
       try {
-        const draft = await getChapterDraft(workspace, projectRef, previous.id, previous.current_version)
-        pushSection(sections, 1, `上一章结尾 500 字（${previous.id} ${previous.current_version}）`, draft.content.slice(-500), `${project.directory}/05_drafts/${previous.id}/${previous.current_version}.md`)
+        const draft = await getChapterDraft(workspace, projectRef, previous.id, previousAccepted)
+        pushSection(sections, 1, `上一章定稿结尾 500 字（${previous.id} ${previousAccepted}）`, draft.content.slice(-500), `${project.directory}/05_drafts/${previous.id}/${previousAccepted}.md`)
       } catch {}
+    }
+    if (!previousAccepted) {
+      pushSection(sections, 4, '上一章正文状态', `上一章 ${previous.id} 尚无作者验收的定稿版本；为避免把未经确认的草稿当成正典，本上下文不加载其最新草稿正文。`, `${project.directory}/04_state/chapter_progress.csv`)
+    } else if (previous.current_version && previous.current_version !== previousAccepted) {
+      pushSection(sections, 4, '上一章版本说明', `上一章最新草稿为 ${previous.current_version}，但正式写作上下文只读取已验收版本 ${previousAccepted}；新草稿未被采用。`, `${project.directory}/04_state/chapter_progress.csv`)
     }
   }
   const activeForeshadowing = (memory.foreshadowing || []).filter(row => !['已回收', '已废弃'].includes(row['状态']))
@@ -306,19 +314,36 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
   pushSection(sections, 9, '文风锚点', project.documents.styleGuide, `${project.directory}/04_state/style_guide.md`)
   const constraints = [chapter ? `- 本章计划字数：${chapter.planned_words || '未设置'}` : '', input.goals ? `- 写作目标：${input.goals}` : '', input.constraints ? `- 限制：${input.constraints}` : '', '- 正式剧情、设定、正文定稿及记忆更新须经作者确认。']
     .filter(Boolean).join('\n')
-  pushSection(sections, 1, '本章写作目标与限制', constraints, '用户输入 / 章纲')
+  pushSection(sections, 1, '本章写作目标与限制', constraints, '用户输入 / 章纲', true)
   if (recommended.recommendations.length > 0) {
     const textValue = recommended.recommendations.map((item, index) => `${index + 1}. 《${item.title}》（id=${item.cardId}，匹配分 ${item.score}）\n   - 推荐理由：${item.reasons.join('；')}\n   - 适用位置：${item.position}\n   - 可迁移方法：${item.method}\n   - 风险：${item.risks.join('；') || '无明显风险，仍需原创化'}\n   - 原创化变体建议：${item.variationSuggestion}`).join('\n')
     pushSection(sections, 7, '智能检索出的素材参考（只借鉴方法）', textValue, '.dsh/novel-materials/library.json')
   }
 
-  // Budget allocation: higher priority first, preserving readable truncation marks.
-  // Reserve room for the document header/title so the final string stays
-  // within the requested character budget.
-  let remaining = Math.max(0, maxChars - 480)
-  const order = sections.map((section, index) => ({ section, index })).sort((a, b) => a.section.priority - b.section.priority || a.index - b.index)
-  for (const { section } of order) {
-    const header = `\n\n## ${section.title}\n（来源：${section.source}）\n`
+  // Budget allocation. Mandatory sections (default preference, locked core
+  // settings, current chapter plan and writing constraints) are never dropped
+  // or silently truncated: if they do not fit we fail explicitly and ask for a
+  // larger budget or a deliberate reduction by the author.
+  const sectionHeader = section => `\n\n## ${section.title}\n（来源：${section.source}）\n`
+  const effectiveBudget = Math.max(0, maxChars - 480)
+  const mandatorySections = sections.filter(section => section.mandatory)
+  const requiredChars = mandatorySections.reduce((sum, section) => sum + sectionHeader(section).length + section.text.length, 0)
+  if (requiredChars > effectiveBudget) {
+    const titles = mandatorySections.map(section => section.title).join('、')
+    throw new LibraryError('context-budget-insufficient', `当前字符预算 ${maxChars} 不足以容纳必要的核心设定与创作约束（至少需要 ${requiredChars + 480} 字符，包含：${titles}）。系统不会静默丢弃它们；请提高 maxChars 或由作者精简这些内容。`)
+  }
+  let remaining = effectiveBudget - requiredChars
+  for (const section of mandatorySections) {
+    section.includedText = section.text
+    section.includedChars = section.text.length
+    section.truncated = false
+  }
+  const optional = sections
+    .map((section, index) => ({ section, index }))
+    .filter(entry => !entry.section.mandatory)
+    .sort((a, b) => a.section.priority - b.section.priority || a.index - b.index)
+  for (const { section } of optional) {
+    const header = sectionHeader(section)
     const available = remaining - header.length
     if (available <= 80) { section.includedChars = 0; section.excludedByBudget = true; continue }
     let body = section.text
@@ -346,7 +371,7 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     specialSkills: skills.specialSkills.map(skill => skill.name),
     skillConflicts: skills.conflicts,
     cardIds: recommended.recommendations.map(item => item.cardId),
-    sections: sections.map(section => ({ title: section.title, source: section.source, priority: section.priority, includedChars: section.includedChars, truncated: section.truncated === true, excludedByBudget: section.excludedByBudget === true })),
+    sections: sections.map(section => ({ title: section.title, source: section.source, priority: section.priority, mandatory: section.mandatory === true, includedChars: section.includedChars, truncated: section.truncated === true, excludedByBudget: section.excludedByBudget === true })),
     inputs: { query: input.query || '', emotion: input.emotion || '', goals: input.goals || '', constraints: input.constraints || '' },
   }
   let provenancePath = ''
@@ -359,7 +384,7 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     text: textValue,
     chars: textValue.length,
     budget: maxChars,
-    included: included.map(section => ({ title: section.title, source: section.source, includedChars: section.includedChars, truncated: section.truncated === true })),
+    included: included.map(section => ({ title: section.title, source: section.source, mandatory: section.mandatory === true, includedChars: section.includedChars, truncated: section.truncated === true })),
     excluded: sections.filter(section => section.includedChars === 0).map(section => ({ title: section.title, source: section.source })),
     cards: recommended.recommendations,
     skillConflicts: skills.conflicts,

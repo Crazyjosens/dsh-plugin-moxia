@@ -41,6 +41,7 @@ function parseTechnique(fileName, textValue) {
     updatedAt: parsed.meta.updatedAt || '',
     sections: TECHNIQUE_SECTIONS.map(title => ({ title, content: getSection(parsed.sections, title) })),
     extraSections: parsed.sections.filter(section => !known.has(section.title)).map(section => ({ ...section })),
+    preamble: parsed.preamble || '',
     raw: textValue || '',
     fileName,
   }
@@ -59,6 +60,7 @@ function renderTechnique(tech) {
       createdAt: tech.createdAt || new Date().toISOString(),
       updatedAt: tech.updatedAt || new Date().toISOString(),
     },
+    preamble: tech.preamble || '',
     sections,
   })
 }

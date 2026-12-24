@@ -77,6 +77,10 @@ function progressFromText(textValue) {
     actual_words: Number.isFinite(Number(row.actual_words)) ? Math.max(0, Number(row.actual_words)) : 0,
     current_version: String(row.current_version || '').trim(),
     updated_at: String(row.updated_at || ''),
+    finalized_version: String(row.finalized_version || '').trim(),
+    finalized_at: String(row.finalized_at || ''),
+    accepted_version: String(row.accepted_version || '').trim(),
+    accepted_at: String(row.accepted_at || ''),
   })).filter(row => row.id !== '')
 }
 
@@ -87,6 +91,10 @@ function renderProgress(rows) {
     actual_words: String(row.actual_words ?? 0),
     current_version: row.current_version || '',
     updated_at: row.updated_at || '',
+    finalized_version: row.finalized_version || '',
+    finalized_at: row.finalized_at || '',
+    accepted_version: row.accepted_version || '',
+    accepted_at: row.accepted_at || '',
   })))
 }
 
@@ -99,6 +107,7 @@ export function parseChapterOutline(id, textValue) {
     volume: meta.volume || '',
     planned_words: Number.isFinite(Number(meta.planned_words)) ? Math.max(0, Number(meta.planned_words)) : 0,
     extraSections: [],
+    preamble: parsed.preamble || '',
   }
   const knownTitles = new Set(CHAPTER_SECTION_DEFS.map(def => def.title))
   for (const def of CHAPTER_SECTION_DEFS) chapter[def.key] = getSection(parsed.sections, def.title)
@@ -115,6 +124,7 @@ function renderChapterOutline(chapter) {
   return renderMarkdownSections({
     title: displayTitle,
     meta: { id, volume: chapter.volume || '', title, planned_words: chapter.planned_words ?? 0 },
+    preamble: chapter.preamble || '',
     sections,
   })
 }
@@ -127,6 +137,7 @@ function parseVolume(id, textValue) {
     start_chapter: Number.isFinite(Number(parsed.meta.start_chapter)) ? Number(parsed.meta.start_chapter) : 0,
     end_chapter: Number.isFinite(Number(parsed.meta.end_chapter)) ? Number(parsed.meta.end_chapter) : 0,
     extraSections: [],
+    preamble: parsed.preamble || '',
   }
   const known = new Set(VOLUME_SECTION_DEFS.map(def => def.title))
   for (const def of VOLUME_SECTION_DEFS) volume[def.key] = getSection(parsed.sections, def.title)
@@ -140,6 +151,7 @@ function renderVolume(volume) {
   return renderMarkdownSections({
     title: volume.title,
     meta: { id: volume.id, start_chapter: volume.start_chapter ?? 0, end_chapter: volume.end_chapter ?? 0 },
+    preamble: volume.preamble || '',
     sections,
   })
 }
@@ -175,7 +187,7 @@ async function chaptersInSession(session) {
     const versions = await draftVersionFiles(session, id)
     const latest = versions.length > 0 ? versions[versions.length - 1] : null
     const content = latest ? await session.read(`05_drafts/${id}/${latest.file}`) : null
-    const row = { id, status: latest ? '草稿' : '待写作', actual_words: content ? nonSpaceLength(content) : 0, current_version: latest ? latest.name : '', updated_at: '' }
+    const row = { id, status: latest ? '草稿' : '待写作', actual_words: content ? nonSpaceLength(content) : 0, current_version: latest ? latest.name : '', updated_at: '', finalized_version: '', finalized_at: '', accepted_version: '', accepted_at: '' }
     rows.push(row)
     rowMap.set(id, row)
   }
@@ -204,6 +216,10 @@ function publicChapter(row) {
     actual_words: row.actual_words || 0,
     current_version: row.current_version || '',
     updated_at: row.updated_at || '',
+    finalized_version: row.finalized_version || '',
+    finalized_at: row.finalized_at || '',
+    accepted_version: row.accepted_version || '',
+    accepted_at: row.accepted_at || '',
     versions: row.versions || [],
     outlineExists: row.outlineExists !== false,
     plan: row.plan,
@@ -213,7 +229,7 @@ function publicChapter(row) {
 function ensureProgress(rows, id, now) {
   let row = rows.find(item => item.id === id)
   if (!row) {
-    row = { id, status: '待写作', actual_words: 0, current_version: '', updated_at: now }
+    row = { id, status: '待写作', actual_words: 0, current_version: '', updated_at: now, finalized_version: '', finalized_at: '', accepted_version: '', accepted_at: '' }
     rows.push(row)
   }
   return row
@@ -254,7 +270,7 @@ export async function saveBookOutline(workspace, projectRef, input = {}) {
     // Also accept key aliases used by the UI.
     const aliases = { mainline: '全书主线', escalation: '主线升级阶梯', volumes: '分卷规划', ending: '结局方向', emotionCurve: '情绪曲线' }
     for (const [key, title] of Object.entries(aliases)) if (values[key] !== undefined) setSection(parsed.sections, title, clean(values[key], 50000))
-    await session.write('03_outline/book.md', renderMarkdownSections({ title: parsed.title || '全书大纲', sections: parsed.sections }))
+    await session.write('03_outline/book.md', renderMarkdownSections({ title: parsed.title || '全书大纲', preamble: parsed.preamble || '', sections: parsed.sections }))
     return parseMarkdownSections(await session.read('03_outline/book.md'))
   }, { kind: 'save-book-outline' })
 }
@@ -313,9 +329,9 @@ export async function saveChapterPlan(workspace, projectRef, input = {}) {
       if (input[def.key] !== undefined) chapter[def.key] = clean(input[def.key], 30000)
     }
     await session.write(`03_outline/${id}.md`, renderChapterOutline(chapter))
-    if (input.status === '已定稿' && input.confirmed !== true) throw new LibraryError('confirmation-required', '定稿需要作者明确确认。')
+    if (input.status === '已定稿') throw new LibraryError('use-finalize', '请通过“确认定稿/验收”操作设置已定稿，并保留验收版本记录。')
     if (!rows.some(row => row.id === id)) {
-      rows.push({ id, status: input.status && CHAPTER_STATUSES.includes(input.status) ? input.status : '待写作', actual_words: 0, current_version: '', updated_at: now })
+      rows.push({ id, status: input.status && CHAPTER_STATUSES.includes(input.status) ? input.status : '待写作', actual_words: 0, current_version: '', updated_at: now, finalized_version: '', finalized_at: '', accepted_version: '', accepted_at: '' })
     } else if (input.status && CHAPTER_STATUSES.includes(input.status)) {
       rows.find(row => row.id === id).status = input.status
       rows.find(row => row.id === id).updated_at = now
@@ -329,7 +345,7 @@ export async function setChapterStatus(workspace, projectRef, input = {}) {
   return withProjectTransaction(workspace, projectRef, async session => {
     const id = String(input.id || '')
     if (!CHAPTER_STATUSES.includes(input.status)) throw new LibraryError('invalid-field', '章节状态无效。')
-    if (input.status === '已定稿' && input.confirmed !== true) throw new LibraryError('confirmation-required', '定稿需要作者明确确认。')
+    if (input.status === '已定稿') throw new LibraryError('use-finalize', '请通过“确认定稿/验收”操作设置已定稿，并保留验收版本记录。')
     const rows = progressFromText((await session.read('04_state/chapter_progress.csv')) || '')
     const outline = await session.read(`03_outline/${id}.md`)
     if (outline === null) throw new LibraryError('chapter-not-found', `找不到章节：${id}`)
@@ -564,9 +580,77 @@ export async function finalizeChapter(workspace, projectRef, input = {}) {
     row.current_version = selected.name
     row.actual_words = nonSpaceLength(content)
     row.updated_at = now
+    row.finalized_version = selected.name
+    row.finalized_at = now
+    row.accepted_version = selected.name
+    row.accepted_at = now
     await session.write('04_state/chapter_progress.csv', renderProgress(rows))
     return { chapter: id, status: '已定稿', version: selected.name, words: row.actual_words, finalizedAt: now }
   }, { kind: 'finalize-chapter' })
+}
+
+/**
+ * Author acceptance of the current text. Creates an immutable version if the
+ * supplied text differs from the latest one, then atomically marks the chapter
+ * finalized/accepted with version provenance. Used by the workbench accept
+ * action (confirmed must be true).
+ */
+export async function acceptChapterDraft(workspace, projectRef, input = {}) {
+  if (input.confirmed !== true) throw new LibraryError('confirmation-required', '作者验收/定稿必须明确确认。')
+  return withProjectTransaction(workspace, projectRef, async session => {
+    const id = String(input.chapter || input.id || '')
+    if (!/^ch_\d+$/.test(id)) throw new LibraryError('invalid-chapter-id', '章节 ID 无效。')
+    if ((await session.read(`03_outline/${id}.md`)) === null) throw new LibraryError('chapter-not-found', `找不到章节：${id}`)
+    if (typeof input.content !== 'string') throw new LibraryError('invalid-field', '验收正文必须是字符串。')
+    if (input.content.length > 4000000) throw new LibraryError('field-too-long', '单章正文超过上限。')
+    const content = input.content.replace(/\r\n?/g, '\n').trim()
+    if (content === '') throw new LibraryError('draft-empty', '验收正文不能为空。')
+    const files = await draftVersionFiles(session, id)
+    const latest = files[files.length - 1]
+    const latestText = latest ? (await session.read(`05_drafts/${id}/${latest.file}`, 'utf8') || '').trim() : ''
+    let selected = latest
+    let created = false
+    if (!latest || latestText !== content) {
+      const nextVersion = latest ? latest.version + 1 : 1
+      selected = { version: nextVersion, name: `v${nextVersion}`, file: `v${nextVersion}.md` }
+      await session.write(`05_drafts/${id}/${selected.file}`, `${content}\n`)
+      created = true
+    }
+    const rows = progressFromText((await session.read('04_state/chapter_progress.csv')) || '')
+    const now = new Date().toISOString()
+    const row = ensureProgress(rows, id, now)
+    row.status = '已定稿'
+    row.current_version = selected.name
+    row.actual_words = nonSpaceLength(content)
+    row.updated_at = now
+    row.finalized_version = selected.name
+    row.finalized_at = now
+    row.accepted_version = selected.name
+    row.accepted_at = now
+    await session.write('04_state/chapter_progress.csv', renderProgress(rows))
+    return { chapter: id, status: '已定稿', version: selected.name, created, words: row.actual_words, acceptedAt: now, note: input.note ? String(input.note).slice(0, 2000) : '' }
+  }, { kind: 'accept-chapter' })
+}
+
+/** Previous chapter context must use the author-accepted version, never an unaccepted newer draft. */
+export function acceptedVersionOf(chapter) {
+  if (!chapter) return ''
+  if (chapter.finalized_version) return chapter.finalized_version
+  if (chapter.status === '已定稿' && chapter.current_version) return chapter.current_version
+  return ''
+}
+
+/** Read-only gate used before recording formal material usage for a project/chapter. */
+export async function assertChapterAcceptedForUsage(workspace, projectRef, chapterId) {
+  return withProjectRead(workspace, projectRef, async session => {
+    const rows = progressFromText((await session.read('04_state/chapter_progress.csv')) || '')
+    const row = rows.find(item => item.id === chapterId)
+    if (!row) throw new LibraryError('chapter-not-found', `找不到章节：${chapterId}`)
+    if (!row.accepted_version || row.status !== '已定稿' || row.accepted_version !== row.current_version) {
+      throw new LibraryError('chapter-not-accepted', `章节 ${chapterId} 尚未经作者验收定稿（或定稿后又有新的未验收版本），素材正式使用记录只能在验收后写入。`)
+    }
+    return { chapterId, acceptedVersion: row.accepted_version, acceptedAt: row.accepted_at || '' }
+  })
 }
 
 export async function getProjectOverview(workspace, projectRef) {

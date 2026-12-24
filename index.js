@@ -67,6 +67,8 @@ import {
   updateProjectMeta,
 } from './project-store.js'
 import {
+  assertChapterAcceptedForUsage,
+  acceptedVersionOf,
   deleteScene,
   diffChapterDrafts,
   finalizeChapter,
@@ -84,6 +86,7 @@ import {
 } from './project-outline.js'
 import {
   applyMemoryProposal,
+  deleteItem,
   deleteForeshadowing,
   deleteTimelineEvent,
   getMemory,
@@ -97,6 +100,18 @@ import {
 import { deleteTechnique, listTechniques, saveTechnique } from './techniques-store.js'
 import { checkSkillConflicts, getSkillContent, listSkills, setProjectSkills } from './skill-store.js'
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
+import { acceptWorkbench, getWorkbenchState, runPlanner, runWorkbenchRole, startWorkbench } from './workbench-core.js'
+import { createModelInvoker } from './model-bridge.js'
+import {
+  getAuditStatus,
+  listReviewReports,
+  runChapterReview,
+  runContinuityAudit,
+  runEndingForeshadowCheck,
+  runVolumeReconciliation,
+} from './audit-core.js'
+import { exportBook } from './export-core.js'
+import { analyzeText, buildDashboard } from './analytics-core.js'
 
 export const name = 'novel-materials'
 export const inject = ['connection', 'webServer', 'agents', 'workingDirectory', 'systemPrompt']
@@ -379,6 +394,9 @@ export function apply(ctx) {
 
       if (endpoint === 'useCard') {
         const id = idOf(request)
+        if (text(request.projectId, 80) && text(request.chapterId, 60)) {
+          await assertChapterAcceptedForUsage(ws, text(request.projectId, 80), text(request.chapterId, 60))
+        }
         return await serialize(async () => {
           const outcome = await withStoreTransaction(ws, ({ library }) => {
             const index = library.cards.findIndex(item => item.id === id)
@@ -738,6 +756,7 @@ export function apply(ctx) {
       if (endpoint === 'foreshadowingSave') return await serialize(async () => ({ ok: true, value: await upsertForeshadowing(ws, projectId(), isRecord(request.item) ? request.item : {}) }))
       if (endpoint === 'foreshadowingDelete') return await serialize(async () => ({ ok: true, value: await deleteForeshadowing(ws, projectId(), text(request.id, 80)) }))
       if (endpoint === 'itemSave') return await serialize(async () => ({ ok: true, value: { item: await upsertItem(ws, projectId(), isRecord(request.item) ? request.item : {}) } }))
+      if (endpoint === 'itemDelete') return await serialize(async () => ({ ok: true, value: await deleteItem(ws, projectId(), text(request.id, 80)) }))
       if (endpoint === 'memorySummarySave') return await serialize(async () => ({ ok: true, value: await saveMemorySummary(ws, projectId(), request) }))
       if (endpoint === 'memoryProposalApply') return await serialize(async () => ({ ok: true, value: await applyMemoryProposal(ws, projectId(), { proposalId: request.proposalId, confirmed: request.confirmed === true }) }))
       if (endpoint === 'memoryProposalReject') return await serialize(async () => ({ ok: true, value: await rejectMemoryProposal(ws, projectId(), request.proposalId) }))
@@ -750,6 +769,97 @@ export function apply(ctx) {
       if (endpoint === 'skillsCheck') return await serialize(async () => ({ ok: true, value: { conflicts: await checkSkillConflicts(ws, Array.isArray(request.names) ? request.names : []) } }))
       if (endpoint === 'recommendCards') return await serialize(async () => ({ ok: true, value: await recommendCards(ws, projectId(), { chapter: request.chapter || '', query: request.query || '', emotion: request.emotion || '', limit: request.limit, cooldown: request.cooldown, includeRecent: request.includeRecent === true, allowOtherGenre: request.allowOtherGenre === true }) }))
       if (endpoint === 'writingContext') return await serialize(async () => ({ ok: true, value: await assembleWritingContext(ws, projectId(), { chapter: request.chapter || '', maxChars: request.maxChars, query: request.query || '', emotion: request.emotion || '', goals: request.goals || '', constraints: request.constraints || '', characters: request.characters, materialLimit: request.materialLimit, writeLog: request.writeLog !== false }) }))
+
+      // -----------------------------------------------------------------
+      // Round 3: five-role workbench, review center and audit reports
+      if (endpoint === 'workbenchStart') return await serialize(async () => ({
+        ok: true,
+        value: await startWorkbench(ws, projectId(), {
+          chapter: request.chapter, goals: request.goals, constraints: request.constraints,
+          maxChars: request.maxChars, query: request.query, emotion: request.emotion,
+          materialLimit: request.materialLimit, usedCardIds: request.usedCardIds,
+        }),
+      }))
+      if (endpoint === 'workbenchGet') return await serialize(async () => ({ ok: true, value: await getWorkbenchState(ws, projectId(), { chapterId: request.chapterId || '', runId: request.runId || '' }) }))
+      if (endpoint === 'workbenchRole') return await serialize(async () => ({
+        ok: true,
+        value: await runWorkbenchRole(ws, projectId(), {
+          runId: request.runId, action: request.action, invoke: createModelInvoker(ctx, sessionId), signal,
+        }),
+      }))
+      if (endpoint === 'workbenchPlanner') return await serialize(async () => ({
+        ok: true,
+        value: await runPlanner(ws, projectId(), {
+          type: request.type, instructions: request.instructions, invoke: createModelInvoker(ctx, sessionId), signal,
+        }),
+      }))
+      if (endpoint === 'workbenchAccept') return await serialize(async () => ({
+        ok: true,
+        value: await acceptWorkbench(ws, projectId(), { runId: request.runId, finalText: request.finalText, confirmed: request.confirmed === true }),
+      }))
+      if (endpoint === 'reviewRun') return await serialize(async () => ({
+        ok: true,
+        value: await runChapterReview(ws, projectId(), { chapter: request.chapter, version: request.version || '', invoke: createModelInvoker(ctx, sessionId), signal }),
+      }))
+      if (endpoint === 'reviewReports') return await serialize(async () => ({ ok: true, value: { reports: await listReviewReports(ws, projectId()) } }))
+      if (endpoint === 'auditStatus') return await serialize(async () => ({ ok: true, value: await getAuditStatus(ws, projectId()) }))
+      if (endpoint === 'continuityAudit') return await serialize(async () => ({
+        ok: true,
+        value: await runContinuityAudit(ws, projectId(), { upToChapter: request.upToChapter || '', invoke: createModelInvoker(ctx, sessionId), signal }),
+      }))
+      if (endpoint === 'volumeReconcile') return await serialize(async () => ({
+        ok: true,
+        value: await runVolumeReconciliation(ws, projectId(), { volumeId: request.volumeId || '', invoke: createModelInvoker(ctx, sessionId), signal }),
+      }))
+      if (endpoint === 'endingForeshadowCheck') return await serialize(async () => ({
+        ok: true,
+        value: await runEndingForeshadowCheck(ws, projectId(), { withAi: request.withAi === true, invoke: createModelInvoker(ctx, sessionId), signal }),
+      }))
+      if (endpoint === 'dashboardGet') return await serialize(async () => {
+        const project = await getProject(ws, projectId())
+        const outline = await getOutline(ws, projectId())
+        const memory = await getMemory(ws, projectId())
+        const characters = await getCharacters(ws, projectId())
+        return { ok: true, value: buildDashboard(project, outline, memory, characters.characters || [], { currentChapter: request.chapter || undefined }) }
+      })
+      if (endpoint === 'qualityAnalyze') return await serialize(async () => {
+        const chapter = text(request.chapter, 40)
+        if (!/^ch_\d+$/.test(chapter)) throw new LibraryError('invalid-chapter-id', '文本质量分析需要指定章节。')
+        const draft = await getChapterDraft(ws, projectId(), chapter, text(request.version, 20))
+        return { ok: true, value: { chapter, version: draft.version, words: draft.words, analysis: analyzeText(draft.content), generatedAt: new Date().toISOString(), method: 'script-metrics-only' } }
+      })
+      if (endpoint === 'bookExport') return await serialize(async () => {
+        const format = text(request.format, 20)
+        if (!['txt', 'markdown', 'docx', 'epub'].includes(format)) throw new LibraryError('invalid-format', '导出格式必须是 txt / markdown / docx / epub。')
+        const project = await getProject(ws, projectId())
+        const outline = await getOutline(ws, projectId())
+        const includeUnfinalized = request.includeUnfinalized === true
+        const volumeMap = new Map(outline.volumes.map(volume => [volume.id, volume.title]))
+        let chapters = outline.chapters
+        if (Array.isArray(request.chapterIds) && request.chapterIds.length > 0) {
+          const wanted = new Set(request.chapterIds.map(String))
+          chapters = chapters.filter(chapter => wanted.has(chapter.id))
+        }
+        if (request.volume) chapters = chapters.filter(chapter => chapter.volume === request.volume)
+        const selected = []
+        for (const chapter of chapters) {
+          const version = includeUnfinalized ? (chapter.current_version || acceptedVersionOf(chapter)) : acceptedVersionOf(chapter)
+          if (!version) continue
+          const draft = await getChapterDraft(ws, projectId(), chapter.id, version)
+          selected.push({ id: chapter.id, title: chapter.title, volume: chapter.volume || '', volumeTitle: volumeMap.get(chapter.volume) || '', status: chapter.status, version, content: draft.content, order: selected.length })
+        }
+        if (selected.length === 0) {
+          throw new LibraryError('no-accepted-chapters', includeUnfinalized ? '没有可导出的章节。' : '没有已验收定稿的章节可导出；如确需导出未定稿内容，请明确选择“包含未验收草稿”。')
+        }
+        const out = exportBook({ title: project.title, intro: project.intro, chapters: selected }, {
+          format,
+          metadata: { title: project.title, author: text(request.author, 200), intro: project.intro, language: 'zh-CN' },
+          scope: { chapterIds: selected.map(chard => chard.id), includeUnfinalized: true },
+          fileName: text(request.fileName, 200) || undefined,
+        })
+        const buffer = Buffer.from(out.buffer)
+        return { ok: true, value: { format: out.format, fileName: out.fileName, mimeType: out.mimeType, bytes: buffer.length, chapterCount: out.chapterCount, charCount: out.charCount, base64: buffer.toString('base64') } }
+      })
 
       return fail('unknown-operation', `Unknown operation: ${endpoint}`)
     } catch (error) {

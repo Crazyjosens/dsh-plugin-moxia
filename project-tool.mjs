@@ -59,7 +59,7 @@ async function run() {
     const limit = Number(option(rest, '--limit'))
     const result = await recommendCards(workspace, projectRef, {
       chapter: option(rest, '--chapter'),
-      limit: Number.isFinite(limit) && limit > 0 ? limit : 5,
+      limit: Number.isFinite(limit) && limit > 0 ? limit : 2,
       query: option(rest, '--query'),
       emotion: option(rest, '--emotion'),
       includeRecent: flag(rest, '--include-recent'),

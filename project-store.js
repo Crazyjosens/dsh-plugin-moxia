@@ -37,7 +37,7 @@ export const CHARACTER_STATE_HEADERS = ['character', '姓名', '位置', '状态
 export const HISTORY_HEADERS = [...CHARACTER_STATE_HEADERS, 'recorded_at']
 export const TIMELINE_HEADERS = ['id', '故事时间', '叙述顺序', '章节', '故事线', '标题', '描述', '人物', '状态']
 export const SCENE_HEADERS = ['id', '章节', '顺序', '标题', '地点', '人物', '目标', '冲突', '转折', '备注']
-export const PROGRESS_HEADERS = ['id', 'status', 'actual_words', 'current_version', 'updated_at']
+export const PROGRESS_HEADERS = ['id', 'status', 'actual_words', 'current_version', 'updated_at', 'finalized_version', 'finalized_at', 'accepted_version', 'accepted_at']
 export const VOLUME_SUMMARY_HEADERS = ['volume', 'title', 'summary', 'key_events', 'open_conflicts', 'updated_at']
 export const CHAPTER_SUMMARY_HEADERS = ['chapter', 'title', 'summary', 'characters', 'events', 'open_conflicts', 'version', 'updated_at']
 export const ITEM_HEADERS = ['id', 'item', 'owner', 'location', 'status', 'chapter', 'notes']
@@ -530,7 +530,7 @@ export async function updateProjectMeta(workspace, projectRef, patch = {}) {
       const premiseText = (await session.read('00_premise.md')) || initialPremiseText(next.title || meta.title)
       const parsed = parseMarkdownSections(premiseText)
       setSection(parsed.sections, '一句话核心', intro)
-      await session.write('00_premise.md', renderMarkdownSections({ title: parsed.title, sections: parsed.sections }))
+      await session.write('00_premise.md', renderMarkdownSections({ title: parsed.title, preamble: parsed.preamble || '', sections: parsed.sections }))
     }
     return { ...next, directory: meta.directory }
   }, { kind: 'update-project-meta' })
@@ -546,13 +546,13 @@ function characterFromText(fileName, textValue) {
   const knownTitles = new Set(CHARACTER_FIELDS.map(field => field.title))
   for (const field of CHARACTER_FIELDS) fields[field.key] = getSection(parsed.sections, field.title)
   const extraSections = parsed.sections.filter(section => !knownTitles.has(section.title)).map(section => ({ ...section }))
-  return { id, fileName, name: parsed.title || fields.identity || id, fields, extraSections }
+  return { id, fileName, name: parsed.title || fields.identity || id, fields, extraSections, preamble: parsed.preamble || '' }
 }
 
 function renderCharacter(character) {
   const sections = CHARACTER_FIELDS.map(field => ({ title: field.title, content: character.fields?.[field.key] || '' }))
   for (const extra of character.extraSections || []) sections.push({ title: extra.title, content: extra.content })
-  return renderMarkdownSections({ title: character.name, sections })
+  return renderMarkdownSections({ title: character.name, preamble: character.preamble || '', sections })
 }
 
 export async function listCharacters(session) {
@@ -614,11 +614,12 @@ export function parseWorld(textValue) {
     return { title: section.title, content, locked: marker }
   })
   if (sections.length === 0) for (const section of WORLD_DEFAULT_SECTIONS) sections.push({ title: section.title, content: section.content, locked: section.locked === true })
-  return { title: parsed.title || '世界观圣经', sections }
+  return { title: parsed.title || '世界观圣经', preamble: parsed.preamble || '', sections }
 }
 
 export function renderWorld(world) {
   const lines = [`# ${world.title || '世界观圣经'}`, '']
+  if (world.preamble && String(world.preamble).trim() !== '') lines.push(String(world.preamble).trimEnd(), '')
   for (const section of world.sections) {
     lines.push(`## ${section.title}`, '')
     if (section.locked) lines.push(WORLD_LOCK_MARKER)

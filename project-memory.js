@@ -33,6 +33,9 @@ import {
   withProjectTransaction,
 } from './project-store.js'
 
+const TABLE_START = '<!-- novel:managed-table:start -->'
+const TABLE_END = '<!-- novel:managed-table:end -->'
+
 function clean(value, max = 20000) {
   if (value === undefined || value === null) return ''
   if (typeof value !== 'string') throw new LibraryError('invalid-field', '字段必须是字符串。')
@@ -45,23 +48,62 @@ function csvRows(textValue, headers) {
   return ensureCsvColumns(textValue, headers).rows
 }
 
-function parseStates(textValue) {
+function managedSlice(textValue) {
+  const text = String(textValue ?? '')
+  const start = text.indexOf(TABLE_START)
+  if (start < 0) return text
+  const end = text.indexOf(TABLE_END, start + TABLE_START.length)
+  if (end < 0) return text
+  return text.slice(start + TABLE_START.length, end)
+}
+
+function hasAllHeaders(parsed, headers) {
+  return parsed.headers.length > 0 && headers.every(header => parsed.headers.includes(header))
+}
+
+function onlyManagedLines(textValue, title, headers) {
+  if (!textValue || textValue.trim() === '') return true
   const parsed = parseMarkdownTable(textValue)
+  if (!hasAllHeaders(parsed, headers)) return false
+  const remaining = String(textValue).split(/\r?\n/).filter(line => !/^\s*\|/.test(line) && line.trim() !== '' && line.trim() !== `# ${title}`)
+  return remaining.length === 0
+}
+
+function renderManagedTable(original, title, headers, rows, sectionTitle = '结构化表格（插件维护）') {
+  const table = renderMarkdownTable(headers, rows)
+  const block = `${TABLE_START}\n${table}${TABLE_END}\n`
+  if (original && original.includes(TABLE_START) && original.includes(TABLE_END)) {
+    const start = original.indexOf(TABLE_START)
+    const end = original.indexOf(TABLE_END, start)
+    return `${original.slice(0, start)}${block}${original.slice(end + TABLE_END.length)}`.replace(/\n{3,}/g, '\n\n')
+  }
+  if (!original || original.trim() === '') return `# ${title}\n\n${block}`
+  if (onlyManagedLines(original, title, headers)) return `# ${title}\n\n${block}`
+  // Human-authored custom format: keep every original line and append the
+  // plugin-managed table under a clearly separated section. Nothing is
+  // converted or overwritten.
+  return `${original.trimEnd()}\n\n## ${sectionTitle}\n\n${block}`
+}
+
+function parseStates(textValue) {
+  const parsed = parseMarkdownTable(managedSlice(textValue))
+  if (!hasAllHeaders(parsed, CHARACTER_STATE_HEADERS)) return []
   const rows = parsed.rows.map(row => Object.fromEntries(CHARACTER_STATE_HEADERS.map(header => [header, row[header] || ''])))
   return rows.filter(row => row.character || row['姓名'])
 }
 
-function renderStates(rows) {
-  return `# 人物当前状态\n\n${renderMarkdownTable(CHARACTER_STATE_HEADERS, rows)}\n`
+function renderStates(rows, original = '') {
+  return renderManagedTable(original, '人物当前状态', CHARACTER_STATE_HEADERS, rows, '结构化状态表（插件维护）')
 }
 
 function parseTimeline(textValue) {
-  const parsed = parseMarkdownTable(textValue)
+  const parsed = parseMarkdownTable(managedSlice(textValue))
+  if (!hasAllHeaders(parsed, TIMELINE_HEADERS)) return []
   return parsed.rows.map(row => Object.fromEntries(TIMELINE_HEADERS.map(header => [header, row[header] || '']))).filter(row => row.id)
 }
 
-function renderTimeline(rows) {
-  return `# 时间线\n\n${renderMarkdownTable(TIMELINE_HEADERS, rows)}\n`
+function renderTimeline(rows, original = '') {
+  return renderManagedTable(original, '时间线', TIMELINE_HEADERS, rows, '结构化时间线（插件维护）')
 }
 
 function progressRows(session) {
@@ -135,7 +177,7 @@ function applyCharacterStateToFiles(cache, input, now, chapter) {
   }
   row['更新章节'] = clean(chapter || input.chapter, 60) || row['更新章节'] || ''
   row['更新原因'] = clean(input.reason, 2000) || row['更新原因'] || ''
-  cache.set('04_state/characters_state.md', renderStates(stateRows))
+  cache.set('04_state/characters_state.md', renderStates(stateRows, cache.get('04_state/characters_state.md') || ''))
   const history = csvRows(cache.get('04_state/character_state_history.csv') || '', HISTORY_HEADERS)
   history.push({ ...row, recorded_at: now })
   cache.set('04_state/character_state_history.csv', stringifyCsv(HISTORY_HEADERS, history))
@@ -151,7 +193,7 @@ function applyCharacterStateToFiles(cache, input, now, chapter) {
   }
   if (input.known !== undefined || input.knownInfo !== undefined) setSection(sections, '已知信息', clean(input.known ?? input.knownInfo, 12000))
   if (input.unknown !== undefined || input.unknownInfo !== undefined) setSection(sections, '未知信息', clean(input.unknown ?? input.unknownInfo, 12000))
-  cache.set(charFile, renderMarkdownSections({ title: charParsed.title || characterId, sections }))
+  cache.set(charFile, renderMarkdownSections({ title: charParsed.title || characterId, preamble: charParsed.preamble || '', sections }))
   return row
 }
 
@@ -173,12 +215,13 @@ function applyTimelineToFiles(cache, input, now) {
   for (const header of TIMELINE_HEADERS) if (input[header] !== undefined) row[header] = clean(input[header], 12000)
   if (!row['标题'] && !row['描述']) throw new LibraryError('invalid-field', '时间线事件至少要填写标题或描述。')
   if (row['章节'] === '') row['章节'] = clean(input.chapter, 60)
-  cache.set('04_state/timeline.md', renderTimeline(rows))
+  cache.set('04_state/timeline.md', renderTimeline(rows, cache.get('04_state/timeline.md') || ''))
   return row
 }
 
 function applyForeshadowToFiles(cache, input, now) {
-  const rows = csvRows(cache.get('04_state/foreshadowing.csv') || '', FORESHADOW_HEADERS)
+  const originalCsv = cache.get('04_state/foreshadowing.csv') || ''
+  const { headers: csvHeaders, rows } = ensureCsvColumns(originalCsv, FORESHADOW_HEADERS)
   let id = clean(input.id, 60)
   let row = rows.find(item => item.id === id)
   if (!row) {
@@ -201,7 +244,7 @@ function applyForeshadowToFiles(cache, input, now) {
   if (!row['标题']) row['标题'] = row['内容'].slice(0, 40)
   // 更新说明 acts as a compact recent note; full progression stays in 推进记录.
   row['更新说明'] = clean(input.note, 2000) || row['更新说明']
-  cache.set('04_state/foreshadowing.csv', stringifyCsv(FORESHADOW_HEADERS, rows))
+  cache.set('04_state/foreshadowing.csv', stringifyCsv(csvHeaders, rows))
   return { row, rows }
 }
 
@@ -330,7 +373,7 @@ export async function deleteTimelineEvent(workspace, projectRef, id) {
     const rows = parseTimeline((await session.read('04_state/timeline.md')) || '')
     const next = rows.filter(row => row.id !== id)
     if (next.length === rows.length) throw new LibraryError('not-found', '时间线事件不存在。')
-    await session.write('04_state/timeline.md', renderTimeline(next))
+    await session.write('04_state/timeline.md', renderTimeline(next, (await session.read('04_state/timeline.md')) || ''))
     return { id }
   }, { kind: 'delete-timeline' })
 }
@@ -351,10 +394,11 @@ export async function upsertForeshadowing(workspace, projectRef, input = {}) {
 
 export async function deleteForeshadowing(workspace, projectRef, id) {
   return withProjectTransaction(workspace, projectRef, async session => {
-    const rows = csvRows((await session.read('04_state/foreshadowing.csv')) || '', FORESHADOW_HEADERS)
+    const originalCsv = (await session.read('04_state/foreshadowing.csv')) || ''
+    const { headers, rows } = ensureCsvColumns(originalCsv, FORESHADOW_HEADERS)
     const next = rows.filter(row => row.id !== id)
     if (next.length === rows.length) throw new LibraryError('not-found', '伏笔不存在。')
-    await session.write('04_state/foreshadowing.csv', stringifyCsv(FORESHADOW_HEADERS, next))
+    await session.write('04_state/foreshadowing.csv', stringifyCsv(headers, next))
     return { id }
   }, { kind: 'delete-foreshadowing' })
 }
@@ -370,6 +414,17 @@ export async function upsertItem(workspace, projectRef, input = {}) {
   }, { kind: 'upsert-item' })
 }
 
+export async function deleteItem(workspace, projectRef, id) {
+  return withProjectTransaction(workspace, projectRef, async session => {
+    const original = (await session.read('04_state/memory/items.csv')) || ''
+    const { headers, rows } = ensureCsvColumns(original, ITEM_HEADERS)
+    const next = rows.filter(row => row.id !== id)
+    if (next.length === rows.length) throw new LibraryError('not-found', '重要物品不存在。')
+    await session.write('04_state/memory/items.csv', stringifyCsv(headers, next))
+    return { id }
+  }, { kind: 'delete-item' })
+}
+
 export async function saveMemorySummary(workspace, projectRef, input = {}) {
   return withProjectTransaction(workspace, projectRef, async session => {
     const scope = input.scope
@@ -381,7 +436,7 @@ export async function saveMemorySummary(workspace, projectRef, input = {}) {
       if (input.sections && isRecord(input.sections)) {
         for (const [title, content] of Object.entries(input.sections)) setSection(parsed.sections, title, clean(content, 20000))
       }
-      await session.write('04_state/memory/book_summary.md', renderMarkdownSections({ title: parsed.title || '全书摘要', sections: parsed.sections }))
+      await session.write('04_state/memory/book_summary.md', renderMarkdownSections({ title: parsed.title || '全书摘要', preamble: parsed.preamble || '', sections: parsed.sections }))
       return { scope: 'book' }
     }
     if (scope === 'volume') {
