@@ -44,11 +44,19 @@
     "backup.js",
     "search-core.js",
     "analyzer-core.js",
+    "project-format.js",
+    "project-store.js",
+    "project-outline.js",
+    "project-memory.js",
+    "techniques-store.js",
+    "skill-store.js",
+    "recommend-core.js",
     "doc.js",
     "sync-doc.mjs",
     "analyze-text.mjs",
     "library-tool.mjs",
     "backup-tool.mjs",
+    "project-tool.mjs",
     "pinyin-data.json",
     "cordis.patch.yml",
     "locale/*.json",
@@ -62,6 +70,7 @@
   "scripts": {
     "test": "node --test",
     "test:safety": "node --test test/safety.test.mjs",
+    "test:project": "node --test test/project.test.mjs",
     "build:pinyin": "node scripts/build-pinyin-data.mjs"
   },
   "dsh": {

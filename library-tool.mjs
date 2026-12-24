@@ -93,6 +93,9 @@ async function useCards(args) {
   const ids = idsRaw.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean)
   const chapter = optionValue(args, '--chapter')
   const note = optionValue(args, '--note')
+  const projectId = optionValue(args, '--project')
+  const volumeId = optionValue(args, '--volume')
+  const chapterId = optionValue(args, '--chapter-id')
   const markUsed = flag(args, '--mark-used')
   if (!workspace || ids.length === 0) {
     throw new LibraryError('usage', '用法：use <workspace> --cards <id1,id2> [--chapter "第12章"] [--note "用途"] [--mark-used]')
@@ -113,6 +116,9 @@ async function useCards(args) {
         note,
         markUsed,
         dedupeLabel: chapter !== '',
+        projectId,
+        volumeId,
+        chapterId,
       })
       if (res.changed) library.cards[idx] = { ...res.card, revision: (res.card.revision || 0) + 1 }
       if (res.duplicate) duplicates.push(id)

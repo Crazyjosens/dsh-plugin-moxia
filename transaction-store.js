@@ -87,6 +87,11 @@ async function readManifest(directory) {
 async function applyManifestTargets(workspace, directory, manifest, side) {
   for (const [index, change] of manifest.changes.entries()) {
     const { target } = safeTarget(workspace, change.path)
+    if (side === 'new' && change.delete === true) {
+      await unlink(target).catch(error => { if (error?.code !== 'ENOENT') throw error })
+      await fsyncDirectory(dirname(target))
+      continue
+    }
     const staged = join(directory, side === 'new' ? `new-${index}` : `old-${index}`)
     if (side === 'old' && !change.oldExists) {
       await unlink(target).catch(error => { if (error?.code !== 'ENOENT') throw error })
@@ -208,11 +213,12 @@ export async function commitFileChangesLocked(workspace, changes, options = {}) 
   const prepared = []
   const seen = new Set()
   for (const item of changes) {
-    const data = Buffer.isBuffer(item.data) ? item.data : Buffer.from(String(item.data ?? ''), 'utf8')
     const { target, rel } = safeTarget(workspace, item.path)
     if (seen.has(rel)) throw new LibraryError('invalid-transaction', `同一事务重复写入路径：${rel}`)
     seen.add(rel)
-    prepared.push({ target, path: rel, data, kind: item.kind || 'file' })
+    const deleting = item.delete === true
+    const data = deleting ? Buffer.alloc(0) : (Buffer.isBuffer(item.data) ? item.data : Buffer.from(String(item.data ?? ''), 'utf8'))
+    prepared.push({ target, path: rel, data, kind: item.kind || 'file', delete: deleting })
   }
   if (prepared.length === 0) return { txId: '', state: 'committed', changes: [] }
   if (options.lock) await options.lock.assertHeld()
@@ -239,10 +245,11 @@ export async function commitFileChangesLocked(workspace, changes, options = {}) 
       manifest.changes.push({
         path: change.path,
         kind: change.kind,
+        delete: change.delete === true,
         oldExists: old !== null,
         oldHash: old === null ? '' : sha256(old),
-        newHash: sha256(change.data),
-        size: change.data.length,
+        newHash: change.delete === true ? '' : sha256(change.data),
+        size: change.delete === true ? 0 : change.data.length,
       })
     }
     await writeManifest(directory, manifest)
@@ -258,9 +265,15 @@ export async function commitFileChangesLocked(workspace, changes, options = {}) 
 
     for (const [index, change] of manifest.changes.entries()) {
       if (options.lock) await options.lock.assertHeld()
+      const { target } = safeTarget(workspace, change.path)
+      if (change.delete === true) {
+        await unlink(target).catch(error => { if (error?.code !== 'ENOENT') throw error })
+        await fsyncDirectory(dirname(target))
+        if (options.crashAt === `afterApply:${index}`) throw crashError(`afterApply:${index}`)
+        continue
+      }
       const data = await readFile(join(directory, `new-${index}`))
       if (sha256(data) !== change.newHash) throw new LibraryError('recovery-required', `事务 ${txId} 的新副本校验失败。`)
-      const { target } = safeTarget(workspace, change.path)
       await writeFileAtomic(target, data, { retries: options.renameRetries, retryDelayMs: options.retryDelayMs })
       if (options.failAtApply === index) throw new Error(`Injected write failure after applying ${change.path}`)
       if (options.crashAt === `afterApply:${index}`) throw crashError(`afterApply:${index}`)

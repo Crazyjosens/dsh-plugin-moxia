@@ -295,13 +295,17 @@ export function bumpUsage(current, options = {}) {
   if (delta === 1) {
     const label = text(options.label, LIMITS.usageLabel) || '手动记录'
     // Optional dedupe by non-empty chapter label when requested (AI chapter write-back).
-    if (options.dedupeLabel !== false && label !== '手动记录' && prevLog.some(entry => entry.label === label)) {
+    if (options.dedupeLabel !== false && label !== '手动记录' && prevLog.some(entry =>
+      entry.label === label && (!options.projectId || entry.projectId === text(options.projectId, 80)))) {
       const marked = options.markUsed && current.status !== 'used'
         ? { ...current, status: 'used', updatedAt: now }
         : current
       return { card: marked, changed: marked !== current, duplicate: true }
     }
     const entry = { label, at: now, note: text(options.note, LIMITS.usageNote) }
+    if (options.projectId) entry.projectId = text(options.projectId, 80)
+    if (options.volumeId) entry.volumeId = text(options.volumeId, 40)
+    if (options.chapterId) entry.chapterId = text(options.chapterId, 60)
     return {
       card: {
         ...current,

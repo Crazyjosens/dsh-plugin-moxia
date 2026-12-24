@@ -1,0 +1,682 @@
+/**
+ * File-first project store for Chuangzuo.md-compatible novels.
+ *
+ * Canonical story data lives in each project's Markdown/CSV files. The only
+ * JSON metadata is `.novel/project.json` (id, title, genre, preferences, bound
+ * skills). `.dsh/novel-projects/registry.json` is a rebuildable index only.
+ * All writes use the same workspace lock + journaled transaction engine as the
+ * material library, so project edits are atomic and crash-recoverable.
+ */
+import { randomUUID } from 'node:crypto'
+import { lstat, readFile, readdir } from 'node:fs/promises'
+import { basename, isAbsolute, join, relative, resolve } from 'node:path'
+import { LibraryError, isRecord, text } from './core.js'
+import {
+  CHAPTER_STATUSES,
+  FORESHADOW_STATUSES,
+  ensureCsvColumns,
+  getSection,
+  parseMarkdownSections,
+  parseMarkdownTable,
+  parseCsv,
+  renderMarkdownSections,
+  renderMarkdownTable,
+  setSection,
+  sha1,
+  stringifyCsv,
+} from './project-format.js'
+import { commitFileChangesLocked, recoverTransactionsLocked } from './transaction-store.js'
+import { withWorkspaceLock } from './workspace-lock.js'
+
+export const PROJECT_META_REL = '.novel/project.json'
+export const REGISTRY_REL = '.dsh/novel-projects/registry.json'
+export const PROJECT_STATUSES = ['planning', 'writing', 'paused', 'completed']
+
+export const FORESHADOW_HEADERS = ['id', '标题', '内容', '埋设章', '涉及人物', '关联剧情', '推进记录', '计划回收章', '实际回收章', '重要程度', '状态', '更新说明']
+export const CHARACTER_STATE_HEADERS = ['character', '姓名', '位置', '状态', '已知信息', '未知信息', '关系', '持有物', '更新章节', '更新原因']
+export const HISTORY_HEADERS = [...CHARACTER_STATE_HEADERS, 'recorded_at']
+export const TIMELINE_HEADERS = ['id', '故事时间', '叙述顺序', '章节', '故事线', '标题', '描述', '人物', '状态']
+export const SCENE_HEADERS = ['id', '章节', '顺序', '标题', '地点', '人物', '目标', '冲突', '转折', '备注']
+export const PROGRESS_HEADERS = ['id', 'status', 'actual_words', 'current_version', 'updated_at']
+export const VOLUME_SUMMARY_HEADERS = ['volume', 'title', 'summary', 'key_events', 'open_conflicts', 'updated_at']
+export const CHAPTER_SUMMARY_HEADERS = ['chapter', 'title', 'summary', 'characters', 'events', 'open_conflicts', 'version', 'updated_at']
+export const ITEM_HEADERS = ['id', 'item', 'owner', 'location', 'status', 'chapter', 'notes']
+
+const WORLD_LOCK_MARKER = '<!-- novel:locked -->'
+const DEFAULT_SKILL = 'novel-creation-preferences'
+
+export const CHARACTER_FIELDS = [
+  { key: 'aliases', title: '别名' },
+  { key: 'identity', title: '身份' },
+  { key: 'age', title: '年龄' },
+  { key: 'appearance', title: '外貌' },
+  { key: 'personality', title: '性格' },
+  { key: 'background', title: '背景经历' },
+  { key: 'motivation', title: '行为动机' },
+  { key: 'coreDesire', title: '核心欲望' },
+  { key: 'weaknesses', title: '缺点与弱点' },
+  { key: 'speechHabits', title: '语言习惯' },
+  { key: 'neverDoes', title: '绝不会做的事' },
+  { key: 'relationships', title: '人物关系' },
+  { key: 'arc', title: '成长弧线' },
+  { key: 'currentState', title: '当前状态' },
+  { key: 'knownInfo', title: '已知信息' },
+  { key: 'unknownInfo', title: '未知信息' },
+  { key: 'firstAppearance', title: '首次登场章节' },
+  { key: 'lastAppearance', title: '最近出现章节' },
+]
+
+export const WORLD_DEFAULT_SECTIONS = [
+  { title: '硬性规则', content: '', locked: true },
+  { title: '地理与地点', content: '' },
+  { title: '历史背景', content: '' },
+  { title: '社会制度', content: '' },
+  { title: '势力与组织', content: '' },
+  { title: '力量体系', content: '' },
+  { title: '经济体系', content: '' },
+  { title: '特殊能力', content: '' },
+  { title: '重要物品', content: '' },
+  { title: '术语表', content: '' },
+]
+
+export const BOOK_DEFAULT_SECTIONS = ['全书主线', '主线升级阶梯', '分卷规划', '结局方向', '情绪曲线']
+
+function cleanText(value, max = 20000) {
+  if (value === undefined || value === null) return ''
+  if (typeof value !== 'string') throw new LibraryError('invalid-field', '字段必须是字符串。')
+  const str = value.replace(/\r\n?/g, '\n').trim()
+  if (str.length > max) throw new LibraryError('field-too-long', `内容超过 ${max} 个字符。`)
+  return str
+}
+
+export function safeDirName(name) {
+  const cleaned = String(name ?? '').trim().replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/g, '')
+  if (cleaned === '' || cleaned === '.' || cleaned === '..' || cleaned.startsWith('.')) {
+    throw new LibraryError('invalid-project-name', '作品目录名无效。')
+  }
+  if (cleaned.length > 80) throw new LibraryError('invalid-project-name', '作品目录名不能超过 80 个字符。')
+  return cleaned
+}
+
+function normalizeProjectRel(rel) {
+  if (typeof rel !== 'string' || rel === '' || rel.includes('\0') || isAbsolute(rel)) throw new LibraryError('invalid-project-path', '项目文件路径无效。')
+  const normalized = rel.replace(/\\/g, '/')
+  if (normalized.split('/').some(part => part === '' || part === '.' || part === '..')) throw new LibraryError('invalid-project-path', '项目文件路径不能越界。')
+  return normalized
+}
+
+function projectIdFor(dirRel, meta) {
+  return meta && typeof meta.id === 'string' && meta.id !== '' ? meta.id : `proj_${sha1(dirRel.toLowerCase()).slice(0, 12)}`
+}
+
+function defaultMeta({ id, title, genre = '', preferences = '', status = 'planning', skills = [] }) {
+  const now = new Date().toISOString()
+  return {
+    formatVersion: 1,
+    id,
+    title,
+    genre,
+    preferences,
+    status: PROJECT_STATUSES.includes(status) ? status : 'planning',
+    skills: Array.isArray(skills) ? skills.filter(name => typeof name === 'string' && name !== DEFAULT_SKILL) : [],
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+function initialWorldText(title) {
+  const lines = [`# ${title} · 世界观圣经`, '']
+  for (const section of WORLD_DEFAULT_SECTIONS) {
+    lines.push(`## ${section.title}`, '')
+    if (section.locked) lines.push(WORLD_LOCK_MARKER)
+    if (section.content) lines.push(section.content)
+    lines.push('')
+  }
+  return `${lines.join('\n').trimEnd()}\n`
+}
+
+function initialPremiseText(title, intro = '') {
+  return renderMarkdownSections({
+    title: `《${title}》`,
+    sections: [
+      { title: '一句话核心', content: intro || '（填写：谁想要什么、遇到什么阻碍、要付出什么代价。）' },
+      { title: '三幕式一句话', content: '- 第一幕：\n- 第二幕：\n- 第三幕：' },
+    ],
+  })
+}
+
+function initialFiles(meta) {
+  const files = new Map()
+  files.set('00_premise.md', initialPremiseText(meta.title))
+  files.set('01_world.md', initialWorldText(meta.title))
+  files.set('03_outline/book.md', renderMarkdownSections({
+    title: '全书大纲',
+    sections: [
+      { title: '全书主线', content: '' },
+      { title: '主线升级阶梯', content: '' },
+      { title: '分卷规划', content: '' },
+      { title: '结局方向', content: '' },
+      { title: '情绪曲线', content: '' },
+    ],
+  }))
+  files.set('03_outline/scenes.csv', stringifyCsv(SCENE_HEADERS, []))
+  files.set('04_state/characters_state.md', `# 人物当前状态\n\n${renderMarkdownTable(CHARACTER_STATE_HEADERS, [])}`)
+  files.set('04_state/character_state_history.csv', stringifyCsv(HISTORY_HEADERS, []))
+  files.set('04_state/timeline.md', `# 时间线\n\n${renderMarkdownTable(TIMELINE_HEADERS, [])}`)
+  files.set('04_state/foreshadowing.csv', stringifyCsv(FORESHADOW_HEADERS, []))
+  files.set('04_state/chapter_progress.csv', stringifyCsv(PROGRESS_HEADERS, []))
+  files.set('04_state/style_guide.md', renderMarkdownSections({
+    title: '文风锚点',
+    sections: [
+      { title: '叙述视角', content: '' },
+      { title: '范例（3–5 段）', content: '' },
+      { title: '禁用词表', content: '' },
+      { title: '默认偏好', content: '沿用 novel-creation-preferences，不擅自覆盖。' },
+    ],
+  }))
+  files.set('04_state/memory/book_summary.md', renderMarkdownSections({
+    title: '全书摘要',
+    sections: [
+      { title: '全书摘要', content: '' },
+      { title: '主要角色弧光', content: '' },
+      { title: '未解决冲突', content: '' },
+    ],
+  }))
+  files.set('04_state/memory/volume_summaries.csv', stringifyCsv(VOLUME_SUMMARY_HEADERS, []))
+  files.set('04_state/memory/chapter_summaries.csv', stringifyCsv(CHAPTER_SUMMARY_HEADERS, []))
+  files.set('04_state/memory/items.csv', stringifyCsv(ITEM_HEADERS, []))
+  files.set('tasks/board.md', renderMarkdownSections({ title: '任务板', sections: [{ title: '待办', content: '- [ ] ' }] }))
+  files.set('02_characters/.keep', '')
+  files.set('05_drafts/.keep', '')
+  files.set('06_review/.keep', '')
+  return files
+}
+
+function sessionFor(workspace, dirRel, projectId) {
+  const cache = new Map()
+  const workspaceAbs = resolve(workspace)
+  async function read(rel) {
+    rel = normalizeProjectRel(rel)
+    if (cache.has(rel)) return cache.get(rel).content
+    const abs = resolve(workspaceAbs, dirRel, ...rel.split('/'))
+    const inside = relative(workspaceAbs, abs)
+    if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) throw new LibraryError('invalid-project-path', `项目路径越界：${rel}`)
+    let content
+    try {
+      content = await readFile(abs, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') content = null
+      else throw error
+    }
+    cache.set(rel, { content, original: content, changed: false })
+    return content
+  }
+  async function write(rel, content) {
+    rel = normalizeProjectRel(rel)
+    if (typeof content !== 'string') throw new LibraryError('invalid-project-content', '文件内容必须是字符串。')
+    if (rel.startsWith('05_drafts/') && /\/v\d+\.md$/.test(rel)) {
+      const existing = await read(rel)
+      if (existing !== null) throw new LibraryError('immutable-version', `草稿版本不可修改：${rel}`)
+    }
+    cache.set(rel, { content, original: cache.get(rel)?.original ?? null, changed: true })
+  }
+  async function list(relDir) {
+    const abs = join(workspaceAbs, dirRel, ...normalizeProjectRel(relDir).split('/'))
+    try {
+      const entries = await readdir(abs, { withFileTypes: true })
+      return entries.filter(entry => entry.isFile() || entry.isDirectory()).map(entry => ({ name: entry.name, isFile: entry.isFile(), isDirectory: entry.isDirectory() }))
+    } catch (error) {
+      if (error?.code === 'ENOENT') return []
+      throw error
+    }
+  }
+  return {
+    dirRel,
+    projectId,
+    workspace,
+    read,
+    write,
+    list,
+    async exists(rel) { return (await read(rel)) !== null },
+    changes() {
+      const out = []
+      for (const [rel, entry] of cache.entries()) {
+        if (!entry.changed) continue
+        if (entry.original === entry.content) continue
+        out.push({ path: normalizeProjectRel(`${dirRel}/${rel}`), data: entry.content, kind: 'project-file' })
+      }
+      return out
+    },
+  }
+}
+
+async function projectCandidateDirs(workspace) {
+  let entries
+  try {
+    entries = await readdir(workspace, { withFileTypes: true })
+  } catch (error) {
+    if (error?.code === 'ENOENT') return []
+    throw error
+  }
+  const dirs = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === '人类的创作技巧') continue
+    const abs = join(workspace, entry.name)
+    const markers = ['.novel/project.json', '00_premise.md', '03_outline', '04_state']
+    let candidate = false
+    for (const marker of markers) {
+      try {
+        await lstat(join(abs, ...marker.split('/')))
+        candidate = true
+        break
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error
+      }
+    }
+    if (candidate) dirs.push(entry.name)
+  }
+  return dirs.sort((a, b) => a.localeCompare(b, 'zh-CN'))
+}
+
+async function readMetaFor(workspace, dirRel) {
+  let raw
+  try {
+    raw = await readFile(join(workspace, dirRel, '.novel', 'project.json'), 'utf8')
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+    let premise = ''
+    try { premise = await readFile(join(workspace, dirRel, '00_premise.md'), 'utf8') } catch {}
+    const parsed = parseMarkdownSections(premise)
+    const fallbackTitle = parsed.title.replace(/^《|》$/g, '') || dirRel
+    const id = projectIdFor(dirRel, null)
+    const meta = defaultMeta({ id, title: fallbackTitle, genre: '', preferences: '', status: 'planning', skills: [] })
+    meta.adopted = false
+    return meta
+  }
+  let meta
+  try { meta = JSON.parse(raw.replace(/^\uFEFF/, '')) } catch { throw new LibraryError('invalid-project-meta', `项目元数据不是合法 JSON：${dirRel}/.novel/project.json`) }
+  if (!isRecord(meta)) throw new LibraryError('invalid-project-meta', `项目元数据格式无效：${dirRel}`)
+  return {
+    formatVersion: 1,
+    ...meta,
+    id: projectIdFor(dirRel, meta),
+    title: typeof meta.title === 'string' && meta.title.trim() !== '' ? meta.title.trim() : dirRel,
+    genre: typeof meta.genre === 'string' ? meta.genre.trim() : '',
+    preferences: typeof meta.preferences === 'string' ? meta.preferences : '',
+    status: PROJECT_STATUSES.includes(meta.status) ? meta.status : 'planning',
+    skills: Array.isArray(meta.skills) ? meta.skills.filter(name => typeof name === 'string' && name !== DEFAULT_SKILL) : [],
+  }
+}
+
+async function resolveProjectLocked(workspace, ref) {
+  if (typeof ref !== 'string' || ref.trim() === '') throw new LibraryError('project-required', '需要指定作品。')
+  const wanted = ref.trim()
+  const candidates = await projectCandidateDirs(workspace)
+  // Directory name is an accepted convenience reference; IDs are preferred.
+  for (const dirRel of candidates) {
+    const meta = await readMetaFor(workspace, dirRel)
+    if (meta.id === wanted || dirRel === wanted) return { dirRel, meta: { ...meta, adopted: true } }
+  }
+  throw new LibraryError('project-not-found', `找不到作品：${wanted}`)
+}
+
+async function metaText(session, workspace, dirRel) {
+  const meta = await readMetaFor(workspace, dirRel)
+  const existing = await session.read(PROJECT_META_REL)
+  if (existing === null) return { meta, wasAdopted: true, raw: null }
+  return { meta, wasAdopted: false, raw: existing }
+}
+
+export async function withProjectRead(workspace, projectRef, reader, options = {}) {
+  return withWorkspaceLock(workspace, { purpose: options.purpose || 'read project', timeoutMs: options.timeoutMs }, async () => {
+    await recoverTransactionsLocked(workspace)
+    const { dirRel, meta } = await resolveProjectLocked(workspace, projectRef)
+    const session = sessionFor(workspace, dirRel, meta.id)
+    return reader(session, { ...meta, directory: dirRel })
+  })
+}
+
+export async function withProjectTransaction(workspace, projectRef, mutator, options = {}) {
+  return withWorkspaceLock(workspace, { purpose: options.purpose || 'edit project', timeoutMs: options.timeoutMs }, async lock => {
+    await recoverTransactionsLocked(workspace)
+    if (options.autoBackup !== false) {
+      await (await import('./backup.js')).ensureDailyAutoBackupLocked(workspace)
+    }
+    const { dirRel, meta } = await resolveProjectLocked(workspace, projectRef)
+    const session = sessionFor(workspace, dirRel, meta.id)
+    // Existing Chuangzuo folders gain metadata on their first write; all
+    // missing layout files are created without overwriting user content.
+    const metaExisting = await session.exists(PROJECT_META_REL)
+    if (!metaExisting) {
+      const now = new Date().toISOString()
+      const persisted = { formatVersion: 1, id: meta.id, title: meta.title, genre: meta.genre, preferences: meta.preferences, status: meta.status, skills: meta.skills, createdAt: meta.createdAt || now, updatedAt: now }
+      await session.write(PROJECT_META_REL, JSON.stringify(persisted, null, 2) + '\n')
+    }
+    const defaults = initialFiles(meta)
+    for (const [rel, content] of defaults.entries()) {
+      if (!(await session.exists(rel))) await session.write(rel, content)
+    }
+    // Ensure extension files exist even in adopted projects.
+    const extraDefaults = new Map([
+      ['02_characters/.keep', ''],
+      ['05_drafts/.keep', ''],
+      ['06_review/.keep', ''],
+      ['03_outline/scenes.csv', stringifyCsv(SCENE_HEADERS, [])],
+      ['04_state/chapter_progress.csv', stringifyCsv(PROGRESS_HEADERS, [])],
+      ['04_state/character_state_history.csv', stringifyCsv(HISTORY_HEADERS, [])],
+      ['04_state/memory/book_summary.md', defaults.get('04_state/memory/book_summary.md')],
+      ['04_state/memory/volume_summaries.csv', stringifyCsv(VOLUME_SUMMARY_HEADERS, [])],
+      ['04_state/memory/chapter_summaries.csv', stringifyCsv(CHAPTER_SUMMARY_HEADERS, [])],
+      ['04_state/memory/items.csv', stringifyCsv(ITEM_HEADERS, [])],
+    ])
+    for (const [rel, content] of extraDefaults.entries()) {
+      if (!(await session.exists(rel))) await session.write(rel, content)
+    }
+    const result = await mutator(session, { ...meta, directory: dirRel })
+    const changes = session.changes()
+    if (changes.length > 0) {
+      await commitFileChangesLocked(workspace, changes, { kind: options.kind || 'project-edit', lock, meta: { projectId: meta.id, directory: dirRel } })
+    }
+    return result
+  })
+}
+
+function premiseIntro(session, textValue) {
+  const parsed = parseMarkdownSections(textValue)
+  const core = getSection(parsed.sections, '一句话核心').split('\n').find(line => line.trim() !== '' && !line.trim().startsWith('（填写')) || ''
+  return core.trim()
+}
+
+async function projectSummaryFromSession(session, meta, dirRel) {
+  const premise = parseMarkdownSections((await session.read('00_premise.md')) || '')
+  const progressCsv = ensureCsvColumns((await session.read('04_state/chapter_progress.csv')) || '', PROGRESS_HEADERS)
+  const byStatus = Object.fromEntries(CHAPTER_STATUSES.map(status => [status, 0]))
+  let totalWords = 0
+  for (const row of progressCsv.rows) {
+    if (!CHAPTER_STATUSES.includes(row.status)) continue
+    byStatus[row.status] += 1
+    const n = Number(row.actual_words)
+    if (Number.isFinite(n)) totalWords += n
+  }
+  const knownChapters = new Set(progressCsv.rows.map(row => row.id))
+  for (const entry of await session.list('03_outline')) {
+    if (!entry.isFile || !/^ch_\d+\.md$/.test(entry.name)) continue
+    const id = entry.name.replace(/\.md$/, '')
+    if (knownChapters.has(id)) continue
+    // Adopted Chuangzuo folders may not have chapter_progress.csv yet.
+    byStatus['待写作'] += 1
+    knownChapters.add(id)
+  }
+  let draftVersions = 0
+  for (const chapterDir of await session.list('05_drafts')) {
+    if (!chapterDir.isDirectory) continue
+    const files = await session.list(`05_drafts/${chapterDir.name}`)
+    draftVersions += files.filter(file => file.isFile && /^v\d+\.md$/.test(file.name)).length
+  }
+  return {
+    id: meta.id,
+    directory: dirRel,
+    title: meta.title,
+    genre: meta.genre,
+    intro: premiseIntro(session, (await session.read('00_premise.md')) || ''),
+    preferences: meta.preferences,
+    status: meta.status,
+    skills: meta.skills,
+    createdAt: meta.createdAt || '',
+    updatedAt: meta.updatedAt || '',
+    progress: { chapters: knownChapters.size, totalWords, byStatus, draftVersions },
+    adopted: meta.adopted === true,
+  }
+}
+
+export async function listProjects(workspace) {
+  return withWorkspaceLock(workspace, { purpose: 'list projects' }, async () => {
+    await recoverTransactionsLocked(workspace)
+    const out = []
+    for (const dirRel of await projectCandidateDirs(workspace)) {
+      const meta = await readMetaFor(workspace, dirRel)
+      const session = sessionFor(workspace, dirRel, meta.id)
+      out.push(await projectSummaryFromSession(session, { ...meta, adopted: true }, dirRel))
+    }
+    return out
+  })
+}
+
+export async function getProject(workspace, projectRef) {
+  return withProjectRead(workspace, projectRef, async (session, meta) => {
+    const summary = await projectSummaryFromSession(session, { ...meta, adopted: true }, meta.directory)
+    return {
+      ...summary,
+      documents: {
+        premise: (await session.read('00_premise.md')) || '',
+        world: (await session.read('01_world.md')) || '',
+        styleGuide: (await session.read('04_state/style_guide.md')) || '',
+        board: (await session.read('tasks/board.md')) || '',
+      },
+    }
+  })
+}
+
+/**
+ * Create a new project (or adopt/initialize an existing compatible folder).
+ * Existing non-empty incompatible folders are never overwritten.
+ */
+export async function createProject(workspace, input = {}) {
+  const title = cleanText(input.title || input.name, 200)
+  if (title === '') throw new LibraryError('invalid-title', '请填写作品名称。')
+  const rawName = String(input.directory || input.name || title).trim()
+  const dirRel = safeDirName(rawName)
+  return withWorkspaceLock(workspace, { purpose: 'create project' }, async lock => {
+    await recoverTransactionsLocked(workspace)
+    await (await import('./backup.js')).ensureDailyAutoBackupLocked(workspace)
+    const existingDirs = await projectCandidateDirs(workspace)
+    const dirAbs = join(workspace, dirRel)
+    let exists = false
+    try { const info = await lstat(dirAbs); exists = true; if (!info.isDirectory()) throw new LibraryError('invalid-project-directory', `路径已存在且不是目录：${dirRel}`) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+    const hasExistingMeta = await readFile(join(dirAbs, '.novel', 'project.json'), 'utf8').then(() => true).catch(() => false)
+    if (hasExistingMeta) throw new LibraryError('project-exists', `作品已存在：${dirRel}`)
+    if (existingDirs.includes(dirRel) && input.adopt !== true) throw new LibraryError('project-exists', `发现已有作品目录：${dirRel}；如要接管现有 Chuangzuo 作品，请传入 adopt=true。`)
+    if (exists) {
+      const entries = await readdir(dirAbs)
+      if (entries.length > 0 && input.adopt !== true) throw new LibraryError('project-directory-not-empty', `目录“${dirRel}”非空；如确认是 Chuangzuo 兼容作品目录，请选择导入/接管已有作品。`)
+    }
+    const session = sessionFor(workspace, dirRel, '')
+    // Determine id (reuse existing metadata id for adopted folders).
+    let existingMeta = null
+    try { existingMeta = JSON.parse((await readFile(join(dirAbs, '.novel', 'project.json'), 'utf8')).replace(/^\uFEFF/, '')) } catch {}
+    const id = existingMeta && typeof existingMeta.id === 'string' && existingMeta.id !== '' ? existingMeta.id : randomUUID()
+    const meta = defaultMeta({ id, title, genre: cleanText(input.genre, 80), preferences: cleanText(input.preferences, 4000), status: input.status || 'planning', skills: Array.isArray(input.skills) ? input.skills : [] })
+    await session.write(PROJECT_META_REL, JSON.stringify(meta, null, 2) + '\n')
+    const defaults = initialFiles(meta)
+    for (const [rel, content] of defaults.entries()) {
+      if (!(await session.exists(rel))) await session.write(rel, content)
+    }
+    // Write minimal registry index; it is not authoritative and can be rebuilt.
+    let registry = { version: 1, projects: [] }
+    try {
+      const raw = await readFile(join(workspace, REGISTRY_REL), 'utf8')
+      const parsed = JSON.parse(raw)
+      if (isRecord(parsed) && Array.isArray(parsed.projects)) registry = parsed
+    } catch {}
+    registry.projects = registry.projects.filter(item => item && item.id !== id)
+    registry.projects.push({ id, path: dirRel, title, createdAt: meta.createdAt, updatedAt: meta.updatedAt })
+    const changes = session.changes()
+    changes.push({ path: REGISTRY_REL, data: JSON.stringify(registry, null, 2) + '\n', kind: 'project-registry' })
+    await commitFileChangesLocked(workspace, changes, { kind: 'create-project', lock })
+    return projectSummaryFromSession(session, meta, dirRel)
+  })
+}
+
+export async function updateProjectMeta(workspace, projectRef, patch = {}) {
+  return withProjectTransaction(workspace, projectRef, async (session, meta) => {
+    const existingRaw = await session.read(PROJECT_META_REL)
+    const current = existingRaw ? JSON.parse(existingRaw.replace(/^\uFEFF/, '')) : { ...meta }
+    const next = { ...current, id: meta.id, createdAt: current.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString() }
+    if (patch.title !== undefined) {
+      const title = cleanText(patch.title, 200)
+      if (title === '') throw new LibraryError('invalid-title', '作品名不能为空。')
+      next.title = title
+    }
+    if (patch.genre !== undefined) next.genre = cleanText(patch.genre, 80)
+    if (patch.preferences !== undefined) next.preferences = cleanText(patch.preferences, 4000)
+    if (patch.status !== undefined) {
+      if (!PROJECT_STATUSES.includes(patch.status)) throw new LibraryError('invalid-field', '作品状态无效。')
+      next.status = patch.status
+    }
+    if (Array.isArray(patch.skills)) next.skills = patch.skills.filter(name => typeof name === 'string' && name !== DEFAULT_SKILL)
+    await session.write(PROJECT_META_REL, JSON.stringify(next, null, 2) + '\n')
+    if (patch.intro !== undefined) {
+      const intro = cleanText(patch.intro, 4000)
+      const premiseText = (await session.read('00_premise.md')) || initialPremiseText(next.title || meta.title)
+      const parsed = parseMarkdownSections(premiseText)
+      setSection(parsed.sections, '一句话核心', intro)
+      await session.write('00_premise.md', renderMarkdownSections({ title: parsed.title, sections: parsed.sections }))
+    }
+    return { ...next, directory: meta.directory }
+  }, { kind: 'update-project-meta' })
+}
+
+// ---------------------------------------------------------------------------
+// Characters
+
+function characterFromText(fileName, textValue) {
+  const id = fileName.replace(/\.md$/i, '')
+  const parsed = parseMarkdownSections(textValue)
+  const fields = {}
+  const knownTitles = new Set(CHARACTER_FIELDS.map(field => field.title))
+  for (const field of CHARACTER_FIELDS) fields[field.key] = getSection(parsed.sections, field.title)
+  const extraSections = parsed.sections.filter(section => !knownTitles.has(section.title)).map(section => ({ ...section }))
+  return { id, fileName, name: parsed.title || fields.identity || id, fields, extraSections }
+}
+
+function renderCharacter(character) {
+  const sections = CHARACTER_FIELDS.map(field => ({ title: field.title, content: character.fields?.[field.key] || '' }))
+  for (const extra of character.extraSections || []) sections.push({ title: extra.title, content: extra.content })
+  return renderMarkdownSections({ title: character.name, sections })
+}
+
+export async function listCharacters(session) {
+  const out = []
+  for (const entry of await session.list('02_characters')) {
+    if (!entry.isFile || !/\.md$/i.test(entry.name)) continue
+    const content = await session.read(`02_characters/${entry.name}`)
+    out.push(characterFromText(entry.name, content || ''))
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+}
+
+export async function getCharacters(workspace, projectRef) {
+  return withProjectRead(workspace, projectRef, async session => ({ characters: await listCharacters(session) }))
+}
+
+export async function saveCharacter(workspace, projectRef, input = {}) {
+  return withProjectTransaction(workspace, projectRef, async session => {
+    let character
+    if (input.id) {
+      if (!/^[A-Za-z0-9_-]{1,80}$/.test(input.id)) throw new LibraryError('invalid-character-id', '人物 ID 只能包含字母、数字、下划线和连字符。')
+      const existing = await session.read(`02_characters/${input.id}.md`)
+      if (existing === null) character = { id: input.id, fileName: `${input.id}.md`, name: '', fields: {}, extraSections: [] }
+      else character = characterFromText(`${input.id}.md`, existing)
+    } else {
+      character = { id: `char_${randomUUID().slice(0, 8)}`, fileName: '', name: '', fields: {}, extraSections: [] }
+      character.fileName = `${character.id}.md`
+    }
+    if (input.name !== undefined) {
+      const name = cleanText(input.name, 120)
+      if (name === '') throw new LibraryError('invalid-field', '人物姓名不能为空。')
+      character.name = name
+    }
+    if (!character.name) throw new LibraryError('invalid-field', '人物姓名不能为空。')
+    for (const field of CHARACTER_FIELDS) {
+      if (input.fields && input.fields[field.key] !== undefined) character.fields[field.key] = cleanText(input.fields[field.key], 12000)
+      else if (input[field.key] !== undefined) character.fields[field.key] = cleanText(input[field.key], 12000)
+      else if (character.fields[field.key] === undefined) character.fields[field.key] = ''
+    }
+    if (input.raw !== undefined && typeof input.raw === 'string') {
+      const parsed = characterFromText(character.fileName, input.raw)
+      character.name = parsed.title || character.name
+      character.fields = { ...character.fields, ...parsed.fields }
+      if (input.keepExtra !== true) character.extraSections = parsed.extraSections
+    }
+    await session.write(`02_characters/${character.fileName}`, renderCharacter(character))
+    return character
+  }, { kind: 'save-character' })
+}
+
+// ---------------------------------------------------------------------------
+// World bible
+
+export function parseWorld(textValue) {
+  const parsed = parseMarkdownSections(textValue || '')
+  const sections = parsed.sections.map(section => {
+    const marker = section.content.startsWith(WORLD_LOCK_MARKER)
+    const content = marker ? section.content.slice(WORLD_LOCK_MARKER.length).replace(/^\n+/, '') : section.content
+    return { title: section.title, content, locked: marker }
+  })
+  if (sections.length === 0) for (const section of WORLD_DEFAULT_SECTIONS) sections.push({ title: section.title, content: section.content, locked: section.locked === true })
+  return { title: parsed.title || '世界观圣经', sections }
+}
+
+export function renderWorld(world) {
+  const lines = [`# ${world.title || '世界观圣经'}`, '']
+  for (const section of world.sections) {
+    lines.push(`## ${section.title}`, '')
+    if (section.locked) lines.push(WORLD_LOCK_MARKER)
+    if (section.content) lines.push(section.content.trimEnd())
+    lines.push('')
+  }
+  return `${lines.join('\n').trimEnd()}\n`
+}
+
+export async function getWorld(workspace, projectRef) {
+  return withProjectRead(workspace, projectRef, async session => parseWorld((await session.read('01_world.md')) || initialWorldText('世界观圣经')))
+}
+
+export async function saveWorldSection(workspace, projectRef, input = {}) {
+  return withProjectTransaction(workspace, projectRef, async session => {
+    const title = cleanText(input.title || input.section, 120)
+    if (title === '') throw new LibraryError('invalid-field', '世界观条目名称不能为空。')
+    const world = parseWorld((await session.read('01_world.md')) || initialWorldText('世界观圣经'))
+    let target = world.sections.find(section => section.title === title)
+    const content = cleanText(input.content, 50000)
+    if (target && target.locked && target.content.trim() !== '' && input.confirmLocked !== true && target.content !== content) {
+      throw new LibraryError('core-setting-locked', `“${title}”是不可擅自变更的核心设定；请由作者明确确认后再修改。`)
+    }
+    if (!target) {
+      target = { title, content: '', locked: false }
+      world.sections.push(target)
+    }
+    target.content = content
+    if (input.locked !== undefined) {
+      if (target.locked && input.locked === false && input.confirmLocked !== true) throw new LibraryError('core-setting-locked', '解除核心设定锁定需要作者明确确认。')
+      target.locked = input.locked === true
+    }
+    await session.write('01_world.md', renderWorld(world))
+    return world
+  }, { kind: 'save-world-section' })
+}
+
+// ---------------------------------------------------------------------------
+// Generic project documents
+
+export const EDITABLE_DOCUMENTS = {
+  premise: '00_premise.md',
+  styleGuide: '04_state/style_guide.md',
+  board: 'tasks/board.md',
+}
+
+export async function getProjectDocument(workspace, projectRef, key) {
+  const rel = EDITABLE_DOCUMENTS[key]
+  if (!rel) throw new LibraryError('invalid-document', '不支持直接编辑该文档；请使用对应的结构化操作。')
+  return withProjectRead(workspace, projectRef, async session => ({ key, content: (await session.read(rel)) || '' }))
+}
+
+export async function saveProjectDocument(workspace, projectRef, key, content) {
+  const rel = EDITABLE_DOCUMENTS[key]
+  if (!rel) throw new LibraryError('invalid-document', '不支持直接编辑该文档；请使用对应的结构化操作。')
+  const value = cleanText(content, 200000)
+  return withProjectTransaction(workspace, projectRef, async session => {
+    await session.write(rel, `${value}\n`)
+    return { key, content: `${value}\n` }
+  }, { kind: 'save-project-document' })
+}

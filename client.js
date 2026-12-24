@@ -13,6 +13,7 @@ window.__ModuleLoader__.load({
 
     const ZH = {
       'tab.title': '小说素材库',
+      'studio.tabTitle': '作品管理',
       'guide.description': '积累拆书素材，导入 TXT 生成候选卡与写作 skill，筛选并随机抽取灵感卡',
       'header.add': '新增素材',
       'header.random': '随机灵感',
@@ -257,6 +258,7 @@ window.__ModuleLoader__.load({
 
     const EN = {
       'tab.title': 'Novel material library',
+      'studio.tabTitle': 'Novel projects',
       'guide.description': 'Collect deconstruction cards, import TXT for candidate cards and writing skills, filter and draw inspiration cards',
       'header.add': 'New card',
       'header.random': 'Random card',
@@ -2782,6 +2784,519 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           )
         }
 
+        const STUDIO_CHAR_FIELDS = [
+          ['aliases', '别名'], ['identity', '身份'], ['age', '年龄'], ['appearance', '外貌'], ['personality', '性格'], ['background', '背景经历'],
+          ['motivation', '行为动机'], ['coreDesire', '核心欲望'], ['weaknesses', '缺点与弱点'], ['speechHabits', '语言习惯'], ['neverDoes', '绝不会做的事'],
+          ['relationships', '人物关系'], ['arc', '成长弧线'], ['currentState', '当前状态'], ['knownInfo', '已知信息'], ['unknownInfo', '未知信息'],
+          ['firstAppearance', '首次登场章节'], ['lastAppearance', '最近出现章节'],
+        ]
+        const STUDIO_CHAPTER_FIELDS = [
+          ['goal', '章节目标'], ['pov', '主视角人物'], ['conflict', '核心冲突'], ['plot', '情节推进'], ['relationshipChange', '人物关系变化'],
+          ['emotionalBeat', '情绪节拍'], ['informationReveal', '信息揭露'], ['foreshadowing', '伏笔安排'], ['hook', '章末钩子'], ['relatedCards', '关联素材'],
+        ]
+        const STUDIO_TECH_FIELDS = [['适用场景', '适用场景'], ['方法步骤', '方法步骤'], ['示例', '示例'], ['不适用与风险', '不适用与风险'], ['自己的变式', '自己的变式']]
+        const StudioBody = ({ sessionId, t: tt }) => {
+          const [projects, setProjects] = useState([])
+          const [projectId, setProjectId] = useState('')
+          const [data, setData] = useState({ project: null, outline: null, memory: null, characters: [], world: null, skills: null, techniques: [] })
+          const [tab, setTab] = useState('overview')
+          const [busy, setBusy] = useState(false)
+          const [error, setError] = useState('')
+          const [notice, setNotice] = useState('')
+          const [form, setForm] = useState({})
+          const [editor, setEditor] = useState({})
+          const [search, setSearch] = useState({ query: '', emotion: '', result: null, context: null })
+          const [skillNames, setSkillNames] = useState([])
+          const [skillConflicts, setSkillConflicts] = useState([])
+          const loadedRef = useRef('')
+
+          const callChecked = async (endpoint, payload) => {
+            const result = await call(endpoint, { sessionId, ...payload })
+            if (!result.ok) {
+              const err = new Error(errorText(result.error, tt('error.unknown')))
+              err.code = result.error && result.error.code
+              throw err
+            }
+            return result.value
+          }
+          const setField = (key, value) => setForm(previous => ({ ...previous, [key]: value }))
+
+          const loadAll = async pid => {
+            if (!pid) {
+              setData({ project: null, outline: null, memory: null, characters: [], world: null, skills: null, techniques: data.techniques || [] })
+              return
+            }
+            setBusy(true)
+            setError('')
+            try {
+              const p = await callChecked('projectGet', { projectId: pid })
+              const [o, m, c, w, sk, cf] = await Promise.all([
+                callChecked('outlineGet', { projectId: pid }),
+                callChecked('memoryGet', { projectId: pid }),
+                callChecked('charactersList', { projectId: pid }),
+                callChecked('worldGet', { projectId: pid }),
+                callChecked('skillsList', {}),
+                callChecked('skillsCheck', { names: p.skills || [] }),
+              ])
+              setData(previous => ({ ...previous, project: p, outline: o, memory: m, characters: c.characters || [], world: w, skills: sk }))
+              setSkillNames(Array.isArray(p.skills) ? p.skills : [])
+              setSkillConflicts(cf.conflicts || [])
+              if (loadedRef.current !== pid) {
+                loadedRef.current = pid
+                setEditor({})
+                setSearch({ query: '', emotion: '', result: null, context: null })
+                const next = {
+                  premise: p.documents.premise || '',
+                  newDir: '', newTitle: '', newGenre: '', newAdopt: false,
+                  stateCharacter: (c.characters || [])[0]?.id || '',
+                  stateChapter: (o.chapters || []).slice(-1)[0]?.id || '',
+                  summaryScope: 'book', summaryVolume: (o.volumes || [])[0]?.id || '', summaryChapter: (o.chapters || []).slice(-1)[0]?.id || '',
+                  summaryText: m.bookSummary || '', summaryEvents: '', summaryConflicts: '', summaryCharacters: '',
+                  techQuery: '',
+                }
+                for (const section of (o.book.sections || [])) next['book:' + section.title] = section.content || ''
+                for (const section of (w.sections || [])) { next['world:' + section.title] = section.content || ''; next['worldLock:' + section.title] = section.locked === true }
+                setForm(next)
+              }
+            } catch (err) {
+              setError(errorText(err, tt('error.unknown')))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const loadProjects = async preferId => {
+            setBusy(true)
+            setError('')
+            try {
+              const value = await callChecked('projectsList', {})
+              const list = value.projects || []
+              setProjects(list)
+              const nextId = preferId || (list.some(item => item.id === projectId) ? projectId : list[0]?.id) || ''
+              setProjectId(nextId)
+              if (nextId) await loadAll(nextId)
+              else { setData({ project: null, outline: null, memory: null, characters: [], world: null, skills: null, techniques: data.techniques || [] }); setBusy(false) }
+            } catch (err) {
+              setError(errorText(err, tt('error.unknown')))
+              setBusy(false)
+            }
+          }
+
+          useEffect(() => { loadProjects() }, [sessionId])
+          useEffect(() => {
+            if (tab !== 'techniques') return undefined
+            let alive = true
+            callChecked('techniquesList', {}).then(value => { if (alive) setData(previous => ({ ...previous, techniques: value.techniques || [] })) }).catch(err => { if (alive) setError(errorText(err, '')) })
+            return () => { alive = false }
+          }, [tab, sessionId])
+
+          const mutate = async (endpoint, payload, message) => {
+            if (busy) return undefined
+            setBusy(true)
+            setError('')
+            setNotice('')
+            try {
+              const value = await callChecked(endpoint, { projectId, ...payload })
+              if (message) setNotice(message)
+              if (endpoint !== 'techniqueSave' && endpoint !== 'techniqueDelete') await loadAll(projectId)
+              return value
+            } catch (err) {
+              setError(errorText(err, tt('error.unknown')))
+              return undefined
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const loadDraft = async (chapterId, version) => {
+            if (!chapterId) return
+            setBusy(true)
+            setError('')
+            try {
+              const value = await callChecked('draftGet', { projectId, chapter: chapterId, version: version || '' })
+              setEditor({ kind: 'draft', chapter: chapterId, version: value.version, loadedVersion: value.version, content: value.content, versions: value.versions || [], words: value.words || 0, diff: null, compare: '' })
+            } catch (err) {
+              setEditor({ kind: 'draft', chapter: chapterId, version: '', loadedVersion: '', content: '', versions: [], words: 0, diff: null, compare: '' })
+              if (!/还没有草稿|draft-not-found/.test(String(err.message))) setError(errorText(err, ''))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const createNewProject = async () => {
+            if (busy) return
+            if (!String(form.newDir || '').trim() || !String(form.newTitle || '').trim()) { setError('请填写作品目录名和书名。'); return }
+            setBusy(true); setError(''); setNotice('')
+            try {
+              const created = await callChecked('projectCreate', { name: form.newDir.trim(), title: form.newTitle.trim(), genre: form.newGenre || '', adopt: form.newAdopt === true })
+              setNotice('已创建/初始化作品：' + created.title)
+              await loadProjects(created.id)
+              setTab('overview')
+            } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
+          }
+
+          const closeEditor = () => setEditor({})
+          const field = (label, control, hint) => h('label', { className: 'nml-field' }, h('span', { className: 'nml-label' }, label), control, hint ? h('span', { className: 'nml-hint' }, hint) : null)
+          const textInput = (value, onChange, placeholder, maxLength = 4000) => h('input', { className: 'nml-input', type: 'text', value: value || '', placeholder, maxLength, onChange: event => onChange(event.target.value) })
+          const textArea = (value, onChange, rows = 5, maxLength = 50000) => h('textarea', { className: 'nml-textarea', rows, value: value || '', maxLength, onChange: event => onChange(event.target.value) })
+          const select = (value, onChange, options) => h('select', { className: 'nml-select', value: value || '', onChange: event => onChange(event.target.value) }, options.map(option => h('option', { key: option[0], value: option[0] }, option[1])))
+
+          let body
+          if (!data.project) {
+            body = h('div', { className: 'nml-state' },
+              h('h3', { className: 'nml-state-title' }, '还没有可管理的作品'),
+              h('p', { className: 'nml-state-body' }, '新建一个作品会初始化 Chuangzuo.md 规定的 00_premise.md、01_world.md、02_characters/、03_outline/、04_state/、05_drafts/ 等文件。已有 Chuangzuo 作品目录可勾选“接管已有目录”。'),
+              h('div', { className: 'nml-state-body' },
+                field('作品目录名（工作区内的文件夹）', textInput(form.newDir, value => setField('newDir', value), '例如：小说1 / 我的新书')),
+                field('书名', textInput(form.newTitle, value => setField('newTitle', value), '作品书名')),
+                field('题材（可选）', textInput(form.newGenre, value => setField('newGenre', value), '例如：古言 / 古言 / 玄幻')),
+                h('label', { className: 'nml-check' }, h('input', { type: 'checkbox', checked: form.newAdopt === true, onChange: event => setField('newAdopt', event.target.checked) }), h('span', null, '接管/初始化已有兼容目录（不覆盖已有文件）')),
+                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: createNewProject }, busy ? tt('loading') : '创建/初始化作品'))
+              )
+            )
+          } else {
+            const project = data.project
+            const outline = data.outline || { book: { sections: [] }, volumes: [], chapters: [], scenes: [] }
+            const memory = data.memory || { foreshadowing: [], timeline: [], pendingProposals: [], foreshadowingWarnings: [], characterStates: [] }
+            const chapterOptions = [['', '（不指定章节）'], ...(outline.chapters || []).map(ch => [ch.id, `${ch.id} ${ch.title} · ${ch.status}`])]
+            const volumeOptions = [['', '（不指定卷）'], ...(outline.volumes || []).map(v => [v.id, `${v.id} ${v.title}`])]
+            const renderOverview = () => h(Fragment, null,
+              h('div', { className: 'nml-notice' }, `进度：${project.progress.chapters} 章 · ${project.progress.totalWords} 字 · ${project.progress.draftVersions} 个草稿版本`),
+              h('h3', { className: 'nml-section-title' }, '作品信息'),
+              field('书名', textInput(form.title !== undefined ? form.title : project.title, value => setField('title', value))),
+              h('div', { className: 'nml-form-grid' },
+                field('题材', textInput(form.genre !== undefined ? form.genre : project.genre, value => setField('genre', value))),
+                field('状态', select(form.status !== undefined ? form.status : project.status, value => setField('status', value), [['planning', '规划中'], ['writing', '写作中'], ['paused', '暂停'], ['completed', '已完成']]))
+              ),
+              field('简介（写入 00_premise.md 一句话核心）', textArea(form.intro !== undefined ? form.intro : project.intro, value => setField('intro', value), 3)),
+              field('作品创作偏好（不覆盖默认 Skill）', textArea(form.preferences !== undefined ? form.preferences : project.preferences, value => setField('preferences', value), 3)),
+              h('div', { className: 'nml-card-actions' },
+                h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => mutate('projectUpdate', { patch: { title: form.title !== undefined ? form.title : project.title, genre: form.genre !== undefined ? form.genre : project.genre, status: form.status !== undefined ? form.status : project.status, preferences: form.preferences !== undefined ? form.preferences : project.preferences, intro: form.intro !== undefined ? form.intro : project.intro } }, '作品信息已保存（含 00_premise.md 的一句话核心）') }, '保存作品信息')
+              ),
+              h('h3', { className: 'nml-section-title' }, '00_premise.md（故事内核，由作者确认）'),
+              textArea(form.premise || '', value => setField('premise', value), 14, 50000),
+              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: () => mutate('projectDocumentSave', { key: 'premise', content: form.premise || '' }, '故事内核已保存') }, '保存故事内核')),
+              h('h3', { className: 'nml-section-title' }, '新建另一个作品'),
+              h('div', { className: 'nml-form-grid' },
+                field('目录名', textInput(form.newDir, value => setField('newDir', value), '工作区内的新文件夹或空目录名')),
+                field('书名', textInput(form.newTitle, value => setField('newTitle', value)))
+              ),
+              field('题材', textInput(form.newGenre, value => setField('newGenre', value))),
+              h('label', { className: 'nml-check' }, h('input', { type: 'checkbox', checked: form.newAdopt === true, onChange: event => setField('newAdopt', event.target.checked) }), h('span', null, '接管已有 Chuangzuo 兼容目录（不会覆盖已有内容）')),
+              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: createNewProject }, '创建/初始化作品'))
+            )
+            const renderCharacters = () => h(Fragment, null,
+              h('div', { className: 'nml-tools-row' },
+                h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => setEditor({ kind: 'character', id: '', name: '', fields: {} }) }, '新建人物'),
+                (data.characters || []).map(character => h('button', { key: character.id, type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'character', id: character.id, name: character.name, fields: character.fields || {} }) }, character.name))
+              ),
+              editor.kind === 'character'
+                ? h(Fragment, null,
+                    field('姓名', textInput(editor.name, value => setEditor(previous => ({ ...previous, name: value })))),
+                    (editor.fields && Object.keys(editor.fields).length > 0 ? [] : []),
+                    STUDIO_CHAR_FIELDS.map(([key, label]) => field(label, textArea(editor.fields?.[key] || '', value => setEditor(previous => ({ ...previous, fields: { ...(previous.fields || {}), [key]: value } })), key === 'appearance' || key === 'speechHabits' || key === 'neverDoes' ? 2 : 3))),
+                    h('p', { className: 'nml-hint' }, '强制保留：语言习惯、绝不会做的事。当前状态与详细状态账本以 04_state/characters_state.md 为权威，可在「记忆与伏笔」更新。'),
+                    h('div', { className: 'nml-card-actions' },
+                      h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !editor.name || !String(editor.name).trim(), onClick: async () => { const res = await mutate('characterSave', { character: { id: editor.id || undefined, name: editor.name, fields: editor.fields || {} } }, '人物档案已保存'); if (res && res.character) setEditor(previous => ({ ...previous, id: res.character.id, name: res.character.name, fields: res.character.fields || {} })) } }, '保存人物档案'),
+                      h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭编辑')
+                    )
+                  )
+                : (data.characters || []).length === 0 ? h('p', { className: 'nml-hint' }, '还没有人物卡。点击“新建人物”开始；大模型只能提议，正式档案由你保存。') : null
+            )
+            const renderWorld = () => h(Fragment, null,
+              h('p', { className: 'nml-hint' }, '世界观硬性规则等内容以 01_world.md 存储。锁定的核心设定不可被 AI 擅自修改；手动解锁或改动需你确认，所有变更都有事务日志和备份。'),
+              h('div', { className: 'nml-tools-row' }, textInput(form.newWorldTitle || '', value => setField('newWorldTitle', value), '新增自定义设定条目名'), h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || !String(form.newWorldTitle || '').trim(), onClick: async () => { const title = String(form.newWorldTitle || '').trim(); const res = await mutate('worldSectionSave', { section: { title, content: '' } }, '已新增设定条目'); if (res) { setField('newWorldTitle', ''); } } }, '新增条目')),
+              ((data.world && data.world.sections) || []).map(section => {
+                const key = 'world:' + section.title
+                const current = form[key] !== undefined ? form[key] : section.content
+                const locked = !!(form['worldLock:' + section.title] !== undefined ? form['worldLock:' + section.title] : section.locked)
+                return h('div', { key: 'world-' + section.title, style: { border: '1px solid var(--nml-border)', borderRadius: '8px', padding: '8px', marginBottom: '8px' } },
+                  h('div', { className: 'nml-source-head' },
+                    h('strong', null, section.title),
+                    h('span', { className: 'nml-badge' }, locked ? '🔒 核心设定（受保护）' : '普通设定')
+                  ),
+                  textArea(current, value => setField(key, value), 2, 50000),
+                  h('div', { className: 'nml-card-actions' },
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => { if (locked && current !== section.content && !window.confirm(`“${section.title}”是核心设定，确认要修改吗？`)) return; mutate('worldSectionSave', { section: { title: section.title, content: current, locked: locked, confirmLocked: true } }, `已保存：${section.title}`) } }, '保存条目'),
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => { if (locked && !window.confirm(`确认解除“${section.title}”的核心设定锁定吗？`)) return; mutate('worldSectionSave', { section: { title: section.title, content: current, locked: !locked, confirmLocked: true } }, locked ? '已解除锁定' : '已标记为核心设定（受保护）') } }, locked ? '解除锁定' : '标记为核心设定')
+                  )
+                )
+              })
+            )
+            const renderOutline = () => h(Fragment, null,
+              h('h3', { className: 'nml-section-title' }, '全书大纲（03_outline/book.md）'),
+              (outline.book.sections || []).map(section => h('div', { key: 'book-' + section.title },
+                field(section.title, textArea(form['book:' + section.title] !== undefined ? form['book:' + section.title] : section.content, value => setField('book:' + section.title, value), 3, 50000))
+              )),
+              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => { const sections = {}; for (const section of outline.book.sections || []) sections[section.title] = form['book:' + section.title] !== undefined ? form['book:' + section.title] : section.content; mutate('outlineBookSave', { sections }, '全书大纲已保存') } }, '保存全书大纲')),
+              h('h3', { className: 'nml-section-title' }, '分卷大纲'),
+              h('div', { className: 'nml-tools-row' }, h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'volume', id: '', title: '', start_chapter: 0, end_chapter: 0, goal: '', conflictEscalation: '', turningPoints: '', volumeEnd: '' }) }, '新建卷'),
+                (outline.volumes || []).map(volume => h('button', { key: volume.id, type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'volume', ...volume }) }, `${volume.id} ${volume.title}`))),
+              editor.kind === 'volume' ? h('div', { className: 'nml-editor-scroll', style: { maxHeight: 'none' } },
+                field('卷标题', textInput(editor.title, value => setEditor(previous => ({ ...previous, title: value })))),
+                h('div', { className: 'nml-form-grid' },
+                  field('起始章（数字）', textInput(String(editor.start_chapter || ''), value => setEditor(previous => ({ ...previous, start_chapter: Number(value) || 0 })))),
+                  field('结束章（数字）', textInput(String(editor.end_chapter || ''), value => setEditor(previous => ({ ...previous, end_chapter: Number(value) || 0 }))))
+                ),
+                [['goal', '本卷目标'], ['conflictEscalation', '阻力升级'], ['turningPoints', '关键转折'], ['volumeEnd', '卷末钩子']].map(([key, label]) => field(label, textArea(editor[key] || '', value => setEditor(previous => ({ ...previous, [key]: value })), 2))),
+                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !editor.title, onClick: async () => { const res = await mutate('volumeSave', { volume: { id: editor.id || undefined, title: editor.title, start_chapter: editor.start_chapter, end_chapter: editor.end_chapter, goal: editor.goal, conflictEscalation: editor.conflictEscalation, turningPoints: editor.turningPoints, volumeEnd: editor.volumeEnd } }, '卷纲已保存'); if (res && res.volume) setEditor({ kind: 'volume', ...res.volume }) } }, '保存卷纲'), h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭'))
+              ) : null,
+              h('h3', { className: 'nml-section-title' }, `章纲与章节（${(outline.chapters || []).length} 章）`),
+              h('div', { className: 'nml-tools-row' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => setEditor({ kind: 'chapter', id: '', title: '', volume: (outline.volumes || [])[0]?.id || '', planned_words: 2500, goal: '', pov: '', conflict: '', plot: '', emotionalBeat: '', hook: '', foreshadowing: '', informationReveal: '', relationshipChange: '', relatedCards: '' }) }, '新建章节')),
+              (outline.chapters || []).map((chapter, index) => h('div', { key: chapter.id, className: 'nml-source-item' },
+                h('div', { className: 'nml-source-head' },
+                  h('strong', null, `${chapter.id} ${chapter.title}`),
+                  h('span', { className: 'nml-badge' }, chapter.status),
+                  chapter.current_version ? h('span', { className: 'nml-badge' }, chapter.current_version) : null
+                ),
+                h('span', { className: 'nml-source-meta' }, `计划 ${chapter.planned_words || 0} 字 · 实际 ${chapter.actual_words || 0} 字${chapter.volume ? ' · ' + chapter.volume : ''}`),
+                h('div', { className: 'nml-card-actions' },
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'chapter', ...chapter.plan, id: chapter.id, volume: chapter.plan?.volume || '', planned_words: chapter.plan?.planned_words || 0 }) }, '编辑章纲'),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => { setTab('drafts'); loadDraft(chapter.id) } }, '正文/版本'),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || index === 0, onClick: () => { const ids = outline.chapters.map(item => item.id); const next = ids.slice(); next[index - 1] = ids[index]; next[index] = ids[index - 1]; mutate('chaptersReorder', { ids: next }, '章节顺序已调整') } }, '上移'),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || index === outline.chapters.length - 1, onClick: () => { const ids = outline.chapters.map(item => item.id); const next = ids.slice(); next[index + 1] = ids[index]; next[index] = ids[index + 1]; mutate('chaptersReorder', { ids: next }, '章节顺序已调整') } }, '下移')
+                )
+              )),
+              editor.kind === 'chapter' ? h('div', { style: { border: '1px solid var(--nml-border)', borderRadius: '8px', padding: '8px', marginTop: '8px' } },
+                h('h3', { className: 'nml-section-title' }, editor.id ? `编辑 ${editor.id}` : '新建章节'),
+                field('章节标题（不含“第N章”）', textInput(editor.title, value => setEditor(previous => ({ ...previous, title: value })))),
+                h('div', { className: 'nml-form-grid' },
+                  field('所属卷', select(editor.volume || '', value => setEditor(previous => ({ ...previous, volume: value })), volumeOptions)),
+                  field('计划字数', textInput(String(editor.planned_words ?? ''), value => setEditor(previous => ({ ...previous, planned_words: Number(value) || 0 }))))
+                ),
+                STUDIO_CHAPTER_FIELDS.map(([key, label]) => field(label, textArea(editor[key] || '', value => setEditor(previous => ({ ...previous, [key]: value })), key === 'goal' || key === 'pov' ? 2 : 3))),
+                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !String(editor.title || '').trim(), onClick: async () => { const payload = { chapter: { id: editor.id || undefined, title: editor.title, volume: editor.volume, planned_words: editor.planned_words } }; for (const [key] of STUDIO_CHAPTER_FIELDS) payload.chapter[key] = editor[key] || ''; const res = await mutate('chapterPlanSave', payload, '章纲已保存'); if (res && res.chapter) setEditor(previous => ({ ...previous, ...res.chapter, kind: 'chapter' })) } }, '保存章纲'), h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭'))
+              ) : null
+            )
+            const renderDrafts = () => h(Fragment, null,
+              h('div', { className: 'nml-tools-row' }, (outline.chapters || []).map(chapter => h('button', { key: 'draft-' + chapter.id, type: 'button', className: 'nml-btn nml-btn-small' + (editor.chapter === chapter.id ? ' nml-btn-primary' : ''), disabled: busy, onClick: () => loadDraft(chapter.id) }, `${chapter.id} ${chapter.title}`))),
+              editor.kind === 'draft' ? h('div', null,
+                h('div', { className: 'nml-tools-row' },
+                  h('span', { className: 'nml-hint' }, editor.loadedVersion ? `正在查看 ${editor.loadedVersion} · ${editor.words} 字` : '还没有草稿，第一次保存会创建 v1'),
+                  (editor.versions || []).length > 0 ? select(editor.loadedVersion || '', value => loadDraft(editor.chapter, value), editor.versions.map(version => [version, version])) : null,
+                  (editor.versions || []).length > 0 ? select(editor.compare || '', value => setEditor(previous => ({ ...previous, compare: value })), [['', '选择对比版本…'], ...editor.versions.filter(version => version !== editor.loadedVersion).map(version => [version, version])]) : null,
+                  editor.compare ? h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: async () => { try { const result = await callChecked('draftDiff', { projectId, chapter: editor.chapter, a: editor.compare, b: editor.loadedVersion }); setEditor(previous => ({ ...previous, diff: result })) } catch (err) { setError(errorText(err, '')) } } }, '比较') : null
+                ),
+                textArea(editor.content || '', value => setEditor(previous => ({ ...previous, content: value })), 16, 4000000),
+                h('div', { className: 'nml-card-actions' },
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !String(editor.content || '').trim(), onClick: async () => { const res = await mutate('draftSave', { chapter: editor.chapter, content: editor.content }, '已保存为新版本（旧版本保持不变）'); if (res) { try { const value = await callChecked('draftGet', { projectId, chapter: editor.chapter, version: res.version }); setEditor(previous => ({ ...previous, loadedVersion: value.version, version: value.version, versions: value.versions || [], words: value.words || 0, content: value.content, diff: null })) } catch {} } } }, '保存为新版本'),
+                  h('button', { type: 'button', className: 'nml-btn', disabled: busy || !editor.loadedVersion || editor.loadedVersion === (editor.versions || []).slice(-1)[0], onClick: () => { if (!window.confirm(`把 ${editor.loadedVersion} 的内容恢复为一个新版本吗？不会删除任何已有版本。`)) return; mutate('draftRollback', { chapter: editor.chapter, version: editor.loadedVersion }, '已恢复为新版本，状态设为修改中').then(res => { if (res) loadDraft(editor.chapter) }) } }, '回滚为新版本'),
+                  h('button', { type: 'button', className: 'nml-btn', disabled: busy || !editor.loadedVersion, onClick: async () => { const next = window.prompt('要设置的章节状态：待规划 / 待写作 / 草稿 / 待审稿 / 修改中（定稿请用右侧按钮）', '待审稿'); if (!next) return; mutate('chapterStatus', { id: editor.chapter, status: next }, `章节状态已设为：${next}`) } }, '设置状态'),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-danger', disabled: busy || !editor.loadedVersion, onClick: async () => { if (!window.confirm(`确认将 ${editor.chapter} 的 ${editor.loadedVersion} 定为正式定稿吗？定稿后才可以写入正式章节记忆。`)) return; const res = await mutate('chapterFinalize', { chapter: editor.chapter, version: editor.loadedVersion, confirmed: true }, '正文已由作者确认定稿'); if (res) setNotice('已定稿。可到「记忆与伏笔」应用候选记忆或填写正式摘要。') } }, '确认定稿')
+                ),
+                editor.diff ? h('div', { className: 'nml-notice' },
+                  h('strong', null, `差异：${editor.diff.a} → ${editor.diff.b}（+${editor.diff.added} 行 / -${editor.diff.removed} 行）`),
+                  h('pre', { style: { whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '12px' } }, editor.diff.changes.map((item, index) => h('div', { key: 'diff-' + index, style: { color: item.type === 'add' ? 'var(--dsw-alias-state-success-primary)' : (item.type === 'remove' ? 'var(--dsw-alias-state-error-primary)' : 'inherit') } }, (item.type === 'add' ? '+ ' : item.type === 'remove' ? '- ' : '  ') + item.text)))
+                ) : null
+              ) : h('p', { className: 'nml-hint' }, '选择上方章节查看/写正文。每次保存都生成新的不可变版本 vN.md；回滚也只是追加新版本。定稿需要你明确确认。')
+            )
+            const renderMemory = () => h(Fragment, null,
+              (memory.foreshadowingWarnings || []).length > 0 ? h('div', { className: 'nml-notice', role: 'alert' }, h('strong', null, '伏笔提醒：'), memory.foreshadowingWarnings.map(warning => h('div', { key: warning.code + warning.id + warning.message }, '• ' + warning.message))) : null,
+              (memory.pendingProposals || []).length > 0 ? h('div', null,
+                h('h3', { className: 'nml-section-title' }, `候选记忆（${memory.pendingProposals.length} 份，未写入正式数据）`),
+                memory.pendingProposals.map(proposal => h('div', { key: proposal.id, className: 'nml-source-item' },
+                  h('strong', null, `${proposal.chapter} · 候选 ${proposal.id}`),
+                  h('span', { className: 'nml-source-meta' }, `摘要：${proposal.payload?.summary || '（无）'}`),
+                  h('div', { className: 'nml-card-actions' },
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-primary', disabled: busy, onClick: () => { if (!window.confirm('应用这份候选记忆会更新正式章节摘要、人物状态、时间线、伏笔与物品台账（仅当本章已定稿）。确认应用吗？')) return; mutate('memoryProposalApply', { proposalId: proposal.id, confirmed: true }, '候选记忆已应用') } }, '确认应用到正式记忆'),
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => mutate('memoryProposalReject', { proposalId: proposal.id }, '已驳回候选记忆') }, '驳回')
+                  )
+                ))
+              ) : null,
+              h('h3', { className: 'nml-section-title' }, '长期摘要（06 之后的正式记忆以 MD/CSV 保存）'),
+              h('div', { className: 'nml-form-grid' },
+                field('摘要范围', select(form.summaryScope || 'book', value => { setField('summaryScope', value); if (value === 'volume') setField('summaryText', (memory.volumeSummaries || []).find(row => row.volume === (form.summaryVolume || ''))?.summary || ''); if (value === 'chapter') setField('summaryText', (memory.chapterSummaries || []).find(row => row.chapter === (form.summaryChapter || ''))?.summary || '') }, [['book', '全书摘要（book_summary.md）'], ['volume', '分卷摘要（volume_summaries.csv）'], ['chapter', '单章摘要（仅已定稿）']])),
+                (form.summaryScope || 'book') === 'volume' ? field('卷', select(form.summaryVolume || '', value => setField('summaryVolume', value), volumeOptions.filter(option => option[0] !== ''))) : null,
+                (form.summaryScope || 'book') === 'chapter' ? field('章节', select(form.summaryChapter || '', value => setField('summaryChapter', value), chapterOptions.filter(option => option[0] !== ''))) : null
+              ),
+              field('摘要', textArea(form.summaryText || '', value => setField('summaryText', value), 4)),
+              (form.summaryScope || 'book') === 'chapter' ? h(Fragment, null,
+                field('本章人物', textArea(form.summaryCharacters || '', value => setField('summaryCharacters', value), 2)),
+                field('主要事件（分号或换行）', textArea(form.summaryEvents || '', value => setField('summaryEvents', value), 2)),
+                field('未解决冲突（分号或换行）', textArea(form.summaryConflicts || '', value => setField('summaryConflicts', value), 2))
+              ) : null,
+              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => { const scope = form.summaryScope || 'book'; const payload = { scope, summary: form.summaryText || '' }; if (scope === 'volume') payload.volume = form.summaryVolume || ''; if (scope === 'chapter') { payload.chapter = form.summaryChapter || ''; payload.characters = form.summaryCharacters || ''; payload.events = (form.summaryEvents || '').split(/[；;\n]+/).filter(Boolean); payload.openConflicts = (form.summaryConflicts || '').split(/[；;\n]+/).filter(Boolean) } mutate('memorySummarySave', payload, '摘要已写入正式记忆') } }, '保存正式摘要')),
+              h('h3', { className: 'nml-section-title' }, '人物状态账本（04_state/characters_state.md + 历史 CSV）'),
+              h('div', { className: 'nml-form-grid' },
+                field('人物', select(form.stateCharacter || '', value => setField('stateCharacter', value), (data.characters || []).map(character => [character.id, character.name]))),
+                field('章节', select(form.stateChapter || '', value => setField('stateChapter', value), chapterOptions))
+              ),
+              field('位置', textInput(form.stateLocation || '', value => setField('stateLocation', value))),
+              h('div', { className: 'nml-form-grid' },
+                field('状态 / 伤势', textInput(form.stateCondition || '', value => setField('stateCondition', value))),
+                field('持有物', textInput(form.statePossessions || '', value => setField('statePossessions', value)))
+              ),
+              field('已知信息', textArea(form.stateKnown || '', value => setField('stateKnown', value), 2)),
+              field('未知信息', textArea(form.stateUnknown || '', value => setField('stateUnknown', value), 2)),
+              field('人物关系', textArea(form.stateRelationships || '', value => setField('stateRelationships', value), 2)),
+              field('更新原因', textInput(form.stateReason || '', value => setField('stateReason', value))),
+              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !form.stateCharacter, onClick: () => mutate('characterStateSave', { state: { character: form.stateCharacter, chapter: form.stateChapter || '', location: form.stateLocation || '', condition: form.stateCondition || '', known: form.stateKnown || '', unknown: form.stateUnknown || '', relationships: form.stateRelationships || '', possessions: form.statePossessions || '', reason: form.stateReason || '' } }, '人物状态与历史已写入状态账本') }, '更新人物状态')),
+              (memory.characterStates || []).length > 0 ? h('div', { className: 'nml-notice' }, memory.characterStates.map(row => h('div', { key: row.character }, `${row['姓名']}：${row['位置'] || '位置未记'} · ${row['状态'] || '状态未记'} · 更新：${row['更新章节'] || '—'} ${row['更新原因'] ? '(' + row['更新原因'] + ')' : ''}`))) : null,
+              h('h3', { className: 'nml-section-title' }, '伏笔台账（04_state/foreshadowing.csv）'),
+              h('div', { className: 'nml-tools-row' }, h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'foreshadow', id: '', 标题: '', 内容: '', 埋设章: '', 计划回收章: '', 实际回收章: '', 状态: '待埋设', 重要程度: '中' }) }, '新增伏笔')),
+              (memory.foreshadowing || []).map(row => h('div', { key: 'fs-' + row.id, className: 'nml-source-item' },
+                h('strong', null, `${row.id} ${row['标题'] || row['内容']?.slice(0, 20)}`), h('span', { className: 'nml-badge' }, row['状态']),
+                h('span', { className: 'nml-source-meta' }, `埋设 ${row['埋设章'] || '—'} → 计划 ${row['计划回收章'] || '—'} → 实际 ${row['实际回收章'] || '—'} · ${row['重要程度'] || '中'}`),
+                h('div', { className: 'nml-card-actions' },
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'foreshadow', ...row }) }, '编辑'),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-danger', disabled: busy, onClick: () => { if (window.confirm(`删除伏笔 ${row.id}？`)) mutate('foreshadowingDelete', { id: row.id }, '已删除伏笔') } }, '删除')
+                )
+              )),
+              editor.kind === 'foreshadow' ? h('div', { style: { border: '1px solid var(--nml-border)', borderRadius: '8px', padding: '8px', marginTop: '8px' } },
+                h('div', { className: 'nml-form-grid' },
+                  field('标题', textInput(editor['标题'] || '', value => setEditor(previous => ({ ...previous, '标题': value })))),
+                  field('状态', select(editor['状态'] || '待埋设', value => setEditor(previous => ({ ...previous, '状态': value })), ['待埋设', '已埋设', '推进中', '待回收', '已回收', '已废弃'].map(value => [value, value])))
+                ),
+                h('div', { className: 'nml-form-grid' },
+                  field('埋设章', textInput(editor['埋设章'] || '', value => setEditor(previous => ({ ...previous, '埋设章': value })), 'ch_001')),
+                  field('计划回收章', textInput(editor['计划回收章'] || '', value => setEditor(previous => ({ ...previous, '计划回收章': value })), 'ch_010')),
+                  field('实际回收章', textInput(editor['实际回收章'] || '', value => setEditor(previous => ({ ...previous, '实际回收章': value })), 'ch_012')),
+                  field('重要程度', textInput(editor['重要程度'] || '', value => setEditor(previous => ({ ...previous, '重要程度': value })), '高/中/低'))
+                ),
+                field('内容', textArea(editor['内容'] || '', value => setEditor(previous => ({ ...previous, '内容': value })), 2)),
+                field('推进记录', textArea(editor['推进记录'] || '', value => setEditor(previous => ({ ...previous, '推进记录': value })), 2)),
+                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: async () => { const res = await mutate('foreshadowingSave', { item: { id: editor.id || undefined, 标题: editor['标题'], 内容: editor['内容'], 埋设章: editor['埋设章'], 计划回收章: editor['计划回收章'], 实际回收章: editor['实际回收章'], 重要程度: editor['重要程度'], 状态: editor['状态'], 推进记录: editor['推进记录'] } }, '伏笔已保存'); if (res) closeEditor() } }, '保存伏笔'), h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭'))
+              ) : null,
+              h('h3', { className: 'nml-section-title' }, '时间线（04_state/timeline.md）'),
+              (memory.timeline || []).map(row => h('div', { key: 'tl-' + row.id, className: 'nml-source-item' },
+                h('strong', null, `${row['章节'] || '—'} · ${row['标题'] || ''}`), h('span', { className: 'nml-badge' }, row['故事线'] || '主线'),
+                h('span', { className: 'nml-source-meta' }, `故事时间：${row['故事时间'] || '—'} · 叙述顺序：${row['叙述顺序'] || '—'} · ${row['描述'] || ''}`),
+                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-danger', disabled: busy, onClick: () => { if (window.confirm('删除这条时间线事件？')) mutate('timelineDelete', { id: row.id }, '已删除时间线事件') } }, '删除'))
+              )),
+              h('div', { className: 'nml-form-grid' },
+                field('时间线标题', textInput(form.timelineTitle || '', value => setField('timelineTitle', value))),
+                field('章节', select(form.timelineChapter || '', value => setField('timelineChapter', value), chapterOptions)),
+                field('故事时间', textInput(form.timelineStoryTime || '', value => setField('timelineStoryTime', value), '可倒叙：如 三年前')),
+                field('叙述顺序', textInput(form.timelineOrder || '', value => setField('timelineOrder', value), '正文出现次序的数字')),
+                field('故事线', select(form.timelineLine || '主线', value => setField('timelineLine', value), ['主线', '支线', '人物线', '情感线', '悬念线', '伏笔线'].map(value => [value, value]))),
+                field('人物', textInput(form.timelineCharacters || '', value => setField('timelineCharacters', value)))
+              ),
+              field('描述', textArea(form.timelineDescription || '', value => setField('timelineDescription', value), 2)),
+              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn', disabled: busy || !String(form.timelineTitle || '').trim(), onClick: () => mutate('timelineSave', { event: { title: form.timelineTitle || '', chapter: form.timelineChapter || '', storyTime: form.timelineStoryTime || '', narrativeOrder: form.timelineOrder || '', line: form.timelineLine || '主线', characters: form.timelineCharacters || '', description: form.timelineDescription || '' } }, '时间线事件已保存') }, '添加时间线事件'))
+            )
+            const renderRecommend = () => h(Fragment, null,
+              h('div', { className: 'nml-form-grid' },
+                field('章节', select(search.chapter || '', value => setSearch(previous => ({ ...previous, chapter: value })), chapterOptions)),
+                field('额外需求关键词（可选）', textInput(search.query || '', value => setSearch(previous => ({ ...previous, query: value })))),
+                field('情绪目标（可选）', textInput(search.emotion || '', value => setSearch(previous => ({ ...previous, emotion: value }))))
+              ),
+              h('div', { className: 'nml-card-actions' },
+                h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: async () => { setBusy(true); setError(''); try { const value = await callChecked('recommendCards', { projectId, chapter: search.chapter || (outline.chapters || []).slice(-1)[0]?.id || '', query: search.query || '', emotion: search.emotion || '', limit: 5 }); setSearch(previous => ({ ...previous, result: value })) } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '检索当前作品素材'),
+                h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: async () => { setBusy(true); setError(''); try { const value = await callChecked('writingContext', { projectId, chapter: search.chapter || (outline.chapters || []).slice(-1)[0]?.id || '', query: search.query || '', emotion: search.emotion || '', maxChars: 12000 }); setSearch(previous => ({ ...previous, context: value })) } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) } } }, '组装写作上下文')
+              ),
+              search.result ? h('div', null,
+                h('p', { className: 'nml-hint' }, `本地规则评分（不调用模型）：共 ${search.result.counts.activeCards} 张活跃卡，按当前作品题材/章纲/关键词/评分/使用冷却排序；只借鉴方法，不机械照搬。`),
+                (search.result.recommendations || []).map((item, index) => h('div', { key: item.cardId, className: 'nml-source-item' },
+                  h('div', { className: 'nml-source-head' }, h('strong', null, `${index + 1}. ${item.title}`), h('span', { className: 'nml-badge' }, `匹配 ${item.score}`)),
+                  h('span', { className: 'nml-source-meta' }, `题材：${item.scope} · 类型：${item.type || '—'} · 评分：${item.rating || '未评分'} · 累计使用：${item.useCount}`),
+                  h('span', { className: 'nml-source-meta' }, '理由：' + item.reasons.join('；')),
+                  h('span', { className: 'nml-source-meta' }, '适用位置：' + item.position),
+                  h('span', { className: 'nml-source-meta' }, '可迁移方法：' + item.method),
+                  h('span', { className: 'nml-source-meta' }, '风险：' + (item.risks.join('；') || '无特别风险，仍需原创化')),
+                  h('span', { className: 'nml-source-meta' }, '原创化建议：' + item.variationSuggestion),
+                  h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: async () => { if (!window.confirm('确认已在创作中采用这张卡的叙事方法，并记录一次当前作品/章节的使用吗？')) return; const chapter = (outline.chapters || []).find(ch => ch.id === (search.chapter || (outline.chapters || []).slice(-1)[0]?.id)); const n = chapter ? (String(chapter.id).match(/\d+/) || ['0'])[0] : '?'; const res = await mutate('useCard', { id: item.cardId, label: `第${Number(n)}章`, note: `作品《${project.title}》本章确认采用；${item.method}`.slice(0, 280), projectId, chapterId: chapter?.id || '', volumeId: chapter?.volume || '', markUsed: true }, '已记录一次使用（关联当前作品/章节）'); if (res) setSearch(previous => ({ ...previous, result: null })) } }, '采用并记录使用'))
+                ))
+              ) : null,
+              search.context ? h('div', null,
+                h('div', { className: 'nml-tools-row' }, h('strong', null, `写作上下文（${search.context.chars} 字，预算 ${search.context.budget}）`), h('button', { type: 'button', className: 'nml-btn nml-btn-small', onClick: async () => { const ok = await copyTextToClipboard(search.context.text); setNotice(ok ? '已复制上下文到剪贴板' : '复制失败') } }, '复制上下文')),
+                (search.context.skillConflicts || []).length > 0 ? h('div', { className: 'nml-notice', role: 'alert' }, 'Skill 冲突提醒：' + search.context.skillConflicts.map(item => item.message).join('；')) : null,
+                h('pre', { style: { whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '12px' } }, search.context.text),
+                h('p', { className: 'nml-hint' }, '上下文来源记录：' + (search.context.provenancePath || '未写入日志（仅本次返回）'))
+              ) : null
+            )
+            const renderTechniques = () => h(Fragment, null,
+              h('div', { className: 'nml-tools-row' }, h('input', { className: 'nml-input', type: 'search', value: form.techQuery || '', placeholder: '筛选技巧（标题/标签/内容）', onChange: event => setField('techQuery', event.target.value) }), h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => setEditor({ kind: 'technique', id: '', title: '', tags: '', scope: '通用', source: '人类创作经验', sections: {} }) }, '新建技巧')),
+              h('p', { className: 'nml-hint' }, '知识库保存在工作区「人类的创作技巧」文件夹：一个技巧一个 Markdown；可手动编辑。自动生成的素材 Skill 与这里的原创技巧分开保存。'),
+              editor.kind === 'technique' ? h('div', { style: { border: '1px solid var(--nml-border)', borderRadius: '8px', padding: '8px', marginBottom: '8px' } },
+                field('技巧标题', textInput(editor.title, value => setEditor(previous => ({ ...previous, title: value })))),
+                h('div', { className: 'nml-form-grid' },
+                  field('标签（逗号分隔）', textInput(editor.tags, value => setEditor(previous => ({ ...previous, tags: value })))),
+                  field('适用题材（通用或题材名）', textInput(editor.scope, value => setEditor(previous => ({ ...previous, scope: value })))),
+                  field('来源', textInput(editor.source, value => setEditor(previous => ({ ...previous, source: value }))))
+                ),
+                STUDIO_TECH_FIELDS.map(([key, label]) => field(label, textArea(editor.sections?.[key] || '', value => setEditor(previous => ({ ...previous, sections: { ...(previous.sections || {}), [key]: value } })), key === '方法步骤' || key === '示例' ? 4 : 2))),
+                h('div', { className: 'nml-card-actions' },
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !String(editor.title || '').trim(), onClick: async () => { const value = await mutate('techniqueSave', { technique: { id: editor.id || undefined, title: editor.title, tags: editor.tags, scope: editor.scope || '通用', source: editor.source, sections: editor.sections || {} } }, '技巧已保存'); if (value && value.technique) { setEditor({ kind: 'technique', ...value.technique, tags: (value.technique.tags || []).join(', '), sections: Object.fromEntries((value.technique.sections || []).map(item => [item.title, item.content])) }); const list = await callChecked('techniquesList', {}); setData(previous => ({ ...previous, techniques: list.techniques || [] })) } } }, '保存技巧'),
+                  h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭')
+                )
+              ) : null,
+              (data.techniques || []).filter(item => { const q = String(form.techQuery || '').trim().toLowerCase(); if (!q) return true; return [item.title, (item.tags || []).join(' '), item.scope, ...(item.sections || []).map(section => section.content)].join('\n').toLowerCase().split(/\s+/).some(part => part.includes(q) || q.includes(part)) }).map(item => h('div', { key: 'tech-' + item.id, className: 'nml-source-item' },
+                h('div', { className: 'nml-source-head' }, h('strong', null, item.title), h('span', { className: 'nml-badge' }, item.scope || '通用')),
+                h('span', { className: 'nml-source-meta' }, `标签：${(item.tags || []).join(' / ') || '—'} · 来源：${item.source || '未填'}`),
+                h('p', { className: 'nml-detail-text' }, (item.sections || []).map(section => `${section.title}：${section.content}`).join('\n').slice(0, 280)),
+                h('div', { className: 'nml-card-actions' },
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'technique', id: item.id, title: item.title, tags: (item.tags || []).join(', '), scope: item.scope === '通用' ? '通用' : item.scope, source: item.source, sections: Object.fromEntries((item.sections || []).map(section => [section.title, section.content])) }) }, '编辑'),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-danger', disabled: busy, onClick: async () => { if (!window.confirm(`把技巧“${item.title}”移到知识库 .trash 备份目录吗？`)) return; const value = await mutate('techniqueDelete', { id: item.id }, '技巧已移入知识库 .trash'); if (value) { const list = await callChecked('techniquesList', {}); setData(previous => ({ ...previous, techniques: list.techniques || [] })) } } }, '移除')
+                )
+              ))
+            )
+            const renderSkills = () => {
+              const catalog = (data.skills && data.skills.skills) || []
+              return h(Fragment, null,
+                h('p', { className: 'nml-hint' }, '默认创作偏好 novel-creation-preferences 永远生效、不可停用或替换；下面勾选的专项 Skill 只绑定到当前作品，写入上下文时默认偏好 + 已绑定专项同时生效。冲突只提示，不自动裁决；请按工作区规则由作者决定。'),
+                catalog.map(skill => h('div', { key: skill.name, className: 'nml-source-item' },
+                  h('div', { className: 'nml-source-head' },
+                    h('strong', null, `${skill.name} · ${skill.title}`),
+                    skill.lockedDefault ? h('span', { className: 'nml-badge' }, '固定默认偏好') : null,
+                    !skill.lockedDefault ? h('label', { className: 'nml-check' }, h('input', { type: 'checkbox', checked: skillNames.includes(skill.name), onChange: async event => { const next = event.target.checked ? [...skillNames, skill.name] : skillNames.filter(name => name !== skill.name); setSkillNames(next); try { const res = await callChecked('skillsCheck', { names: next }); setSkillConflicts(res.conflicts || []) } catch {} } }), h('span', null, '绑定到当前作品')) : null
+                  ),
+                  h('span', { className: 'nml-source-meta' }, `用途：${skill.description || skill.whenToUse || '未填写描述'}`),
+                  h('span', { className: 'nml-source-meta' }, `适用题材：${skill.applicableGenres} · 版本 ${skill.version} · 仅点名/绑定启用`),
+                  h('span', { className: 'nml-source-meta' }, skill.generatedFrom ? `生成来源：《${skill.generatedFrom.title}》${skill.generatedFrom.processedAt ? ' · ' + skill.generatedFrom.processedAt : ''}` : `来源：工作区 Skill（${skill.path}）`),
+                  (skillConflicts || []).filter(conflict => conflict.skill === skill.name).map(conflict => h('span', { key: conflict.code + conflict.message, className: 'nml-hint' }, `⚠ ${conflict.message}`))
+                )),
+                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: async () => { const res = await mutate('projectSkillsSet', { skills: skillNames }, '当前作品的专项 Skill 绑定已保存'); if (res) { setSkillNames(res.skills || []); setSkillConflicts(res.conflicts || []) } } }, '保存当前作品 Skill 绑定')),
+                (data.skills && data.skills.conflicts || []).filter(conflict => conflict.code === 'default-preference-missing' || conflict.code === 'duplicate-skill-name').map(conflict => h('p', { key: conflict.code + conflict.message, className: 'nml-hint' }, '⚠ ' + conflict.message))
+              )
+            }
+            const renderBody = () => {
+              if (tab === 'overview') return renderOverview()
+              if (tab === 'characters') return renderCharacters()
+              if (tab === 'world') return renderWorld()
+              if (tab === 'outline') return renderOutline()
+              if (tab === 'drafts') return renderDrafts()
+              if (tab === 'memory') return renderMemory()
+              if (tab === 'recommend') return renderRecommend()
+              if (tab === 'techniques') return renderTechniques()
+              if (tab === 'skills') return renderSkills()
+              return null
+            }
+            body = h(Fragment, null,
+              h('div', { className: 'nml-tools-row', style: { overflowX: 'auto', paddingBottom: '4px' } },
+                [['overview', '项目'], ['characters', '人物'], ['world', '世界观'], ['outline', '大纲'], ['drafts', '正文版本'], ['memory', '记忆与伏笔'], ['recommend', '智能素材'], ['techniques', '技巧库'], ['skills', 'Skill 绑定']].map(([key, label]) => h('button', { key: 'studio-tab-' + key, type: 'button', className: 'nml-btn nml-btn-small' + (tab === key ? ' nml-btn-primary' : ''), disabled: busy, onClick: () => { setTab(key); closeEditor(); setError('') } }, label))
+              ),
+              error ? h('div', { className: 'nml-error', role: 'alert' }, error) : null,
+              notice ? h('div', { className: 'nml-notice', role: 'status' }, notice) : null,
+              renderBody()
+            )
+          }
+
+          return h('div', { className: 'nml-root' },
+            h('style', null, CSS),
+            h('header', { className: 'nml-header' },
+              h('div', { className: 'nml-title-row' },
+                h(NovelIcon, { size: 20 }),
+                h('h2', { className: 'nml-title' }, '作品管理'),
+                data.project ? h('span', { className: 'nml-count' }, data.project.title) : null
+              ),
+              h('div', { className: 'nml-tools-row' },
+                projects.length > 0 ? h('select', { className: 'nml-select', style: { flex: '1 1 180px', width: 'auto' }, value: projectId, disabled: busy, 'aria-label': '选择作品', onChange: event => { const next = event.target.value; setProjectId(next); setTab('overview'); setEditor({}); loadAll(next) } },
+                  projects.map(item => h('option', { key: item.id, value: item.id }, `${item.title}（${item.directory}）`))
+                ) : null,
+                h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => loadProjects(projectId) }, tt('header.refresh'))
+              )
+            ),
+            h('div', { className: 'nml-scroll', ref: undefined },
+              busy ? h('div', { className: 'nml-hint' }, '正在读取/保存…') : null,
+              error && !data.project ? h('div', { className: 'nml-error', role: 'alert' }, error) : null,
+              notice && !data.project ? h('div', { className: 'nml-notice', role: 'status' }, notice) : null,
+              body
+            )
+          )
+        }
+
+        const StudioTitle = ({ t: tt }) => h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', minWidth: 0 } }, h(NovelIcon, { size: 14 }), h('span', { style: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' } }, tt('studio.tabTitle')))
+
         ctx.effect(() => {
           const disposeLocale = ctx.locale.register(NS, { zh: ZH, en: EN })
           const disposeType = ctx.sidebarRightTabs.register({
@@ -2806,12 +3321,36 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             key: ID,
             locale: NS,
           }, Title))
+          const STUDIO_KIND = PACKAGE + ':workspace'
+          const STUDIO_ID = ID + ':workspace'
+          const disposeStudioType = ctx.sidebarRightTabs.register({
+            id: STUDIO_ID,
+            kind: STUDIO_KIND,
+            title: () => t('studio.tabTitle'),
+            guide: [{
+              id: 'novel-projects',
+              order: 41,
+              title: () => t('studio.tabTitle'),
+              description: () => '多作品管理、人物/世界观/大纲、正文版本、伏笔记忆、技巧库与专项 Skill 绑定（文件与 Chuangzuo.md 布局兼容）',
+              icon: NovelIcon,
+            }],
+          })
+          const disposeStudioBody = ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+            name: 'sidebar.right.pane.tab',
+            key: STUDIO_ID,
+            locale: NS,
+          }, StudioBody))
+          const disposeStudioTitle = ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+            name: 'sidebar.right.pane.tab.title',
+            key: STUDIO_ID,
+            locale: NS,
+          }, StudioTitle))
           const stopAutoOpen = autoOpenCurrentSession(ctx, KIND)
           return () => {
             stopAutoOpen()
             const openTabs = ctx.sidebarRight.openTabs.getSnapshot()
             for (const tab of openTabs) {
-              if (tab.kind !== KIND) continue
+              if (tab.kind !== KIND && tab.kind !== STUDIO_KIND) continue
               try {
                 ctx.sidebarRight.closeIn(tab.sessionId, tab.tabId)
               } catch (error) {
@@ -2820,6 +3359,9 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             }
             disposeTitle()
             disposeBody()
+            disposeStudioTitle()
+            disposeStudioBody()
+            disposeStudioType()
             disposeType()
             disposeLocale()
           }

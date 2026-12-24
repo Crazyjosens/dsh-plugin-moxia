@@ -1,6 +1,6 @@
 # 小说素材库 · dsh-plugin-novel-materials
 
-一个为 DeepSeek Harness（DSH）打造的右侧边栏插件：积累、筛选、抽取拆书素材卡，并把导入的 TXT 拆解成「全书大纲 / 卷级套路 / 场景」三层卡片与可复用的写作 skill。
+一个为 DeepSeek Harness（DSH）打造的右侧边栏插件：积累、筛选、抽取拆书素材卡，把导入的 TXT 拆解成「全书大纲 / 卷级套路 / 场景」三层卡片与可复用的写作 skill，并以 `Chuangzuo.md` 的 MD/CSV 文件布局管理工作、人物、世界观、大纲、正文版本、记忆与专项 Skill。
 
 > 所有素材、原书 TXT、分析笔记都只保存在你自己的电脑上。插件不包含任何用户数据，也不附带任何受版权保护的书籍示例。
 
@@ -25,6 +25,13 @@
 - **中文全文搜索**：使用本地 MiniSearch + Unicode 中文分词/单双字索引，支持字段权重、前缀、适度模糊匹配与相关度排序；原有筛选继续保留，基础检索不调用模型。
 - **拆书增强**：识别更多中文分卷和章节格式、过滤目录与空标题、给出置信度/警告、按正文口径统计字数；`chapters.manual.json` 可人工修正章节范围。
 - **任务与授权**：来源记录持久化使用权确认、文件哈希、阅读覆盖范围、任务阶段/进度/重试次数/检查点与取消请求；AI 在会话中分阶段回报，失败后可从检查点继续。
+- **多部作品（第二阶段）**：右侧边栏新增「作品管理」标签页。每部作品有独立目录、项目 ID、书名、题材、偏好、进度；可直接新建目录或接管已有 Chuangzuo 兼容作品，不同作品互不污染。
+- **人物与世界观**：角色卡 `02_characters/<id>.md` 保存身份、动机、欲望、弱点、语言习惯、绝不会做的事、关系、弧光、登场章节等；世界观 `01_world.md` 分节管理，硬性规则可标记为核心设定并受保护，修改/解锁需作者确认。
+- **多级大纲与正文版本**：全书 `03_outline/book.md`、卷纲 `vol_NN.md`、章纲 `ch_NNN.md`、场景 `scenes.csv`；章节可调整顺序与状态；正文 `05_drafts/ch_NNN/vN.md` 为不可变版本，保存只追加新版本，支持版本比较、回滚为新版本、作者确认定稿。
+- **长篇记忆（文件权威）**：`04_state/characters_state.md`+历史 CSV、`timeline.md`（支持倒叙/插叙的故事时间与叙述顺序分离）、`foreshadowing.csv`（状态/计划与实际回收、过期/提前/冲突提示）、`04_state/memory/` 全书/分卷/单章摘要与重要物品。AI 只能写 `.novel/proposals/` 候选记忆，正文定稿且作者确认应用后才更新正式 MD/CSV。
+- **人类创作技巧知识库**：工作区 `人类的创作技巧/` 一技巧一个 Markdown，支持标签、适用题材、来源、方法步骤/示例/风险/自己的变式，支持检索与移除到本地 `.trash`。
+- **Skill 管理**：查看工作区 Skill 用途、适用题材、版本、生成来源；默认 `novel-creation-preferences` 固定生效、不可停用/替换；专项 Skill 只按当前作品绑定启用，并检查人称、男主结构、内容边界、覆盖默认偏好等冲突（提示不自动裁决）。
+- **按作品智能素材检索与上下文组装**：本地规则结合作品题材、当前章纲、人物状态、情绪目标、标签/字段匹配、评分、使用频率、同作品冷却（默认 5 章）与重复风险排序，输出推荐理由、适用位置、可迁移方法、风险与原创化变体；`project-tool.mjs context` 按字符预算只组装相关来源并写上下文来源记录。使用记录可关联 `projectId / volumeId / chapterId`。
 
 ## 环境要求
 
@@ -98,6 +105,16 @@ node library-tool.mjs mark-source "<workspace>" "<sourceId>" done
 
 # 记录素材卡使用情况（同一章重复执行不会重复计数）
 node library-tool.mjs use "<workspace>" --cards "<id1>,<id2>" --chapter "第12章" --note "用途" --mark-used
+# 关联具体作品/卷/章（用于按作品统计与冷却；同章去重按项目区分）
+node library-tool.mjs use "<workspace>" --cards "<id>" --chapter "第12章" --project "<projectId>" --volume "vol_01" --chapter-id "ch_012" --mark-used
+
+# 作品读取、上下文组装、素材推荐（AI 可调用；只读/只写候选，不修改正式设定）
+node project-tool.mjs list "<workspace>"
+node project-tool.mjs context "<workspace>" "<projectId>" --chapter ch_012 --max-chars 12000
+node project-tool.mjs recommend "<workspace>" "<projectId>" --chapter ch_012 --query "情绪紧张的反转"
+node project-tool.mjs propose-memory "<workspace>" "<projectId>" ch_012 --file "<memory-payload.json>"
+node project-tool.mjs skills "<workspace>"
+node project-tool.mjs techniques "<workspace>" --query "反转"
 
 # 仅重新生成 小说素材.md
 node library-tool.mjs sync-doc "<workspace>"
@@ -107,6 +124,41 @@ node analyze-text.mjs "<workspace>" "<sourceId>"
 # 先用确认后的章节范围文件覆盖自动切分（1-based，含首尾行）
 node analyze-text.mjs "<workspace>" "<sourceId>" --manual "<chapters.json>"
 ```
+
+## 作品管理与 Chuangzuo.md 布局（第二阶段）
+
+打开右侧边栏「作品管理」标签页（若仍显示旧界面请刷新 DSH 页面）。每部作品就是一个工作区目录，默认初始化/兼容以下结构：
+
+```text
+<作品目录>/
+  00_premise.md                 故事内核（一句话核心、三幕式）
+  01_world.md                   世界观分节；`<!-- novel:locked -->` 标记核心设定保护
+  02_characters/<id>.md          人物卡，一人一个 Markdown 文件
+  03_outline/book.md             全书大纲
+  03_outline/vol_01.md           卷纲（可多卷）
+  03_outline/ch_001.md           章纲；可配置场景见 scenes.csv
+  03_outline/scenes.csv          场景规划与顺序
+  04_state/characters_state.md   人物当前状态权威表
+  04_state/character_state_history.csv  状态变化章节、原因、时间历史
+  04_state/timeline.md           时间线表（故事时间 / 叙述顺序 / 故事线 / 章节）
+  04_state/foreshadowing.csv     伏笔台账（中文表头，含 id/埋设章/内容/计划回收章/状态等）
+  04_state/chapter_progress.csv  章节状态（待规划/待写作/草稿/待审稿/修改中/已定稿）
+  04_state/style_guide.md        文风锚点
+  04_state/memory/               全书/分卷/单章摘要 CSV、重要物品 items.csv
+  05_drafts/ch_001/v1.md ...     不可变正文版本，只增不改
+  06_review/                     审阅文档（目录保留）
+  tasks/board.md                 任务板
+  .novel/project.json            仅项目元数据：项目 ID、书名、题材、偏好、绑定 Skill
+  .novel/proposals/              AI 候选记忆/修改建议（非正式数据）
+  .novel/context-logs/           每次上下文组装的来源与截断记录（派生日志）
+```
+
+- `.dsh/novel-projects/registry.json` 只是可重建索引；剧情与设定不存数据库，正式数据始终是作品目录中的 MD/CSV。
+- `05_drafts/ch_NNN/vN.md` 不可变：普通内容编辑产生 `vN+1`；“回滚”把旧版内容保存为新版本并置为`修改中`，不删除任何历史版本。
+- 章节/文稿正式定稿、世界观核心设定修改、候选记忆应用都需要作者在界面中明确确认。`project-tool.mjs` 对 AI 只读或写候选，不提供修改正式 MD/CSV 的写入命令。
+- 世界观当前支持按条目编辑与锁定；人物状态以 `04_state/characters_state.md` 为权威并同步角色卡摘要，历史保留在 CSV。重要物品通过候选记忆应用或 owner RPC `itemSave` 修改；当前界面尚未单独提供物品编辑表单。
+- 新阶段暂未实现独立审稿工作台、关系图、导出 EPUB/DOCX；完整的多级大纲与正文版本功能已经可用。
+- 详细的数据格式、AI 候选记忆格式和操作说明见 [docs/projects.md](docs/projects.md)。
 
 ## 数据存放位置
 
@@ -158,7 +210,9 @@ node analyze-text.mjs "<workspace>" "<sourceId>" --manual "<chapters.json>"
 - 仅支持 TXT，不支持 EPUB / DOCX / PDF / 扫描件 OCR。
 - 拆解质量取决于当前会话模型与阅读覆盖范围；插件会要求 AI 如实说明哪些章节细读、哪些略读，但不能保证分析一定准确。
 - 素材库为单用户本地工具设计，不含多人协作或云同步。
-- 本阶段只覆盖素材库及其拆书、备份和任务安全，不包含作品管理、人物世界观、大纲/伏笔、长期记忆、审稿编辑器；这些是后续阶段目标，现有 `Chuangzuo.md` 与 Skill 继续作为创作规则。
+- 第二阶段已覆盖多作品、人物/世界观、多级大纲、不可变正文版本、状态/伏笔/时间线/摘要记忆、技巧库、Skill 绑定与作品推荐；独立审稿工作台、关系图/时间线可视化、DOCX/EPUB 合稿导出、向量语义检索和 AI 自动生成大纲/正文尚未实现。
+- 智能素材检索与上下文组装目前是本地确定性规则/分词匹配，不是向量语义检索，也不调用第二个模型；推荐结果仍需作者判断和原创化改写。
+- 记忆候选仅保存建议；只有已定稿章节且作者在界面确认后才写入正式 MD/CSV。当前界面没有单独的重要物品编辑表单（可用 owner RPC `itemSave` 或候选记忆应用维护），也没有全量人物状态历史浏览视图。
 - 章节自动切分仍是启发式；低置信度、目录或异常标题应在拆解前人工检查。手动修正通过 `chapters.manual.json` / `--manual` 完成。
 - 任务进度、检查点是 AI 通过脚本按实际阶段回报的协作式记录，不是后台自动运行模型的长任务队列。取消请求在 AI 下一次调用脚本时生效。
 - 跨进程锁只承诺本机本地磁盘；网络共享目录、多机同时编辑不支持。
@@ -180,6 +234,14 @@ node analyze-text.mjs "<workspace>" "<sourceId>" --manual "<chapters.json>"
 ├─ backup-tool.mjs        # 备份与恢复 CLI
 ├─ search-core.js         # 本地 MiniSearch 中文检索
 ├─ analyzer-core.js       # 章节切分与客观统计纯函数
+├─ project-format.js      # MD 分节/表格、CSV 与章节号解析
+├─ project-store.js       # 作品元数据、人物卡、世界观分节、项目文件事务
+├─ project-outline.js     # 全书/卷/章纲、场景、不可变正文版本
+├─ project-memory.js      # 人物状态、时间线、伏笔、摘要、物品与候选记忆
+├─ techniques-store.js    # 人类创作技巧知识库
+├─ skill-store.js         # Skill 目录、项目绑定与冲突检查
+├─ recommend-core.js      # 按作品素材推荐与上下文组装
+├─ project-tool.mjs       # AI 只读/候选记忆 CLI
 ├─ doc.js                 # 生成 小说素材.md
 ├─ analyze-text.mjs       # TXT 章节切分、人工修正与客观统计 CLI
 ├─ library-tool.mjs       # AI 写入卡片 / 安全合并 / 任务 / 使用记录的 CLI

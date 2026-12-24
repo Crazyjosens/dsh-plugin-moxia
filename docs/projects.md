@@ -1,0 +1,106 @@
+# 作品管理（第二阶段）使用与数据格式
+
+## 原则
+
+- 作品是当前工作区内的独立目录，遵循 `Chuangzuo.md` 的 `00_premise.md`、`01_world.md`、`02_characters/`、`03_outline/`、`04_state/`、`05_drafts/`、`06_review/`、`tasks/` 布局。
+- 正式故事数据只保存在作品目录的 Markdown / CSV 文件中，不建立独立剧情/记忆数据库。`.dsh/novel-projects/registry.json` 只是可重建索引；`.novel/project.json` 只存项目 ID、书名、题材、偏好和绑定的专项 Skill 名称。
+- 所有写入沿用第一阶段的跨进程锁、事务日志、原子写与每日备份；草稿版本文件只创建、不覆盖。
+- AI 不直接改正式数据：`project-tool.mjs` 只读或写候选；界面 RPC 仅允许工作区所有者（作者）调用。定稿、核心规则修改、候选记忆应用均需作者明确确认。
+- 默认 `novel-creation-preferences` 始终生效、不可停用/替换。专项 Skill 按作品绑定，冲突只提示、不自动裁决。
+
+## 目录与文件
+
+| 文件 | 用途 |
+| --- | --- |
+| `00_premise.md` | 故事内核：一句话核心、三幕式一句话 |
+| `01_world.md` | 世界观分节；标题为“硬性规则”的段落默认锁定。锁定标记为正文首行 `<!-- novel:locked -->` |
+| `02_characters/<id>.md` | 人物卡。固定 H2：别名、身份、年龄、外貌、性格、背景经历、行为动机、核心欲望、缺点与弱点、语言习惯、绝不会做的事、人物关系、成长弧线、当前状态、已知信息、未知信息、首次登场章节、最近出现章节。保留未知扩展 H2。 |
+| `03_outline/book.md` | 全书大纲分节：全书主线、主线升级阶梯、分卷规划、结局方向、情绪曲线 |
+| `03_outline/vol_NN.md` | 卷纲：本卷目标、阻力升级、关键转折、新伏笔、情绪曲线、卷末钩子、备注 |
+| `03_outline/ch_NNN.md` | 章纲：章节目标、主视角人物、核心冲突、情节推进、人物关系变化、情绪节拍、信息揭露、伏笔安排、章末钩子、关联素材；元数据 bullets 含 id、volume、title、planned_words |
+| `03_outline/scenes.csv` | 场景：id,章节,顺序,标题,地点,人物,目标,冲突,转折,备注 |
+| `04_state/chapter_progress.csv` | 章节状态：id,status,actual_words,current_version,updated_at；合法状态：待规划、待写作、草稿、待审稿、修改中、已定稿 |
+| `04_state/characters_state.md` | 人物当前状态权威表：character,姓名,位置,状态,已知信息,未知信息,关系,持有物,更新章节,更新原因 |
+| `04_state/character_state_history.csv` | 状态变化历史：上述列 + recorded_at；每次更新追加一行 |
+| `04_state/timeline.md` | 时间线表：id,故事时间,叙述顺序,章节,故事线,标题,描述,人物,状态。倒叙/插叙通过“故事时间”和“叙述顺序”分离表达；故事线可为主线/支线/人物线/情感线/悬念线 |
+| `04_state/foreshadowing.csv` | 伏笔表：id,标题,内容,埋设章,涉及人物,关联剧情,推进记录,计划回收章,实际回收章,重要程度,状态,更新说明；状态：待埋设、已埋设、推进中、待回收、已回收、已废弃 |
+| `04_state/memory/book_summary.md` | 全书摘要（全书摘要、主要角色弧光、未解决冲突） |
+| `04_state/memory/volume_summaries.csv` | 分卷摘要 |
+| `04_state/memory/chapter_summaries.csv` | 单章正式摘要，仅已定稿章可写 |
+| `04_state/memory/items.csv` | 重要物品：id,item,owner,location,status,chapter,notes |
+| `04_state/style_guide.md` | 文风锚点 |
+| `05_drafts/ch_NNN/vN.md` | 正文不可变版本；每次保存不同内容追加最大版本号 +1；回滚也生成新版本并置为修改中 |
+| `tasks/board.md` | 任务板 |
+| `.novel/project.json` | 项目元数据（非剧情数据） |
+| `.novel/proposals/` | AI 候选记忆 JSON；非正式数据 |
+| `.novel/context-logs/` | 上下文组装来源/截断日志；派生记录 |
+
+## 接管已有 Chuangzuo 作品
+
+「作品管理 → 项目」中填写已有目录名和书名，勾选“接管已有兼容目录”再创建。系统只补齐缺失的扩展文件/元数据，不覆盖已有 MD/CSV、人物卡或草稿。已有 `03_outline/ch_NNN.md` 与 `05_drafts/ch_NNN/vN.md` 会在列表中以兼容方式识别；首次编辑时会补进 `chapter_progress.csv`。非空不兼容目录不会被静默覆盖。
+
+现有空目录（例如 `小说1`）直接填写该目录名即可初始化。
+
+## 章节状态与定稿门禁
+
+1. 创建章纲 → 状态为待写作；保存新正文版本 → 草稿或修改中；可手动设为待审稿/修改中。
+2. 只有点击「确认定稿」并在确认框确认，状态才变为已定稿；`chapterFinalize` 要求 `confirmed: true`。
+3. 定稿后仍可保存新版本：自动变为修改中，旧版本与定稿文件不被改写。正式章节摘要和候选记忆只有在当前状态为已定稿时才能应用。
+
+## 候选记忆格式
+
+AI 先读取正文（作者提供或明确允许阅读的草稿），把建议写到工作区临时 JSON 文件，再运行：
+
+```bash
+node project-tool.mjs propose-memory "<workspace>" "<projectId>" ch_012 --file "<payload.json>"
+```
+
+payload 示例：
+
+```json
+{
+  "summary": "本章发生了什么事",
+  "characters": ["char_ab12cd34"],
+  "events": ["本章关键事件"],
+  "openConflicts": ["仍未解决的冲突"],
+  "characterStates": [{"character": "char_ab12cd34", "location": "当前位置", "condition": "状态/伤势", "known": "已知信息", "unknown": "未知信息", "relationships": "关系变化", "possessions": "持有物", "reason": "变化原因"}],
+  "timeline": [{"storyTime": "故事内时间", "narrativeOrder": "1", "line": "主线", "title": "事件标题", "description": "事件描述", "characters": "涉及人物"}],
+  "foreshadowing": [{"id": "fs_x", "title": "伏笔标题", "内容": "内容", "埋设章": "ch_012", "计划回收章": "ch_020", "状态": "已埋设"}],
+  "items": [{"item": "物品名", "owner": "持有者", "location": "位置", "status": "状态", "chapter": "ch_012", "notes": "备注"}]
+}
+```
+
+`propose-memory` 只写 `.novel/proposals/memory-ch_012-*.json`，不会改任何正式文件。作者在「作品管理 → 记忆与伏笔」查看候选并点击「确认应用到正式记忆」后，系统在一个事务中更新正式摘要 CSV、人物状态表+历史、角色卡摘要、时间线 MD、伏笔 CSV、物品 CSV。若本章未定稿或未确认，应用被拒绝，候选保持原状。驳回后的候选不能应用。
+
+## 技巧库与 Skill
+
+- 技巧库目录固定为工作区 `人类的创作技巧/`。插件生成的技巧为一个 Markdown 文件，含适用场景、方法步骤、示例、不适用与风险、自己的变式；“移除”只会移入 `人类的创作技巧/.trash/` 备份。目录中原有人工笔记（除 README.md 外）也会被列出。
+- Skill 目录来自 `.dsh/skills/<name>/SKILL.md`。列出用途/触发条件/适用题材（frontmatter 的 scope 或默认说明）、版本（SKILL.md 内容 SHA-1 前 12 位）、引用文件、若来自拆书则关联 `sources.json` 的生成来源。
+- 项目绑定列表存于 `.novel/project.json` 的 `skills`，只接受存在的专项 Skill 名称，不接受 `novel-creation-preferences`。默认 Skill 不可停用/替换；清空专项绑定即对该作品停用专项，不修改磁盘上的 Skill 文件。
+- 冲突检查覆盖：覆盖/忽略默认偏好声明（error）、第一/第三人称冲突（warning）、多男主与默认单男主冲突、成人/露骨内容与默认边界冲突、多个专项 Skill 之间明显人称冲突、重复调用名与缺少默认默认偏好。只报告，不自动取舍；出现冲突按工作区规则交作者裁决。
+
+## 上下文组装与推荐
+
+`project-tool.mjs context` 只组装与当前章节有关：
+
+1. 默认 `novel-creation-preferences` 与当前作品绑定的专项 Skill；
+2. 作品元数据/内核；世界观硬性规则与相关设定；
+3. 当前章纲涉及的人物卡与 `04_state` 最新状态（人数多时只取章纲中出现的人物；人物少时全部加载）；
+4. 全书大纲、当前卷纲、当前章纲；
+5. 上一章正式摘要与上一章当前版本结尾 500 字；
+6. 未收伏笔、近期时间线、重要物品、卷摘要、文风锚点、本章目标与限制；
+7. 本地检索出的最多 3 张相关素材卡及推荐理由/风险/变体建议。
+
+默认字符预算 12000（最小 2000、最大 60000），高优先级优先，超出时明确截断并在来源记录标记。每次组装写 `.novel/context-logs/`（不写 canon），记录章节、预算、包含/截断/排除的节、实际读到的文件、Skills、推荐卡 id、用户输入。可传 `writeLog:false`（RPC）或 `--json` 查看结构。
+
+推荐打分（`recommend-core.js`）完全本地：题材 scope 匹配（不匹配默认跳过，`allowOtherGenre` 可显式放宽并扣分）、章纲/查询关键词命中、标签/字段重合、用户评分（1 星降权）、累计使用次数、卡片状态/完整度、同作品最近冷却（默认 5 章，按 `projectId`+`chapterId`/章号；`includeRecent` 可显式包含并给出重复风险）、同作品历史使用次数。输出包含推荐理由、适用位置、可迁移方法、风险、原创化变体建议和匹配分。推荐是确定性规则，不是向量语义检索，也不调用模型。
+
+### 作品关联的素材使用记录
+
+作者确认采用后，界面调用 `useCard` 或 CLI：
+
+```bash
+node library-tool.mjs use "<workspace>" --cards "<cardId>" --chapter "第12章" --project "<projectId>" --volume "vol_01" --chapter-id "ch_012" --note "采用了什么方法" --mark-used
+```
+
+`usageLog` 新增条目会带 `projectId`、`volumeId`、`chapterId`；旧记录没有 `projectId` 时仍按兼容方式参与当前作品的章号冷却。去重按章标签在同一项目内比较；未绑定项目的旧式用法保持原行为。不同作品的冷却与使用统计互不影响。

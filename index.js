@@ -54,6 +54,49 @@ import { applyMerge, autoOriginKey, normalizeIncomingCandidates, previewMerge } 
 import { initialTaskState, updateTask } from './task-store.js'
 import { withWorkspaceLock } from './workspace-lock.js'
 import { createCardSearchIndex, querySearchIndex } from './search-core.js'
+import {
+  createProject,
+  getCharacters,
+  getProject,
+  getProjectDocument,
+  getWorld,
+  listProjects,
+  saveCharacter,
+  saveProjectDocument,
+  saveWorldSection,
+  updateProjectMeta,
+} from './project-store.js'
+import {
+  deleteScene,
+  diffChapterDrafts,
+  finalizeChapter,
+  getChapterDraft,
+  getOutline,
+  reorderChapters,
+  reorderScenes,
+  rollbackChapterDraft,
+  saveBookOutline,
+  saveChapterDraft,
+  saveChapterPlan,
+  saveScene,
+  saveVolume,
+  setChapterStatus,
+} from './project-outline.js'
+import {
+  applyMemoryProposal,
+  deleteForeshadowing,
+  deleteTimelineEvent,
+  getMemory,
+  rejectMemoryProposal,
+  saveMemorySummary,
+  updateCharacterState,
+  upsertForeshadowing,
+  upsertItem,
+  upsertTimelineEvent,
+} from './project-memory.js'
+import { deleteTechnique, listTechniques, saveTechnique } from './techniques-store.js'
+import { checkSkillConflicts, getSkillContent, listSkills, setProjectSkills } from './skill-store.js'
+import { assembleWritingContext, recommendCards } from './recommend-core.js'
 
 export const name = 'novel-materials'
 export const inject = ['connection', 'webServer', 'agents', 'workingDirectory', 'systemPrompt']
@@ -66,6 +109,7 @@ const SCRIPT_DIR = dirnameOf(import.meta.url)
 const TOOL = `node "${SCRIPT_DIR}/library-tool.mjs"`
 const ANALYZE = `node "${SCRIPT_DIR}/analyze-text.mjs"`
 const BACKUP_TOOL = `node "${SCRIPT_DIR}/backup-tool.mjs"`
+const PROJECT_TOOL = `node "${SCRIPT_DIR}/project-tool.mjs"`
 
 function dirnameOf(url) {
   return fileURLToPath(url).replace(/\\/g, '/').split('/').slice(0, -1).join('/')
@@ -129,6 +173,16 @@ const PROMPT = [
   '- Never hand-edit `library.json`, `sources.json`, or `小说素材.md`. All writes must use the scripts or UI RPC so they share the cross-process lock, transaction journal and validation.',
   '- Automatic daily backups and pre-migration/pre-restore/pre-merge backups are local. For manual full backup/restore preview use `' + BACKUP_TOOL + ' backup "<workspace>"` / `preview` / `apply`. Never upload novel text or private settings to a third party without explicit authorization.',
   '- After AI writes files, the sidebar refreshes within ~20 seconds or via 刷新. Validation errors are reported with a field/path; never silently drop cards or overwrite malformed data.',
+  '',
+  '### Novel projects (file-first, Chuangzuo.md layout)',
+  '- Each novel is a workspace folder using the existing Chuangzuo.md layout: `00_premise.md`, `01_world.md`, `02_characters/<id>.md`, `03_outline/book.md|vol_NN.md|ch_NNN.md|scenes.csv`, `04_state/characters_state.md|character_state_history.csv|timeline.md|foreshadowing.csv|style_guide.md|chapter_progress.csv`, `05_drafts/ch_NNN/vN.md`, `06_review/`, `tasks/board.md`, plus `04_state/memory/` summaries/items and `.novel/project.json` metadata. Canonical story data is always those MD/CSV files — never create or maintain a second plot database.',
+  '- Use the project tool for reading and context: `' + PROJECT_TOOL + ' list "<workspace>"`; `' + PROJECT_TOOL + ' context "<workspace>" "<projectId>" --chapter ch_001 --max-chars 12000`; `' + PROJECT_TOOL + ' recommend "<workspace>" "<projectId>" --chapter ch_001 --query "需求"`; `' + PROJECT_TOOL + ' skills "<workspace>"`; `' + PROJECT_TOOL + ' techniques "<workspace>" --query "反转"`. The tool is read-only/proposal-only and does not call a model.',
+  '- Canonical settings, characters, outlines, drafts, statuses and formal long-term memory are edited only by the author through the right-sidebar "作品管理" UI. Never hand-write or use shell redirection to modify those files; never mark a chapter finalized or apply memory on the author\'s behalf.',
+  '- Human gates: 故事内核、章纲、每10章审计、成稿验收由作者确认；世界观的“硬性规则”等 locked 核心设定不可擅自变更；人物卡必须保留“语言习惯”和“绝不会做的事”。正文版本 `05_drafts/ch_001/vN.md` 不可变，新修改只生成新版本；`characters_state.md`/`timeline.md`/`foreshadowing.csv` 是状态权威，写手和审稿只能提议，不能直接改 canon。',
+  '- Long-term memory candidates: after reading a draft, write a payload JSON with chapter summary/characters/events/openConflicts plus optional `characterStates`, `timeline`, `foreshadowing`, `items` and run `' + PROJECT_TOOL + ' propose-memory "<workspace>" "<projectId>" ch_001 --file "<payload.json>"`. This only saves a pending candidate under `.novel/proposals/`; it must never claim memory was updated. Formal chapter summary/state/timeline/foreshadowing/items change only after the author confirms chapter finalization and applies the proposal in the UI. Never include unread events in memory proposals.',
+  '- Project context: prefer only task-relevant sources assembled by `context` (default preferences + bound special Skills + world hard rules + involved characters/state + book/volume/chapter outline + previous summary/ending + foreshadowing/timeline/items + recommended cards + limits). Do not paste whole books. Keep the default `novel-creation-preferences` active; never disable it. Special Skills are active only when the user names them or the project binds them; conflicts must be surfaced to the author, not silently resolved.',
+  '- Material use for a project: after author approval, record usage with `--project "<projectId>" --chapter-id "ch_001"` plus `--chapter "第1章"` so per-project cooldown and repetition tracking work. Materials are shared across works; bound usage records are not.',
+  '- AI may propose plot/setting changes as text; the author applies them in the UI. Do not use `project-tool` to write canonical files. Respect existing `novel-creation-preferences`, `Chuangzuo.md`, and any user-defined special Skills.',
 ].join('\n')
 
 function resolveWorkspace(ctx, sessionId) {
@@ -334,6 +388,10 @@ export function apply(ctx) {
               label: request.label,
               note: request.note,
               dedupeLabel: false,
+              projectId: text(request.projectId, 80),
+              volumeId: text(request.volumeId, 40),
+              chapterId: text(request.chapterId, 60),
+              markUsed: request.markUsed === true,
             })
             if (res.changed) library.cards[index] = { ...res.card, revision: (res.card.revision || 0) + 1 }
             return { card: library.cards[index] }
@@ -645,6 +703,53 @@ export function apply(ctx) {
         const docFile = await syncAfter(ws)
         return { ok: true, value: { ...result, docFile } }
       })
+
+      // -----------------------------------------------------------------
+      // Round 2: file-first novel projects (owner UI RPC only)
+      const projectId = () => text(request.projectId, 120)
+      if (endpoint === 'projectsList') return await serialize(async () => ({ ok: true, value: { projects: await listProjects(ws) } }))
+      if (endpoint === 'projectGet') return await serialize(async () => ({ ok: true, value: await getProject(ws, projectId()) }))
+      if (endpoint === 'projectCreate') return await serialize(async () => ({ ok: true, value: await createProject(ws, request) }))
+      if (endpoint === 'projectUpdate') return await serialize(async () => ({ ok: true, value: await updateProjectMeta(ws, projectId(), isRecord(request.patch) ? request.patch : {}) }))
+      if (endpoint === 'projectDocumentGet') return await serialize(async () => ({ ok: true, value: await getProjectDocument(ws, projectId(), text(request.key, 40)) }))
+      if (endpoint === 'projectDocumentSave') return await serialize(async () => ({ ok: true, value: await saveProjectDocument(ws, projectId(), text(request.key, 40), request.content) }))
+      if (endpoint === 'charactersList') return await serialize(async () => ({ ok: true, value: await getCharacters(ws, projectId()) }))
+      if (endpoint === 'characterSave') return await serialize(async () => ({ ok: true, value: { character: await saveCharacter(ws, projectId(), isRecord(request.character) ? request.character : {}) } }))
+      if (endpoint === 'worldGet') return await serialize(async () => ({ ok: true, value: await getWorld(ws, projectId()) }))
+      if (endpoint === 'worldSectionSave') return await serialize(async () => ({ ok: true, value: await saveWorldSection(ws, projectId(), isRecord(request.section) ? request.section : request) }))
+      if (endpoint === 'outlineGet') return await serialize(async () => ({ ok: true, value: await getOutline(ws, projectId()) }))
+      if (endpoint === 'outlineBookSave') return await serialize(async () => ({ ok: true, value: await saveBookOutline(ws, projectId(), isRecord(request.sections) ? request.sections : {}) }))
+      if (endpoint === 'volumeSave') return await serialize(async () => ({ ok: true, value: { volume: await saveVolume(ws, projectId(), isRecord(request.volume) ? request.volume : {}) } }))
+      if (endpoint === 'chapterPlanSave') return await serialize(async () => ({ ok: true, value: await saveChapterPlan(ws, projectId(), isRecord(request.chapter) ? request.chapter : {}) }))
+      if (endpoint === 'chapterStatus') return await serialize(async () => ({ ok: true, value: { chapter: await setChapterStatus(ws, projectId(), { id: request.id, status: request.status, confirmed: request.confirmed === true }) } }))
+      if (endpoint === 'chaptersReorder') return await serialize(async () => ({ ok: true, value: await reorderChapters(ws, projectId(), { ids: request.ids }) }))
+      if (endpoint === 'sceneSave') return await serialize(async () => ({ ok: true, value: { scene: await saveScene(ws, projectId(), isRecord(request.scene) ? request.scene : {}) } }))
+      if (endpoint === 'sceneDelete') return await serialize(async () => ({ ok: true, value: await deleteScene(ws, projectId(), text(request.id, 80)) }))
+      if (endpoint === 'scenesReorder') return await serialize(async () => ({ ok: true, value: await reorderScenes(ws, projectId(), { chapter: request.chapter, ids: request.ids }) }))
+      if (endpoint === 'draftGet') return await serialize(async () => ({ ok: true, value: await getChapterDraft(ws, projectId(), text(request.chapter, 40), text(request.version, 20)) }))
+      if (endpoint === 'draftSave') return await serialize(async () => ({ ok: true, value: await saveChapterDraft(ws, projectId(), { chapter: request.chapter, content: request.content, status: request.status }) }))
+      if (endpoint === 'draftRollback') return await serialize(async () => ({ ok: true, value: await rollbackChapterDraft(ws, projectId(), { chapter: request.chapter, version: request.version }) }))
+      if (endpoint === 'draftDiff') return await serialize(async () => ({ ok: true, value: await diffChapterDrafts(ws, projectId(), { chapter: request.chapter, a: request.a, b: request.b }) }))
+      if (endpoint === 'chapterFinalize') return await serialize(async () => ({ ok: true, value: await finalizeChapter(ws, projectId(), { chapter: request.chapter, version: request.version, confirmed: request.confirmed === true }) }))
+      if (endpoint === 'memoryGet') return await serialize(async () => ({ ok: true, value: await getMemory(ws, projectId()) }))
+      if (endpoint === 'characterStateSave') return await serialize(async () => ({ ok: true, value: { state: await updateCharacterState(ws, projectId(), isRecord(request.state) ? request.state : request) } }))
+      if (endpoint === 'timelineSave') return await serialize(async () => ({ ok: true, value: { event: await upsertTimelineEvent(ws, projectId(), isRecord(request.event) ? request.event : {}) } }))
+      if (endpoint === 'timelineDelete') return await serialize(async () => ({ ok: true, value: await deleteTimelineEvent(ws, projectId(), text(request.id, 80)) }))
+      if (endpoint === 'foreshadowingSave') return await serialize(async () => ({ ok: true, value: await upsertForeshadowing(ws, projectId(), isRecord(request.item) ? request.item : {}) }))
+      if (endpoint === 'foreshadowingDelete') return await serialize(async () => ({ ok: true, value: await deleteForeshadowing(ws, projectId(), text(request.id, 80)) }))
+      if (endpoint === 'itemSave') return await serialize(async () => ({ ok: true, value: { item: await upsertItem(ws, projectId(), isRecord(request.item) ? request.item : {}) } }))
+      if (endpoint === 'memorySummarySave') return await serialize(async () => ({ ok: true, value: await saveMemorySummary(ws, projectId(), request) }))
+      if (endpoint === 'memoryProposalApply') return await serialize(async () => ({ ok: true, value: await applyMemoryProposal(ws, projectId(), { proposalId: request.proposalId, confirmed: request.confirmed === true }) }))
+      if (endpoint === 'memoryProposalReject') return await serialize(async () => ({ ok: true, value: await rejectMemoryProposal(ws, projectId(), request.proposalId) }))
+      if (endpoint === 'techniquesList') return await serialize(async () => ({ ok: true, value: { techniques: await listTechniques(ws, { query: request.query, scope: request.scope }) } }))
+      if (endpoint === 'techniqueSave') return await serialize(async () => ({ ok: true, value: { technique: await saveTechnique(ws, isRecord(request.technique) ? request.technique : {}) } }))
+      if (endpoint === 'techniqueDelete') return await serialize(async () => ({ ok: true, value: await deleteTechnique(ws, text(request.id, 80)) }))
+      if (endpoint === 'skillsList') return await serialize(async () => ({ ok: true, value: await listSkills(ws) }))
+      if (endpoint === 'skillGet') return await serialize(async () => ({ ok: true, value: await getSkillContent(ws, text(request.name, 80)) }))
+      if (endpoint === 'projectSkillsSet') return await serialize(async () => ({ ok: true, value: await setProjectSkills(ws, projectId(), { skills: request.skills }) }))
+      if (endpoint === 'skillsCheck') return await serialize(async () => ({ ok: true, value: { conflicts: await checkSkillConflicts(ws, Array.isArray(request.names) ? request.names : []) } }))
+      if (endpoint === 'recommendCards') return await serialize(async () => ({ ok: true, value: await recommendCards(ws, projectId(), { chapter: request.chapter || '', query: request.query || '', emotion: request.emotion || '', limit: request.limit, cooldown: request.cooldown, includeRecent: request.includeRecent === true, allowOtherGenre: request.allowOtherGenre === true }) }))
+      if (endpoint === 'writingContext') return await serialize(async () => ({ ok: true, value: await assembleWritingContext(ws, projectId(), { chapter: request.chapter || '', maxChars: request.maxChars, query: request.query || '', emotion: request.emotion || '', goals: request.goals || '', constraints: request.constraints || '', characters: request.characters, materialLimit: request.materialLimit, writeLog: request.writeLog !== false }) }))
 
       return fail('unknown-operation', `Unknown operation: ${endpoint}`)
     } catch (error) {
