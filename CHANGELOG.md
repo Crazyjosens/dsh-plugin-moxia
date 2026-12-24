@@ -2,7 +2,7 @@
 
 本项目的重要变更记录在此。版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased] - 第四轮：文学质量与创作效率
+## [2.2.0] - 2026-12-24
 
 ### 新增
 
