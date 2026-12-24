@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720" role="img" aria-labelledby="title desc">
+  <title id="title">用墨匣写一篇小说的推荐流程</title>
+  <desc id="desc">六步流程：定故事内核、搭世界和人物、列大纲、找灵感写稿审稿、每十章检查和卷末对账、作者验收后导出并整理候选记忆。</desc>
+  <defs>
+    <filter id="soft" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="5" stdDeviation="9" flood-color="#173b38" flood-opacity="0.07"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2f6f6a"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="720" rx="24" fill="#f7faf9"/>
+  <g font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC','Helvetica Neue',Arial,sans-serif">
+    <text x="64" y="68" font-size="34" font-weight="700" fill="#1f2933">写一篇小说，墨匣怎么帮你？</text>
+    <text x="64" y="102" font-size="18" fill="#5b6b73">不用一次想完所有事情，跟着这六步走就行</text>
+
+    <!-- Row 1: steps 1-3 -->
+    <g filter="url(#soft)">
+      <rect x="64" y="140" width="312" height="218" rx="18" fill="#ffffff" stroke="#d8e2df" stroke-width="1.5"/>
+    </g>
+    <circle cx="104" cy="184" r="18" fill="#2f6f6a"/>
+    <text x="104" y="190" font-size="17" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+    <text x="134" y="191" font-size="21" font-weight="700" fill="#1f2933">定下故事内核</text>
+    <g font-size="16" fill="#3d4b52">
+      <text x="90" y="244">一句话写清故事核心：</text>
+      <text x="90" y="272">这是一个关于 ____ 的故事。</text>
+      <text x="90" y="300">再想想开头、转折和结局。</text>
+    </g>
+    <text x="90" y="336" font-size="13.5" font-weight="600" fill="#2f6f6a">这一步由你定下来</text>
+
+    <g filter="url(#soft)">
+      <rect x="444" y="140" width="312" height="218" rx="18" fill="#ffffff" stroke="#d8e2df" stroke-width="1.5"/>
+    </g>
+    <circle cx="484" cy="184" r="18" fill="#2f6f6a"/>
+    <text x="484" y="190" font-size="17" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+    <text x="514" y="191" font-size="21" font-weight="700" fill="#1f2933">搭好世界和人物</text>
+    <g font-size="16" fill="#3d4b52">
+      <text x="470" y="244">人物卡写清动机、语言习惯</text>
+      <text x="470" y="272">和“绝不会做的事”。</text>
+      <text x="470" y="300">世界观硬性规则可以锁定。</text>
+    </g>
+    <text x="470" y="336" font-size="13.5" font-weight="600" fill="#2f6f6a">改动核心设定前会先问你</text>
+
+    <g filter="url(#soft)">
+      <rect x="824" y="140" width="312" height="218" rx="18" fill="#ffffff" stroke="#d8e2df" stroke-width="1.5"/>
+    </g>
+    <circle cx="864" cy="184" r="18" fill="#2f6f6a"/>
+    <text x="864" y="190" font-size="17" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+    <text x="894" y="191" font-size="21" font-weight="700" fill="#1f2933">列大纲</text>
+    <g font-size="16" fill="#3d4b52">
+      <text x="850" y="244">先列全书，再拆到卷、到章。</text>
+      <text x="850" y="272">每章写清目标、冲突和钩子，</text>
+      <text x="850" y="300">章节顺序可以随时调整。</text>
+    </g>
+    <text x="850" y="336" font-size="13.5" font-weight="600" fill="#2f6f6a">章纲确认后再动笔</text>
+
+    <!-- Arrows row 1 -->
+    <line x1="382" y1="249" x2="432" y2="249" stroke="#2f6f6a" stroke-width="2.5" marker-end="url(#arrow)"/>
+    <line x1="762" y1="249" x2="812" y2="249" stroke="#2f6f6a" stroke-width="2.5" marker-end="url(#arrow)"/>
+    <!-- Down from 3 to 4 -->
+    <line x1="980" y1="364" x2="980" y2="392" stroke="#2f6f6a" stroke-width="2.5" marker-end="url(#arrow)"/>
+
+    <!-- Row 2: steps 4-6 (right to left) -->
+    <g filter="url(#soft)">
+      <rect x="824" y="402" width="312" height="222" rx="18" fill="#ffffff" stroke="#d8e2df" stroke-width="1.5"/>
+    </g>
+    <circle cx="864" cy="446" r="18" fill="#b7792f"/>
+    <text x="864" y="452" font-size="17" font-weight="700" fill="#ffffff" text-anchor="middle">4</text>
+    <text x="894" y="453" font-size="21" font-weight="700" fill="#1f2933">找灵感，写初稿</text>
+    <g font-size="16" fill="#3d4b52">
+      <text x="850" y="506">从素材库挑 1–2 张卡，</text>
+      <text x="850" y="534">工作台出草稿 → 审稿 → 修改</text>
+      <text x="850" y="562">（最多两轮）→ 校对。</text>
+    </g>
+    <text x="850" y="600" font-size="13.5" font-weight="600" fill="#b7792f">草稿不等于定稿</text>
+
+    <g filter="url(#soft)">
+      <rect x="444" y="402" width="312" height="222" rx="18" fill="#ffffff" stroke="#d8e2df" stroke-width="1.5"/>
+    </g>
+    <circle cx="484" cy="446" r="18" fill="#b7792f"/>
+    <text x="484" y="452" font-size="17" font-weight="700" fill="#ffffff" text-anchor="middle">5</text>
+    <text x="514" y="453" font-size="21" font-weight="700" fill="#1f2933">检查和复盘</text>
+    <g font-size="16" fill="#3d4b52">
+      <text x="470" y="506">每 10 章做一次连续性检查；</text>
+      <text x="470" y="534">卷末对账，结局前查伏笔。</text>
+      <text x="470" y="562">问题会列清楚，方便逐条改。</text>
+    </g>
+    <text x="470" y="600" font-size="13.5" font-weight="600" fill="#b7792f">只出报告，不偷偷改正文</text>
+
+    <g filter="url(#soft)">
+      <rect x="64" y="402" width="312" height="222" rx="18" fill="#ffffff" stroke="#d8e2df" stroke-width="1.5"/>
+    </g>
+    <circle cx="104" cy="446" r="18" fill="#b7792f"/>
+    <text x="104" y="452" font-size="17" font-weight="700" fill="#ffffff" text-anchor="middle">6</text>
+    <text x="134" y="453" font-size="21" font-weight="700" fill="#1f2933">验收、记忆和导出</text>
+    <g font-size="16" fill="#3d4b52">
+      <text x="90" y="506">你验收后才成为正式版本；</text>
+      <text x="90" y="534">记忆先整理成待确认的候选，</text>
+      <text x="90" y="562">你同意后才写入。</text>
+    </g>
+    <text x="90" y="600" font-size="13.5" font-weight="600" fill="#b7792f">可导出 TXT / Markdown / DOCX / EPUB</text>
+
+    <!-- Arrows row 2 (right to left) -->
+    <line x1="818" y1="513" x2="768" y2="513" stroke="#2f6f6a" stroke-width="2.5" marker-end="url(#arrow)"/>
+    <line x1="438" y1="513" x2="388" y2="513" stroke="#2f6f6a" stroke-width="2.5" marker-end="url(#arrow)"/>
+
+    <!-- Bottom strip -->
+    <rect x="64" y="646" width="1072" height="48" rx="14" fill="#e3f0ee"/>
+    <text x="600" y="677" font-size="17" font-weight="600" fill="#235955" text-anchor="middle">记住：AI 只给建议和草稿，故事内核、章纲、每 10 章审计和最终验收都由你说了算。</text>
+  </g>
+</svg>

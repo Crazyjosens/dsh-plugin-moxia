@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" role="img" aria-labelledby="title desc">
+  <title id="title">墨匣一图看懂</title>
+  <desc id="desc">墨匣是 DeepSeek Harness 右侧边栏里的一个小说创作标签，包含素材库和作品创作两个入口，把输入素材变成可管理的作品、正文版本和导出稿。</desc>
+  <defs>
+    <filter id="soft" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#173b38" flood-opacity="0.08"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2f6f6a"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="640" rx="24" fill="#f7faf9"/>
+  <g font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC','Helvetica Neue',Arial,sans-serif">
+    <text x="64" y="72" font-size="34" font-weight="700" fill="#1f2933">墨匣：你的小说创作小助手</text>
+    <text x="64" y="106" font-size="18" fill="#5b6b73">放在 DeepSeek Harness 右侧边栏的一个标签，数据保存在你自己的电脑里</text>
+    <rect x="922" y="44" width="214" height="36" rx="18" fill="#e3f0ee"/>
+    <text x="1029" y="68" font-size="15" font-weight="600" fill="#2f6f6a" text-anchor="middle">本地保存 · 自己拍板</text>
+
+    <!-- Left: inputs -->
+    <g filter="url(#soft)">
+      <rect x="64" y="160" width="270" height="360" rx="20" fill="#ffffff" stroke="#d8e2df" stroke-width="1.5"/>
+    </g>
+    <rect x="88" y="184" width="62" height="28" rx="14" fill="#fbf1e2"/>
+    <text x="119" y="203" font-size="14" font-weight="600" fill="#b7792f" text-anchor="middle">输入</text>
+    <text x="88" y="246" font-size="22" font-weight="700" fill="#1f2933">你的素材</text>
+    <g font-size="16" fill="#3d4b52">
+      <text x="88" y="292">• 有权使用的 TXT 小说</text>
+      <text x="88" y="330">• 平时记下的点子和技巧</text>
+      <text x="88" y="368">• 拆书得到的三层卡片</text>
+    </g>
+    <rect x="88" y="424" width="222" height="1" fill="#e6edeb"/>
+    <text x="88" y="462" font-size="15" font-weight="600" fill="#2f6f6a">慢慢积累成你的素材库</text>
+    <text x="88" y="488" font-size="14" fill="#6b7a82">卡片带标签、评分和使用记录</text>
+
+    <!-- Arrow left to center -->
+    <line x1="342" y1="340" x2="376" y2="340" stroke="#2f6f6a" stroke-width="2.5" marker-end="url(#arrow)"/>
+
+    <!-- Center: Moxia -->
+    <g filter="url(#soft)">
+      <rect x="386" y="140" width="428" height="400" rx="24" fill="#ffffff" stroke="#2f6f6a" stroke-width="2"/>
+    </g>
+    <text x="600" y="190" font-size="24" font-weight="700" fill="#1f2933" text-anchor="middle">墨匣</text>
+    <text x="600" y="214" font-size="14" fill="#6b7a82" text-anchor="middle">右侧边栏里的一个标签</text>
+
+    <rect x="414" y="232" width="372" height="62" rx="12" fill="#e3f0ee"/>
+    <text x="434" y="260" font-size="17" font-weight="700" fill="#2f6f6a">素材库</text>
+    <text x="434" y="282" font-size="14" fill="#3d4b52">攒素材 · 拆书 · 抽灵感</text>
+
+    <rect x="414" y="306" width="372" height="86" rx="12" fill="#fbf1e2"/>
+    <text x="434" y="334" font-size="17" font-weight="700" fill="#9a6526">作品创作</text>
+    <text x="434" y="357" font-size="14" fill="#3d4b52">人物 · 世界观 · 大纲 · 正文版本</text>
+    <text x="434" y="378" font-size="14" fill="#3d4b52">伏笔与记忆 · 每部作品各自独立</text>
+
+    <rect x="414" y="404" width="372" height="86" rx="12" fill="#ffffff" stroke="#d8e2df" stroke-width="1.5"/>
+    <text x="434" y="432" font-size="17" font-weight="700" fill="#1f2933">创作工作台</text>
+    <text x="434" y="455" font-size="14" fill="#3d4b52">策划 → 写手 → 审稿 → 校对</text>
+    <text x="434" y="476" font-size="14" fill="#6b7a82">草稿和修改过程都留痕，最后由你验收</text>
+
+    <text x="600" y="518" font-size="15" font-weight="600" fill="#2f6f6a" text-anchor="middle">你拍板，AI 打下手</text>
+
+    <!-- Arrow center to right -->
+    <line x1="822" y1="340" x2="856" y2="340" stroke="#2f6f6a" stroke-width="2.5" marker-end="url(#arrow)"/>
+
+    <!-- Right: outputs -->
+    <g filter="url(#soft)">
+      <rect x="866" y="160" width="270" height="360" rx="20" fill="#ffffff" stroke="#d8e2df" stroke-width="1.5"/>
+    </g>
+    <rect x="890" y="184" width="62" height="28" rx="14" fill="#e3f0ee"/>
+    <text x="921" y="203" font-size="14" font-weight="600" fill="#2f6f6a" text-anchor="middle">产出</text>
+    <text x="890" y="246" font-size="22" font-weight="700" fill="#1f2933">你的作品</text>
+    <g font-size="16" fill="#3d4b52">
+      <text x="890" y="292">• 多部小说，各自独立</text>
+      <text x="890" y="330">• 可回看的正文版本</text>
+      <text x="890" y="368">• 素材卡和写作方法</text>
+      <text x="890" y="406">• 导出 TXT / Markdown /</text>
+      <text x="906" y="432">DOCX / EPUB</text>
+    </g>
+    <rect x="890" y="458" width="222" height="1" fill="#e6edeb"/>
+    <text x="890" y="488" font-size="15" font-weight="600" fill="#2f6f6a">都在当前工作区</text>
+
+    <!-- Footer -->
+    <text x="600" y="584" font-size="16" fill="#5b6b73" text-anchor="middle">插件不替你上传任何东西；需要模型时，内容才会经由 DSH 交给你选择的模型。</text>
+  </g>
+</svg>

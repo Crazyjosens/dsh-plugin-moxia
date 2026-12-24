@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" role="img" aria-labelledby="title desc">
+  <title id="title">墨匣界面示意</title>
+  <desc id="desc">右侧边栏的一个墨匣标签，顶部有素材库和作品创作两个入口；素材库负责素材卡和拆书，作品创作包含项目、人物、世界观、大纲、正文版本、记忆、工作台、看板、导出等页签。</desc>
+  <defs>
+    <filter id="soft" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="6" stdDeviation="12" flood-color="#173b38" flood-opacity="0.09"/>
+    </filter>
+  </defs>
+  <rect width="1200" height="640" rx="24" fill="#f7faf9"/>
+  <g font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC','Helvetica Neue',Arial,sans-serif">
+    <text x="64" y="68" font-size="32" font-weight="700" fill="#1f2933">打开「墨匣」，只看一个标签、两个入口</text>
+    <text x="64" y="102" font-size="18" fill="#5b6b73">以前分开的「作品管理」已经合并进来，不用再找第二个标签</text>
+
+    <!-- Window frame -->
+    <g filter="url(#soft)">
+      <rect x="180" y="136" width="840" height="430" rx="20" fill="#ffffff" stroke="#d8e2df" stroke-width="1.5"/>
+    </g>
+    <path d="M200 136 H1000 Q1020 136 1020 156 V212 H180 V156 Q180 136 200 136 Z" fill="#eef5f3"/>
+
+    <!-- Tab title -->
+    <rect x="210" y="161" width="32" height="32" rx="9" fill="#2f6f6a"/>
+    <text x="226" y="183" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">墨</text>
+    <text x="252" y="184" font-size="22" font-weight="700" fill="#1f2933">墨匣</text>
+
+    <!-- Segmented switch -->
+    <rect x="440" y="156" width="320" height="44" rx="14" fill="#d9eae6"/>
+    <rect x="444" y="160" width="154" height="36" rx="11" fill="#ffffff"/>
+    <text x="521" y="184" font-size="16" font-weight="700" fill="#2f6f6a" text-anchor="middle">素材库</text>
+    <text x="684" y="184" font-size="16" font-weight="600" fill="#4b6663" text-anchor="middle">作品创作</text>
+
+    <!-- Left panel -->
+    <rect x="208" y="238" width="372" height="296" rx="16" fill="#f8fbfa" stroke="#d8e2df" stroke-width="1.5"/>
+    <text x="234" y="278" font-size="20" font-weight="700" fill="#1f2933">素材库里有什么</text>
+    <rect x="234" y="296" width="320" height="1" fill="#e1ebe8"/>
+    <g font-size="16" fill="#3d4b52">
+      <text x="234" y="334">• 素材卡：场景、卷级套路、全书大纲</text>
+      <text x="234" y="372">• 导入 TXT，让 AI 拆书</text>
+      <text x="234" y="410">• 随机抽一张，或组合抽三张灵感卡</text>
+      <text x="234" y="448">• 星级评分、使用记录、避开最近用过的</text>
+      <text x="234" y="486">• 标签整理、归档、回收站、备份与恢复</text>
+    </g>
+    <text x="234" y="518" font-size="14" fill="#6b7a82">卡片多的时候：按层级、题材、状态筛选，也能搜索。</text>
+
+    <!-- Right panel -->
+    <rect x="620" y="238" width="372" height="296" rx="16" fill="#fbf8f2" stroke="#ecdcc4" stroke-width="1.5"/>
+    <text x="646" y="278" font-size="20" font-weight="700" fill="#1f2933">作品创作里有什么</text>
+    <rect x="646" y="296" width="320" height="1" fill="#efe3d2"/>
+    <g font-size="16" fill="#3d4b52">
+      <text x="646" y="334">· 项目 · 人物 · 世界观 · 大纲</text>
+      <text x="646" y="368">· 正文版本 · 记忆与伏笔 · 智能素材</text>
+      <text x="646" y="402">· 创作工作台 · 审稿与审计</text>
+      <text x="646" y="436">· 看板 · 分析与导出</text>
+      <text x="646" y="470">· 技巧库 · Skill 绑定</text>
+    </g>
+    <text x="646" y="518" font-size="14" fill="#8a6a3e">顶部随时切换，两边的状态都会保留。</text>
+
+    <!-- Bottom tip -->
+    <rect x="180" y="584" width="840" height="34" rx="12" fill="#e3f0ee"/>
+    <text x="600" y="607" font-size="15" fill="#235955" text-anchor="middle">第一次打开：先在「素材库」导入一本书，或切到「作品创作」新建第一部作品。</text>
+  </g>
+</svg>
