@@ -142,7 +142,7 @@ node analyze-text.mjs "<workspace>" "<sourceId>" --manual "<chapters.json>"
 ## 可靠性设计
 
 - 卡片和来源的 UI 与 CLI 写入共用 `workspace-lock.js` 的跨进程锁、`transaction-store.js` 的日志事务与 `schema.js` 的严格校验。进程内队列只用于排队，不作为并发保护。详见 [docs/data-safety.md](docs/data-safety.md)。
-- 事务状态显式区分 `preparing/prepared/committing/committed/rolling-back/rolled-back`：提交中崩溃幂等前滚，回滚中崩溃继续回滚。原子写只使用临时文件 + `fsync` + `rename`，绝不降级为直接覆盖。
+- 事务状态显式区分 `staging/prepared/committing/committed/rolling-back/rolled-back`：提交中崩溃幂等前滚，回滚中崩溃继续回滚。原子写只使用临时文件 + `fsync` + `rename`，绝不降级为直接覆盖。
 - 非法或未知版本的数据会被拒绝并保持磁盘原样，不会自动删除卡片、替换 ID、清空来源或截断字段。v1 → v2 迁移前强制创建完整备份。
 - 普通内容编辑只提交可编辑字段并带卡片 `revision`；过期编辑返回 `version-conflict`。评分、累计次数、使用历史和来源关联由独立操作维护。
 - 重拆先 `merge-cards --preview` 再 `--apply <planId>`；按稳定 `originKey` 与字段指纹识别 AI 可更新字段，人工修改进入冲突清单、默认保留；未匹配旧卡不删除。旧 `--replace-source` 参数已停用，仅返回迁移提示。
