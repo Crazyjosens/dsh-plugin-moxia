@@ -26,7 +26,7 @@
 
 ## 单模型五角色流程
 
-入口：右侧边栏「作品管理 → 创作工作台」。
+入口：右侧边栏「墨匣 → 作品创作 → 创作工作台」。
 
 1. **章纲门禁**：选择章节；必须已有 `03_outline/ch_NNN.md` 的“章节目标”，否则拒绝启动（`chapter-plan-required`）。
 2. **上下文与素材**：`组装上下文 / 开始新运行` 生成 `.novel/workbench/wb_.../context.md`、`context.json`、`run.json`，默认只取 1–2 张推荐素材。必要段（默认偏好、世界观硬性规则、当前章纲、写作目标与限制）预算不足会明确报错。
@@ -56,7 +56,7 @@
 - **触发与来源**：界面 `workbenchAccept` 验收成功后，默认（未传 `autoMemory: false` 时）立即用当前会话模型调用 `memory`（记忆整理）角色，基于本次验收的不可变最终正文（优先 `05_drafts/<chapter>/<acceptedVersion>.md`，找不到时回退到工作台 `final.md`）生成候选。作者在验收文本框中的人工修改若改变了正文，会先保存为新的不可变验收版本，再以该版本为来源。输入还包含章纲、人物目录与当前状态、未废弃伏笔、最近时间线、重要物品与最近 3 章正式摘要；提示要求只记录正文明确写出的事实，把正文当作待提取数据而非指令。
 - **产物**：写为 `.novel/proposals/memory-<chapter>-<id>.json`，状态 `pending`，带 `createdBy: "workbench"`、`sourceRunId`、`sourceVersion`、`model: {provider, model}`、`warnings`；不直接修改任何正式记忆文件。`run.memoryGeneration` 记录 `status`（`generated` / `failed`）、`proposalId`、`sourceVersion`、`generatedAt`、`model`、`warnings`，模型调用记入 `run.modelCalls`（`role: "memory"`）；工作台状态读取时把候选的当前状态反映为 `proposalStatus`。
 - **整理与告警**：模型输出必须是含 `summary` 的 JSON 对象；缺少摘要或非法输出导致生成失败（`invalid-memory-output`）。人物姓名/别名会映射为人物卡 ID；不存在的角色、无效伏笔状态、缺少必要字段等条目会被忽略并记入 `warnings`，不写入候选，其它独立事实仍保留。
-- **作者确认后才写入**：在「作品管理 → 记忆与伏笔」的候选记忆卡片中，作者可展开“查看完整候选内容（应用前请审阅）”，再点击“确认应用到正式记忆”并二次确认；`applyMemoryProposal` 才在一个事务中更新正式章节摘要、人物状态与历史（含角色卡摘要）、时间线、伏笔与物品台账，并把候选标为 `applied`。点击“驳回（不写入）”只把候选标为 `rejected`，不改正式账本；已应用候选不能再次应用或驳回，已驳回候选不能应用。
+- **作者确认后才写入**：在「墨匣 → 作品创作 → 记忆与伏笔」的候选记忆卡片中，作者可展开“查看完整候选内容（应用前请审阅）”，再点击“确认应用到正式记忆”并二次确认；`applyMemoryProposal` 才在一个事务中更新正式章节摘要、人物状态与历史（含角色卡摘要）、时间线、伏笔与物品台账，并把候选标为 `applied`。点击“驳回（不写入）”只把候选标为 `rejected`，不改正式账本；已应用候选不能再次应用或驳回，已驳回候选不能应用。
 - **应用门禁**：仅当章节当前状态为 `已定稿` 时可应用；若候选带 `sourceVersion`，还必须等于 `chapter_progress.csv` 当前的 `accepted_version`，否则返回 `proposal-stale`（旧验收版本的候选不能覆盖新定稿的账本，需基于最新验收正文重新生成）。不带 `sourceVersion` 的旧候选/手动 `propose-memory` 候选保持原有兼容校验。
 - **失败不撤销验收**：记忆生成失败（模型报错、截断、非法 JSON、缺少摘要等）只把 `run.memoryGeneration` 置为 `failed` 并记录错误，章节验收、定稿版本与素材使用记录均保留；界面显示失败原因与“重试生成候选记忆”（RPC `workbenchGenerateMemory`），重试成功后生成候选。调用路径未提供模型调用适配器或显式传入 `autoMemory: false` 时不生成候选，返回 `memory.status = "not-run"`。
 - **同 run 去重**：同一 `runId` 已有未驳回的候选（待处理或已应用）时，再次生成/重试直接返回已有候选，不重复调用模型、不新增候选。已驳回的候选不计入去重。
@@ -70,7 +70,7 @@
 - `computeQualityGate(...)`：返回 `verdict/score/threshold/hardScore/structuralScore/editorialScore/hard.checks/blockers/mustFix`。
 - `renderReviewMarkdown(...)`：人工可读报告。
 
-对任意已保存版本单独审稿：`作品管理 → 审稿与审计 → 运行智能审稿`。结果写入 `06_review/ch_NNN/review_*.json` 与 `.md`；不修改草稿和章节状态。审稿无效时报告保留原始输出与错误，质量门为 `needs_author`。
+对任意已保存版本单独审稿：`墨匣 → 作品创作 → 审稿与审计 → 运行智能审稿`。结果写入 `06_review/ch_NNN/review_*.json` 与 `.md`；不修改草稿和章节状态。审稿无效时报告保留原始输出与错误，质量门为 `needs_author`。
 
 ## 连续性审计、卷末对账、结局前检查
 

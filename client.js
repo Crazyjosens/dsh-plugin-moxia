@@ -13,8 +13,11 @@ window.__ModuleLoader__.load({
 
     const ZH = {
       'tab.title': '墨匣',
-      'studio.tabTitle': '作品管理',
-      'guide.description': '积累拆书素材，导入 TXT 生成候选卡与写作 skill，筛选并随机抽取灵感卡',
+      'studio.tabTitle': '作品创作',
+      'nav.materials': '素材库',
+      'nav.studio': '作品创作',
+      'nav.label': '墨匣功能分区',
+      'guide.description': '积累并拆解素材，管理作品、大纲、正文版本与长篇记忆，在创作工作台中完成写稿、审稿与导出',
       'header.add': '新增素材',
       'header.random': '随机灵感',
       'header.refresh': '刷新',
@@ -258,8 +261,11 @@ window.__ModuleLoader__.load({
 
     const EN = {
       'tab.title': 'Moxia',
-      'studio.tabTitle': 'Novel projects',
-      'guide.description': 'Collect deconstruction cards, import TXT for candidate cards and writing skills, filter and draw inspiration cards',
+      'studio.tabTitle': 'Writing studio',
+      'nav.materials': 'Materials',
+      'nav.studio': 'Writing studio',
+      'nav.label': 'Moxia sections',
+      'guide.description': 'Collect and deconstruct material cards; manage novels, outlines, drafts and long-term memory; run the writing, review and export workbench',
       'header.add': 'New card',
       'header.random': 'Random card',
       'header.refresh': 'Refresh',
@@ -504,6 +510,13 @@ window.__ModuleLoader__.load({
     const CSS = `
 .nml-root{--nml-border:var(--dsw-alias-border-l1);--nml-border-strong:var(--dsw-alias-border-l2);--nml-text:var(--dsw-alias-label-primary);--nml-muted:var(--dsw-alias-label-secondary);--nml-accent:var(--dsw-alias-brand-primary);--nml-surface:var(--dsw-alias-bg-layer-1);--nml-surface-2:var(--dsw-alias-bg-layer-2);--nml-hover:color-mix(in srgb,var(--dsw-alias-label-primary) 7%,transparent);--nml-accent-soft:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent);display:flex;flex:1 1 auto;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:hidden;box-sizing:border-box;color:var(--nml-text);background:var(--dsw-alias-bg-base);font-size:13px;line-height:1.5}
 .nml-root *,.nml-root *::before,.nml-root *::after{box-sizing:border-box}
+.nml-primary-nav{display:flex;flex:none;gap:4px;padding:8px 12px;border-bottom:1px solid var(--nml-border);background:var(--dsw-alias-bg-base)}
+.nml-primary-tab{flex:1 1 0;min-height:30px;padding:5px 10px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--nml-muted);font:inherit;font-size:12px;font-weight:600;line-height:1.3;white-space:nowrap;cursor:pointer;transition:background .12s ease,color .12s ease,border-color .12s ease}
+.nml-primary-tab:focus-visible{outline:2px solid var(--nml-accent);outline-offset:1px}
+.nml-primary-tab[aria-selected='true']{background:var(--nml-accent-soft);color:var(--nml-accent);border-color:color-mix(in srgb,var(--nml-accent) 35%,var(--nml-border))}
+@media (hover:hover){.nml-primary-tab:hover:not([aria-selected='true']){background:var(--nml-hover);color:var(--nml-text)}}
+.nml-primary-body{display:flex;flex:1 1 auto;flex-direction:column;min-width:0;min-height:0}
+.nml-primary-body>.nml-root{flex:1 1 auto;height:auto;min-height:0}
 .nml-header{display:flex;flex:none;flex-direction:column;gap:6px;padding:12px 12px 10px;border-bottom:1px solid var(--nml-border);background:var(--dsw-alias-bg-base)}
 .nml-title-row{display:flex;align-items:center;gap:8px;min-width:0}
 .nml-title{flex:1 1 auto;min-width:0;margin:0;font-size:15px;font-weight:600;line-height:1.3;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -3617,7 +3630,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             h('header', { className: 'nml-header' },
               h('div', { className: 'nml-title-row' },
                 h(NovelIcon, { size: 20 }),
-                h('h2', { className: 'nml-title' }, '作品管理'),
+                h('h2', { className: 'nml-title' }, tt('studio.tabTitle')),
                 data.project ? h('span', { className: 'nml-count' }, data.project.title) : null
               ),
               h('div', { className: 'nml-tools-row' },
@@ -3636,7 +3649,37 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           )
         }
 
-        const StudioTitle = ({ t: tt }) => h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', minWidth: 0 } }, h(NovelIcon, { size: 14 }), h('span', { style: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' } }, tt('studio.tabTitle')))
+        const MoxiaWorkspace = ({ sessionId, t: tt }) => {
+          const [section, setSection] = useState('materials')
+          const [studioMounted, setStudioMounted] = useState(false)
+          const selectSection = next => {
+            if (next === 'studio') setStudioMounted(true)
+            setSection(next)
+          }
+          const navButton = (key, label) => h('button', {
+            key: 'section-' + key,
+            type: 'button',
+            role: 'tab',
+            'aria-selected': section === key,
+            className: 'nml-primary-tab',
+            onClick: () => selectSection(key),
+          }, label)
+          return h('div', { className: 'nml-root' },
+            h('style', null, CSS),
+            h('nav', { className: 'nml-primary-nav', role: 'tablist', 'aria-label': tt('nav.label') },
+              navButton('materials', tt('nav.materials')),
+              navButton('studio', tt('nav.studio')),
+            ),
+            h('div', { className: 'nml-primary-body', role: 'tabpanel', style: section === 'materials' ? undefined : { display: 'none' } },
+              h(Body, { sessionId, t: tt }),
+            ),
+            studioMounted
+              ? h('div', { className: 'nml-primary-body', role: 'tabpanel', style: section === 'studio' ? undefined : { display: 'none' } },
+                h(StudioBody, { sessionId, t: tt }),
+              )
+              : null,
+          )
+        }
 
         ctx.effect(() => {
           const disposeLocale = ctx.locale.register(NS, { zh: ZH, en: EN })
@@ -3656,42 +3699,28 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             name: 'sidebar.right.pane.tab',
             key: ID,
             locale: NS,
-          }, Body))
+          }, MoxiaWorkspace))
           const disposeTitle = ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
             name: 'sidebar.right.pane.tab.title',
             key: ID,
             locale: NS,
           }, Title))
-          const STUDIO_KIND = PACKAGE + ':workspace'
-          const STUDIO_ID = ID + ':workspace'
-          const disposeStudioType = ctx.sidebarRightTabs.register({
-            id: STUDIO_ID,
-            kind: STUDIO_KIND,
-            title: () => t('studio.tabTitle'),
-            guide: [{
-              id: 'novel-projects',
-              order: 41,
-              title: () => t('studio.tabTitle'),
-              description: () => '多作品管理、人物/世界观/大纲、正文版本、伏笔记忆、技巧库与专项 Skill 绑定（文件与 Chuangzuo.md 布局兼容）',
-              icon: NovelIcon,
-            }],
-          })
-          const disposeStudioBody = ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
-            name: 'sidebar.right.pane.tab',
-            key: STUDIO_ID,
-            locale: NS,
-          }, StudioBody))
-          const disposeStudioTitle = ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
-            name: 'sidebar.right.pane.tab.title',
-            key: STUDIO_ID,
-            locale: NS,
-          }, StudioTitle))
+          // Close tabs opened by the former separate 作品管理 tab kind so upgrades leave no dead tab behind.
+          const legacyKind = PACKAGE + ':workspace'
+          for (const tab of ctx.sidebarRight.openTabs.getSnapshot()) {
+            if (tab.kind !== legacyKind) continue
+            try {
+              ctx.sidebarRight.closeIn(tab.sessionId, tab.tabId)
+            } catch (error) {
+              console.warn('[novel-materials] could not close the legacy studio tab:', error)
+            }
+          }
           const stopAutoOpen = autoOpenCurrentSession(ctx, KIND)
           return () => {
             stopAutoOpen()
             const openTabs = ctx.sidebarRight.openTabs.getSnapshot()
             for (const tab of openTabs) {
-              if (tab.kind !== KIND && tab.kind !== STUDIO_KIND) continue
+              if (tab.kind !== KIND) continue
               try {
                 ctx.sidebarRight.closeIn(tab.sessionId, tab.tabId)
               } catch (error) {
@@ -3700,9 +3729,6 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             }
             disposeTitle()
             disposeBody()
-            disposeStudioTitle()
-            disposeStudioBody()
-            disposeStudioType()
             disposeType()
             disposeLocale()
           }

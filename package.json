@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-moxia",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Moxia (墨匣): a right-sidebar novel creation workspace for DeepSeek Harness. Collect and deconstruct material cards, manage file-first novel projects, run a five-role writing and review workbench, and export TXT, Markdown, DOCX or EPUB3.",
   "license": "MIT",
   "repository": {
