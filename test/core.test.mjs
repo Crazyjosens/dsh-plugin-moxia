@@ -322,7 +322,7 @@ test('library-tool CLI adds cards, previews/applies safe merges, records usage a
 
     const payloadFile = join(dir, 'cards.json')
     await writeFile(payloadFile, JSON.stringify([
-      { title: '卷一套路', level: 'arc', status: 'ready', tags: ['升级'], source: { title: '测试书' } },
+      { title: '卷一套路', level: 'arc', status: 'ready', tags: ['反差'], source: { title: '测试书' } },
       { title: '关键场景', level: 'scene', status: 'used', rating: 5, source: { title: '测试书' } },
     ]), 'utf8')
 

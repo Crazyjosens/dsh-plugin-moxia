@@ -520,7 +520,7 @@ test('memory payload normalization converts name aliases and rejects unusable mo
   assert.equal(normalized.payload.items[1].id, 'item_old')
   assert.equal(normalized.payload.items[1].item, '旧钥匙', 'existing item can be partially updated by id')
   assert.equal(normalized.payload.items[1].status, '已遗失')
-  assert.ok(normalized.warnings.some(item => item.includes('不存在的人物')))
+  assert.ok(normalized.warnings.some(item => item.includes('不存在的角色')))
   assert.ok(normalized.warnings.some(item => item.includes('状态「bad」无效')))
   assert.ok(normalized.warnings.some(item => item.includes('未知伏笔「fs_typo」')))
   assert.throws(() => normalizeMemoryPayload({ events: ['没有摘要'] }, { characters, memory, chapter: 'ch_002' }), error => error instanceof LibraryError && /invalid-memory-output/.test(error.code))

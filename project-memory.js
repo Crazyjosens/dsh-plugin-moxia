@@ -155,10 +155,10 @@ function findRow(rows, id) {
 
 function applyCharacterStateToFiles(cache, input, now, chapter) {
   const characterId = String(input.character || input.id || '')
-  if (!/^[A-Za-z0-9_-]{1,80}$/.test(characterId)) throw new LibraryError('invalid-character', '人物状态必须指定有效的人物 ID。')
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(characterId)) throw new LibraryError('invalid-character', '角色状态必须指定有效的角色 ID。')
   const charFile = `02_characters/${characterId}.md`
   const charText = cache.get(charFile)
-  if (charText === undefined || charText === null) throw new LibraryError('not-found', `人物不存在：${characterId}`)
+  if (charText === undefined || charText === null) throw new LibraryError('not-found', `角色不存在：${characterId}`)
   const charParsed = parseMarkdownSections(charText)
   let stateRows = parseStates(cache.get('04_state/characters_state.md') || '')
   let row = stateRows.find(item => item.character === characterId)
@@ -340,9 +340,9 @@ export async function updateCharacterState(workspace, projectRef, input = {}) {
     const cache = new Map()
     await ensureCacheDefaults(session, cache)
     const characterId = String(input.character || input.id || '')
-    if (!/^[A-Za-z0-9_-]{1,80}$/.test(characterId)) throw new LibraryError('invalid-character', '人物状态必须指定有效的人物 ID。')
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(characterId)) throw new LibraryError('invalid-character', '角色状态必须指定有效的角色 ID。')
     const charText = await session.read(`02_characters/${characterId}.md`)
-    if (charText === null) throw new LibraryError('not-found', `人物不存在：${characterId}`)
+    if (charText === null) throw new LibraryError('not-found', `角色不存在：${characterId}`)
     cache.set(`02_characters/${characterId}.md`, charText)
     const now = new Date().toISOString()
     const chapter = clean(input.chapter, 60)

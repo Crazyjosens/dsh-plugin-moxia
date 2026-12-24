@@ -31,6 +31,7 @@ import { withWorkspaceLock } from './workspace-lock.js'
 export const PROJECT_META_REL = '.novel/project.json'
 export const REGISTRY_REL = '.dsh/novel-projects/registry.json'
 export const PROJECT_STATUSES = ['planning', 'writing', 'paused', 'completed']
+export const DEFAULT_CHARACTER_RANKS = ['男主', '女主', '男二', '女二', '男三', '女三', '配角', '龙套']
 
 export const FORESHADOW_HEADERS = ['id', '标题', '内容', '埋设章', '涉及人物', '关联剧情', '推进记录', '计划回收章', '实际回收章', '重要程度', '状态', '更新说明']
 export const CHARACTER_STATE_HEADERS = ['character', '姓名', '位置', '状态', '已知信息', '未知信息', '关系', '持有物', '更新章节', '更新原因']
@@ -49,6 +50,11 @@ const WORLD_LOCK_MARKER = '<!-- novel:locked -->'
 const DEFAULT_SKILL = 'novel-creation-preferences'
 
 export const CHARACTER_FIELDS = [
+  { key: 'roleRank', title: '角色地位' },
+  { key: 'gender', title: '性别' },
+  { key: 'species', title: '种族/物种', optional: true },
+  { key: 'faction', title: '阵营/所属', optional: true },
+  { key: 'pronoun', title: '代词/称呼', optional: true },
   { key: 'aliases', title: '别名' },
   { key: 'identity', title: '身份' },
   { key: 'age', title: '年龄' },
@@ -62,12 +68,12 @@ export const CHARACTER_FIELDS = [
   { key: 'speechVocabulary', title: '常用词汇与句式倾向' },
   { key: 'speechLength', title: '说话长短、语气与称呼' },
   { key: 'speechUnderPressure', title: '激动/紧张/愤怒时的变化' },
-  { key: 'speechByRelationship', title: '面对不同人物的表达差异' },
+  { key: 'speechByRelationship', title: '面对不同角色的表达差异' },
   { key: 'speechFormality', title: '正式与私下场合的差异' },
-  { key: 'speechForbidden', title: '不符合人物性格的表达' },
+  { key: 'speechForbidden', title: '不符合角色性格的表达' },
   { key: 'subtext', title: '潜台词与言行不一致' },
   { key: 'neverDoes', title: '绝不会做的事' },
-  { key: 'relationships', title: '人物关系' },
+  { key: 'relationships', title: '角色关系' },
   { key: 'arc', title: '成长弧线' },
   { key: 'currentState', title: '当前状态' },
   { key: 'knownInfo', title: '已知信息' },
@@ -75,6 +81,26 @@ export const CHARACTER_FIELDS = [
   { key: 'firstAppearance', title: '首次登场章节' },
   { key: 'lastAppearance', title: '最近出现章节' },
 ]
+
+// Old character cards used 人物 in these headings. Accept both spellings on
+// read and write the new 角色 wording on the next save.
+const CHARACTER_TITLE_ALIASES = {
+  '人物关系': '角色关系',
+  '面对不同人物的表达差异': '面对不同角色的表达差异',
+  '不符合人物性格的表达': '不符合角色性格的表达',
+}
+
+export function normalizeCharacterRanks(value) {
+  if (!Array.isArray(value)) return DEFAULT_CHARACTER_RANKS.slice()
+  const ranks = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const rank = item.trim().slice(0, 20)
+    if (rank !== '' && !ranks.includes(rank)) ranks.push(rank)
+    if (ranks.length >= 30) break
+  }
+  return ranks.length > 0 ? ranks : DEFAULT_CHARACTER_RANKS.slice()
+}
 
 export const WORLD_DEFAULT_SECTIONS = [
   { title: '硬性规则', content: '', locked: true },
@@ -129,6 +155,7 @@ function defaultMeta({ id, title, genre = '', preferences = '', status = 'planni
     preferences,
     status: PROJECT_STATUSES.includes(status) ? status : 'planning',
     skills: Array.isArray(skills) ? skills.filter(name => typeof name === 'string' && name !== DEFAULT_SKILL) : [],
+    characterRanks: DEFAULT_CHARACTER_RANKS.slice(),
     createdAt: now,
     updatedAt: now,
   }
@@ -315,6 +342,7 @@ async function readMetaFor(workspace, dirRel) {
     preferences: typeof meta.preferences === 'string' ? meta.preferences : '',
     status: PROJECT_STATUSES.includes(meta.status) ? meta.status : 'planning',
     skills: Array.isArray(meta.skills) ? meta.skills.filter(name => typeof name === 'string' && name !== DEFAULT_SKILL) : [],
+    characterRanks: normalizeCharacterRanks(meta.characterRanks),
   }
 }
 
@@ -359,7 +387,7 @@ export async function withProjectTransaction(workspace, projectRef, mutator, opt
     const metaExisting = await session.exists(PROJECT_META_REL)
     if (!metaExisting) {
       const now = new Date().toISOString()
-      const persisted = { formatVersion: 1, id: meta.id, title: meta.title, genre: meta.genre, preferences: meta.preferences, status: meta.status, skills: meta.skills, createdAt: meta.createdAt || now, updatedAt: now }
+      const persisted = { formatVersion: 1, id: meta.id, title: meta.title, genre: meta.genre, preferences: meta.preferences, status: meta.status, skills: meta.skills, characterRanks: meta.characterRanks, createdAt: meta.createdAt || now, updatedAt: now }
       await session.write(PROJECT_META_REL, JSON.stringify(persisted, null, 2) + '\n')
     }
     const defaults = initialFiles(meta)
@@ -432,6 +460,7 @@ async function projectSummaryFromSession(session, meta, dirRel) {
     preferences: meta.preferences,
     status: meta.status,
     skills: meta.skills,
+    characterRanks: normalizeCharacterRanks(meta.characterRanks),
     createdAt: meta.createdAt || '',
     updatedAt: meta.updatedAt || '',
     progress: { chapters: knownChapters.size, totalWords, byStatus, draftVersions },
@@ -534,6 +563,25 @@ export async function updateProjectMeta(workspace, projectRef, patch = {}) {
       next.status = patch.status
     }
     if (Array.isArray(patch.skills)) next.skills = patch.skills.filter(name => typeof name === 'string' && name !== DEFAULT_SKILL)
+    if (patch.characterRanks !== undefined) {
+      if (!Array.isArray(patch.characterRanks)) throw new LibraryError('invalid-field', '角色地位顺序必须是数组。')
+      const ranks = []
+      for (const item of patch.characterRanks) {
+        if (typeof item !== 'string') throw new LibraryError('invalid-field', '角色地位必须是文字。')
+        const rank = item.trim()
+        if (rank === '') throw new LibraryError('invalid-field', '角色地位不能为空。')
+        if (rank.length > 20) throw new LibraryError('field-too-long', '角色地位名称最多 20 个字符。')
+        if (ranks.includes(rank)) throw new LibraryError('invalid-field', `角色地位名称重复：${rank}`)
+        ranks.push(rank)
+        if (ranks.length > 30) throw new LibraryError('field-too-long', '角色地位最多 30 个。')
+      }
+      if (ranks.length === 0) throw new LibraryError('invalid-field', '至少保留一个角色地位。')
+      const characters = await listCharacters(session)
+      const used = new Set(characters.map(character => String(character.fields?.roleRank || '').trim()).filter(Boolean))
+      const missing = Array.from(used).filter(rank => !ranks.includes(rank))
+      if (missing.length > 0) throw new LibraryError('rank-in-use', `以下角色地位仍有角色在使用，不能删除或改名：${missing.join('、')}。请先把这些角色改到其他地位。`)
+      next.characterRanks = ranks
+    }
     await session.write(PROJECT_META_REL, JSON.stringify(next, null, 2) + '\n')
     if (patch.intro !== undefined) {
       const intro = cleanText(patch.intro, 4000)
@@ -554,13 +602,23 @@ function characterFromText(fileName, textValue) {
   const parsed = parseMarkdownSections(textValue)
   const fields = {}
   const knownTitles = new Set(CHARACTER_FIELDS.map(field => field.title))
-  for (const field of CHARACTER_FIELDS) fields[field.key] = getSection(parsed.sections, field.title)
+  for (const oldTitle of Object.keys(CHARACTER_TITLE_ALIASES)) knownTitles.add(oldTitle)
+  for (const field of CHARACTER_FIELDS) {
+    let value = getSection(parsed.sections, field.title)
+    if (value === '') {
+      const oldTitle = Object.keys(CHARACTER_TITLE_ALIASES).find(title => CHARACTER_TITLE_ALIASES[title] === field.title)
+      if (oldTitle) value = getSection(parsed.sections, oldTitle)
+    }
+    fields[field.key] = value
+  }
   const extraSections = parsed.sections.filter(section => !knownTitles.has(section.title)).map(section => ({ ...section }))
   return { id, fileName, name: parsed.title || fields.identity || id, fields, extraSections, preamble: parsed.preamble || '' }
 }
 
 function renderCharacter(character) {
-  const sections = CHARACTER_FIELDS.map(field => ({ title: field.title, content: character.fields?.[field.key] || '' }))
+  const sections = CHARACTER_FIELDS
+    .filter(field => !field.optional || String(character.fields?.[field.key] || '').trim() !== '')
+    .map(field => ({ title: field.title, content: character.fields?.[field.key] || '' }))
   for (const extra of character.extraSections || []) sections.push({ title: extra.title, content: extra.content })
   return renderMarkdownSections({ title: character.name, preamble: character.preamble || '', sections })
 }
@@ -583,7 +641,7 @@ export async function saveCharacter(workspace, projectRef, input = {}) {
   return withProjectTransaction(workspace, projectRef, async session => {
     let character
     if (input.id) {
-      if (!/^[A-Za-z0-9_-]{1,80}$/.test(input.id)) throw new LibraryError('invalid-character-id', '人物 ID 只能包含字母、数字、下划线和连字符。')
+      if (!/^[A-Za-z0-9_-]{1,80}$/.test(input.id)) throw new LibraryError('invalid-character-id', '角色 ID 只能包含字母、数字、下划线和连字符。')
       const existing = await session.read(`02_characters/${input.id}.md`)
       if (existing === null) character = { id: input.id, fileName: `${input.id}.md`, name: '', fields: {}, extraSections: [] }
       else character = characterFromText(`${input.id}.md`, existing)
@@ -593,10 +651,10 @@ export async function saveCharacter(workspace, projectRef, input = {}) {
     }
     if (input.name !== undefined) {
       const name = cleanText(input.name, 120)
-      if (name === '') throw new LibraryError('invalid-field', '人物姓名不能为空。')
+      if (name === '') throw new LibraryError('invalid-field', '角色姓名不能为空。')
       character.name = name
     }
-    if (!character.name) throw new LibraryError('invalid-field', '人物姓名不能为空。')
+    if (!character.name) throw new LibraryError('invalid-field', '角色姓名不能为空。')
     for (const field of CHARACTER_FIELDS) {
       if (input.fields && input.fields[field.key] !== undefined) character.fields[field.key] = cleanText(input.fields[field.key], 12000)
       else if (input[field.key] !== undefined) character.fields[field.key] = cleanText(input[field.key], 12000)

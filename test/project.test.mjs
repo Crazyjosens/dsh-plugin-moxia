@@ -599,3 +599,50 @@ test('full backup includes project MD/CSV files and restore preview/apply restor
     assert.equal((await getOutline(dir, pid)).chapters[0].status, '草稿')
   })
 })
+
+test('role ranks are per-project ordered, editable when unused, and protect in-use ranks; character fields keep old headings readable', async () => {
+  await withTempDir(async dir => {
+    const project = await createProject(dir, { name: '角色测试', title: '角色测试', genre: '古言' })
+    assert.deepEqual(project.characterRanks, ['男主', '女主', '男二', '女二', '男三', '女三', '配角', '龙套'])
+
+    const lead = await saveCharacter(dir, project.id, { name: '林晚', fields: {
+      roleRank: '男主', gender: '男', species: '妖', faction: '主角团', pronoun: '他',
+      identity: '书院学生', relationships: '与沈青是旧识', neverDoes: '绝不背叛同伴',
+    } })
+    const raw = await readFile(join(dir, project.directory, '02_characters', `${lead.id}.md`), 'utf8')
+    for (const title of ['角色地位', '性别', '种族/物种', '阵营/所属', '代词/称呼', '角色关系']) assert.match(raw, new RegExp(`## ${title}`))
+    assert.match(raw, /男主/)
+    const plain = await saveCharacter(dir, project.id, { name: '路人甲', fields: { roleRank: '', gender: '', identity: '路人' } })
+    const plainRaw = await readFile(join(dir, project.directory, '02_characters', `${plain.id}.md`), 'utf8')
+    assert.doesNotMatch(plainRaw, /## 种族\/物种/, 'empty optional fields are not written into a daily-life character card')
+    assert.doesNotMatch(plainRaw, /## 阵营\/所属/)
+
+    // Old headings from existing character cards must keep parsing after the 人物→角色 wording change.
+    await writeFile(join(dir, project.directory, '02_characters', 'char_legacy.md'), [
+      '# 旧角色', '', '## 角色地位', '', '女主', '', '## 人物关系', '', '旧版关系内容', '',
+      '## 面对不同人物的表达差异', '', '旧版声线差异', '', '## 不符合人物性格的表达', '', '旧版禁用表达', '',
+    ].join('\n'), 'utf8')
+    const legacyList = await getCharacters(dir, project.id)
+    const legacy = legacyList.characters.find(item => item.id === 'char_legacy')
+    assert.equal(legacy.fields.roleRank, '女主')
+    assert.equal(legacy.fields.relationships, '旧版关系内容')
+    assert.equal(legacy.fields.speechByRelationship, '旧版声线差异')
+    assert.equal(legacy.fields.speechForbidden, '旧版禁用表达')
+    assert.equal(legacy.extraSections.length, 0)
+    const savedLegacy = await saveCharacter(dir, project.id, { id: 'char_legacy', fields: { neverDoes: '不会离开书院' } })
+    assert.equal(savedLegacy.fields.relationships, '旧版关系内容')
+    const rewritten = await readFile(join(dir, project.directory, '02_characters', 'char_legacy.md'), 'utf8')
+    assert.match(rewritten, /## 角色关系/)
+    assert.match(rewritten, /## 面对不同角色的表达差异/)
+    assert.match(rewritten, /## 不符合角色性格的表达/)
+
+    const updated = await updateProjectMeta(dir, project.id, { characterRanks: ['女主', '男主', '男二', '女二', '男三', '女三', '配角', '特别出演'] })
+    assert.deepEqual(updated.characterRanks, ['女主', '男主', '男二', '女二', '男三', '女三', '配角', '特别出演'])
+    assert.deepEqual((await getProject(dir, project.id)).characterRanks, ['女主', '男主', '男二', '女二', '男三', '女三', '配角', '特别出演'])
+    await assert.rejects(
+      updateProjectMeta(dir, project.id, { characterRanks: ['女主', '男二', '女二', '男三', '女三', '配角', '特别出演'] }),
+      error => error instanceof LibraryError && error.code === 'rank-in-use',
+      'a rank still assigned to a character cannot be removed or renamed',
+    )
+  })
+})

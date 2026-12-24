@@ -86,7 +86,7 @@ export function normalizeIncomingCandidates(rawCards, options = {}) {
       input.originKey = ''
     }
     const validateInput = {}
-    for (const key of ['title', 'type', 'tags', 'level', 'status', 'scope', 'source', 'breakdown', 'variation', 'excerpt']) {
+    for (const key of ['title', 'type', 'tags', 'stage', 'level', 'status', 'scope', 'source', 'breakdown', 'variation', 'excerpt']) {
       if (key in input) validateInput[key] = input[key]
     }
     const content = validateNewCardInput(validateInput, { user: false, statusDefault: 'draft' })
@@ -94,6 +94,7 @@ export function normalizeIncomingCandidates(rawCards, options = {}) {
     content.level = content.level || 'scene'
     content.type = content.type || ''
     content.tags = content.tags || []
+    content.stage = content.stage || []
     content.scope = content.scope || ''
     content.source = content.source || { title: '', author: '', location: '', note: '' }
     content.breakdown = {

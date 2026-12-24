@@ -313,7 +313,7 @@ test('bumpUsage keeps history when cumulative useCount exceeds the log window', 
 test('RPC content edits preserve ratings, cumulative count and timestamps; stale writes conflict', async () => {
   await withTempDir(async dir => {
     const rpc = await rpcHarness(dir)
-    const created = await rpc('create', { card: { title: '原卡', level: 'scene', tags: ['旧'], status: 'ready', type: '桥段', breakdown: { goal: '目标' }, variation: '初始' } })
+    const created = await rpc('create', { card: { title: '原卡', level: 'scene', tags: ['反差'], status: 'ready', type: '桥段', breakdown: { goal: '目标' }, variation: '初始' } })
     assert.equal(created.ok, true, JSON.stringify(created.error))
     const id = created.value.card.id
     await withStoreTransaction(dir, ({ library }) => {
@@ -329,7 +329,7 @@ test('RPC content edits preserve ratings, cumulative count and timestamps; stale
     const currentSnapshot = await readStoreSnapshot(dir)
     const current = currentSnapshot.library.cards.find(item => item.id === id)
     const payload = {
-      title: '只改标题', type: current.type, tags: ['新标签'], level: 'scene', status: 'used', scope: '通用',
+      title: '只改标题', type: current.type, tags: ['反差'], level: 'scene', status: 'used', scope: '通用',
       source: current.source, breakdown: { ...current.breakdown, goal: '新目标' }, variation: current.variation, excerpt: '',
     }
     const updated = await rpc('update', { id, card: payload, baseRevision: current.revision })
@@ -373,7 +373,7 @@ test('re-deconstruction preview keeps ID, score, automatic updates and manual ed
     const rpc = await rpcHarness(dir)
     const source = await createSource(dir, rpc)
     const added = await addCardsSafe(dir, [{
-      title: 'AI初稿标题', originKey: 'scene-1', level: 'scene', tags: ['反转'],
+      title: 'AI初稿标题', originKey: 'scene-1', level: 'scene', tags: ['身份反转'],
       source: { title: source.title, location: '第1章' }, variation: 'AI初稿变体', breakdown: { technique: 'AI初稿技法' },
     }], { sourceId: source.id })
     const id = added.result.addedIds[0]
@@ -388,7 +388,7 @@ test('re-deconstruction preview keeps ID, score, automatic updates and manual ed
     }, { autoBackup: false })
     const initial = (await readStoreSnapshot(dir)).library.cards.find(item => item.id === id)
     const incoming = [{
-      title: 'AI重拆新标题', originKey: 'scene-1', level: 'scene', tags: ['反转'],
+      title: 'AI重拆新标题', originKey: 'scene-1', level: 'scene', tags: ['身份反转'],
       source: { title: source.title, location: '第1章' }, variation: 'AI重拆变体', breakdown: { technique: 'AI重拆新技法' },
     }]
     const preview = await previewMerge(dir, incoming, { sourceId: source.id })
@@ -703,4 +703,29 @@ test('local Chinese search supports segmentation, fields, fuzzy terms and releva
   assert.equal(searchCards(english, 'fantasy').some(hit => hit.id === 'x'), true)
   assert.equal(searchCards(english, 'charcter').some(hit => hit.id === 'x'), true)
   assert.equal(searchCards(cards, '成长')[0].id, 'c')
+})
+
+test('controlled tags reject people/places/events and stage accepts only known story stages', () => {
+  for (const badTag of ['苏晴', '校园', '蔚蓝公司', '花样年华', '生日']) {
+    assert.throws(
+      () => validateContentPatch({ tags: [badTag] }),
+      error => error instanceof LibraryError && error.code === 'invalid-tags',
+      `tag ${badTag} should be rejected`,
+    )
+  }
+  assert.deepEqual(validateContentPatch({ tags: ['反差', '信息差'] }).tags, ['反差', '信息差'])
+  assert.deepEqual(validateContentPatch({ stage: ['开局', '上升'] }).stage, ['开局', '上升'])
+  assert.deepEqual(validateContentPatch({ stage: ['通用', '开局'] }).stage, ['通用'])
+  assert.throws(
+    () => validateContentPatch({ stage: ['回忆'] }),
+    error => error instanceof LibraryError && error.code === 'invalid-field',
+  )
+  // Legacy libraries remain readable until the author confirms a migration.
+  const uuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+  const migrated = migrateLibraryDocument({
+    version: SCHEMA_VERSION,
+    cards: [{ id: uuid, title: '旧卡', tags: ['苏晴'], stage: ['开局'] }],
+  })
+  assert.deepEqual(migrated.cards[0].tags, ['苏晴'])
+  assert.deepEqual(migrated.cards[0].stage, ['开局'])
 })

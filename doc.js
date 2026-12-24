@@ -118,6 +118,9 @@ export function renderMaterialDocument(cards, sources, now = new Date()) {
           `评分：${Number(card.rating) > 0 ? '★'.repeat(Math.min(5, Math.max(1, Math.round(Number(card.rating))))) : '未评分'}`,
           `使用：${Number(card.useCount) > 0 ? Number(card.useCount) + ' 次' : '未用过'}`,
           card.scope ? `适用题材：${oneLine(card.scope)}` : '',
+          Array.isArray(card.stage) && card.stage.length > 0
+            ? `适用阶段：${card.stage.map(stage => oneLine(stage)).join(' / ')}`
+            : '',
           Array.isArray(card.tags) && card.tags.length > 0
             ? `标签：${card.tags.map(tag => `#${oneLine(tag)}`).join(' ')}`
             : '',

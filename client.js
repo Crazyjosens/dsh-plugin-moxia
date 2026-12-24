@@ -10,6 +10,18 @@ window.__ModuleLoader__.load({
     const NS = 'novelMaterials'
     const STATUSES = ['draft', 'ready', 'used']
     const LEVELS = ['scene', 'arc', 'book']
+    const LEVEL_TABS = ['book', 'arc', 'scene']
+    const STAGES = ['开局', '上升', '冲突', '转折', '高潮', '收束', '通用']
+    const STORY_STAGES = ['开局', '上升', '冲突', '转折', '高潮', '收束']
+    const HOOK_POSITIONS = ['章首', '章中', '章末', '跨章']
+    const TAG_GROUPS = [
+      { label: '情绪与关系', tags: ['暧昧', '吃醋', '修罗场', '反差', '嘴硬心软', '边界感', '孤独', '童年创伤', '信任崩塌', '告白', '情敌', '女追男'] },
+      { label: '冲突与桥段', tags: ['信息差', '误会', '打脸', '反杀', '英雄救美', '身份反转', '权力反转', '反套路', '契约', '赌约', '同居', '假系统'] },
+      { label: '结构与风格', tags: ['日常细节', '伏笔', '章末钩子', '长线换挡', '轻喜剧', '爽点'] },
+    ]
+    const TAG_VOCABULARY = TAG_GROUPS.flatMap(group => group.tags)
+    const CHARACTER_TAGS = ['暧昧', '吃醋', '修罗场', '反差', '嘴硬心软', '边界感', '孤独', '童年创伤', '信任崩塌', '告白', '情敌', '女追男']
+    const HOOK_TAGS = ['伏笔', '章末钩子', '长线换挡']
 
     const ZH = {
       'tab.title': '墨匣',
@@ -69,8 +81,14 @@ window.__ModuleLoader__.load({
       'inspiration.fromFiltered': '从当前筛选结果中抽取',
       'inspiration.fromAll': '从全部素材中抽取',
       'empty.title': '素材库还是空的',
-      'empty.body': '记录第一张拆书素材卡：来源、场景拆解、自己的变体，之后就能按类型、标签和状态检索，也能随机抽一张找灵感。',
+      'empty.body': '记录第一张拆书素材卡：来源、场景拆解、自己的变体，之后就能按层级、标签和适用阶段检索，也能随机抽一张找灵感。',
       'empty.action': '新增第一张素材卡',
+      'empty.archivedTitle': '归档里还没有素材卡',
+      'empty.trashTitle': '回收站是空的',
+      'empty.backActive': '回到在库',
+      'empty.levelArchivedTitle': '这个层级的归档里还没有素材卡',
+      'empty.levelTrashTitle': '这个层级的回收站里没有素材卡',
+      'empty.levelBodyInactive': '换一个层级标签页看看，或回到在库继续使用素材卡。',
       'noResults.title': '没有符合筛选条件的素材卡',
       'noResults.body': '换个关键词，或清除筛选后再试。',
       'noResults.clear': '清除筛选',
@@ -90,10 +108,14 @@ window.__ModuleLoader__.load({
       'form.titlePlaceholder': '给这张素材卡起个名字',
       'form.titleRequired': '请填写标题',
       'form.type': '类型',
-      'form.typePlaceholder': '如：场景 / 人物 / 悬念',
+      'form.typePlaceholder': '如：场景 / 角色 / 悬念',
       'form.status': '状态',
       'form.tags': '标签',
-      'form.tagsHint': '用逗号或换行分隔，例如：反转, 群像',
+      'form.tagsHint': '从下方受控词表中选择；人名、地名、机构名、作品名和单次事件不能作为标签。',
+      'form.stage': '适用阶段',
+      'form.stageHint': '可多选；不选或选「通用」表示任何阶段都能用。',
+      'form.tagsLegacy': '这些旧标签不在受控词表内，请点击移除后再保存：',
+      'form.tagsBlocked': '还有不在受控词表内的旧标签，请先移除（人名、地名等不能作为标签）。',
       'form.sourceSection': '来源信息',
       'form.sourceTitle': '书名 / 作品',
       'form.sourceAuthor': '作者',
@@ -149,8 +171,8 @@ window.__ModuleLoader__.load({
       'source.hint': '导入后对我说「拆解《书名》」，我会读取文本并按提交时的选项生成。',
       'header.docHint': '素材文档：{file}',
       'filter.level': '全部层级',
-      'level.scene': '场景',
-      'level.arc': '卷级套路',
+      'level.scene': '场景桥段',
+      'level.arc': '卷级阶段',
       'level.book': '全书大纲',
       'form.level': '层级',
       'source.copyPrompt': '复制拆解指令',
@@ -186,31 +208,53 @@ window.__ModuleLoader__.load({
       'card.useOnce': '+1 使用',
       'card.undoUse': '-1',
       'card.markReady': '标为可用',
-      'header.combo': '组合抽卡',
+      'header.combo': '组合灵感',
+      'header.manage': '管理',
+      'manage.view': '视图',
+      'manage.legacyTags': '有 {tags} 个旧标签（涉及 {cards} 张卡）不在受控词表内，待确认迁移方案后清理。',
+      'empty.levelTitle': '这个层级还没有素材卡',
+      'empty.levelBody': '换一个层级标签页，或新增一张这一层的素材卡。',
+      'filter.statusAll': '全部',
+      'filter.tagsLabel': '标签（同时包含）',
+      'filter.more': '更多筛选',
+      'filter.showAllTags': '更多标签',
+      'filter.hideAllTags': '收起标签',
       'header.tagMerge': '标签整理',
       'header.backup': '导出备份',
       'header.restore': '导入备份',
-      'header.coolAvoid': '避开最近用过',
+      'header.coolAvoid': '避开最近',
       'header.coolChapters': '{n} 章内',
-      'header.coolingHint': '开启后，抽卡（单张与组合）会避开最近 N 章使用过的卡',
+      'header.coolingHint': '避开最近使用过的素材卡',
       'inspiration.useForPlan': '复制用卡指令',
-      'inspiration.copySingleMsg': '请结合我当前小说的世界观、人物和上下文，参考这张素材卡给我一个本章方案：标题《{title}》，id={id}，可借鉴技法={technique}',
+      'inspiration.copySingleMsg': '请结合我当前小说的世界观、角色和上下文，参考这张素材卡给我一个本章方案：标题《{title}》，id={id}，可借鉴技法={technique}',
       'inspiration.copiedPrompt': '已复制指令，粘贴到对话框发送即可让我按它出方案。',
-      'draw.emptyPool': '当前筛选或「避开最近用过」条件下没有可抽的卡。',
-      'combo.title': '组合灵感（冲突 + 人物 + 钩子）',
+      'draw.emptyPool': '当前筛选或「避开最近」条件下没有可抽的卡。',
+      'combo.title': '组合灵感（按阶段）',
+      'combo.slotArc': '阶段框架（卷级）',
       'combo.slot0': '冲突 / 桥段',
-      'combo.slot1': '人物 / 情绪',
+      'combo.slot1': '角色 / 情绪',
       'combo.slot2': '钩子 / 转折',
+      'combo.stage': '当前阶段',
+      'combo.hookPosition': '钩子位置',
+      'combo.pos0': '章首',
+      'combo.pos1': '章中',
+      'combo.pos2': '章末',
+      'combo.pos3': '跨章',
+      'combo.bookConstraint': '全书约束',
+      'combo.fromStage': '只从「{stage}」阶段、且层级匹配的素材中抽取',
+      'combo.missingArc': '这个阶段还没有可用的卷级阶段卡。',
+      'combo.missingSlot': '这个阶段还没有合适的「{slot}」场景素材。',
+      'combo.needComplete': '阶段框架和三个场景槽都齐了才能复制。',
       'combo.swap': '换这张',
       'combo.againAll': '整组重抽',
       'combo.copyAll': '复制这套组合',
       'combo.close': '收起组合',
-      'combo.prompt': '请结合我当前小说的世界观、人物和章纲，把下面三张素材卡的技法组合成一章的具体方案（先给章纲，不要直接写正文）：\n1.【冲突/桥段】{t1}（id={id1}）：{tech1}\n2.【人物/情绪】{t2}（id={id2}）：{tech2}\n3.【钩子/转折】{t3}（id={id3}）：{tech3}',
+      'combo.prompt': '请结合我当前小说的世界观、角色、前文和章纲，按下面这个「使用阶段」把素材组合成这一章的具体方案（先给章纲，不要直接写正文）：\n\n当前阶段：{stage}\n钩子位置：{position}\n{bookLine}\n阶段框架（卷级）：《{arcTitle}》（id={arcId}）——阶段目标/技法：{arcTech}\n1.【冲突/桥段】《{t1}》（id={id1}）：{tech1}\n2.【角色/情绪】《{t2}》（id={id2}）：{tech2}\n3.【钩子/转折】《{t3}》（id={id3}）：{tech3}\n\n要求：先交代这一章在当前阶段里的位置和阶段目标，再分别说明冲突、角色情绪、钩子如何服务这个阶段；不要照搬原书角色、地名或情节。',
       'tagMerge.title': '标签合并 / 改名',
-      'tagMerge.hint': '勾选要合并的标签（选 1 个即改名，选多个即合并），再填写合并后的目标标签名。',
+      'tagMerge.hint': '勾选要合并的标签（选 1 个即改名，选多个即合并），再填写受控词表里的目标标签名。',
       'tagMerge.selectedCount': '已选 {n} 个标签',
-      'tagMerge.targetLabel': '合并为标签名',
-      'tagMerge.targetPlaceholder': '如：当众打脸',
+      'tagMerge.targetLabel': '合并为标签名（必须在受控词表内）',
+      'tagMerge.targetPlaceholder': '如：打脸',
       'tagMerge.affected': '将影响 {n} 张卡',
       'tagMerge.submit': '执行合并',
       'tagMerge.empty': '还没有标签',
@@ -317,8 +361,14 @@ window.__ModuleLoader__.load({
       'inspiration.fromFiltered': 'Drawn from the current filtered cards',
       'inspiration.fromAll': 'Drawn from all cards',
       'empty.title': 'Your library is empty',
-      'empty.body': 'Record your first deconstruction card with its source, scene breakdown, and your own variation. Then filter by type, tag, and status, or draw a random card for inspiration.',
+      'empty.body': 'Record your first deconstruction card with its source, scene breakdown, and your own variation. Then filter by level, tags and story stage, or draw a random card for inspiration.',
       'empty.action': 'Add the first card',
+      'empty.archivedTitle': 'No archived cards yet',
+      'empty.trashTitle': 'Trash is empty',
+      'empty.backActive': 'Back to library',
+      'empty.levelArchivedTitle': 'No archived cards at this level yet',
+      'empty.levelTrashTitle': 'No cards in trash at this level',
+      'empty.levelBodyInactive': 'Try another level tab, or go back to the library.',
       'noResults.title': 'No cards match these filters',
       'noResults.body': 'Try another keyword or clear the filters.',
       'noResults.clear': 'Clear filters',
@@ -341,7 +391,11 @@ window.__ModuleLoader__.load({
       'form.typePlaceholder': 'e.g. Scene / Character / Mystery',
       'form.status': 'Status',
       'form.tags': 'Tags',
-      'form.tagsHint': 'Separate with commas or new lines, e.g. twist, ensemble',
+      'form.tagsHint': 'Pick from the controlled vocabulary below. People, places, organisations, titles and one-off events are not tags.',
+      'form.stage': 'Applicable stage',
+      'form.stageHint': 'Choose any number; empty or "通用" means usable at any stage.',
+      'form.tagsLegacy': 'These legacy tags are not in the controlled vocabulary; remove them before saving:',
+      'form.tagsBlocked': 'Remove legacy tags outside the controlled vocabulary first (person and place names are not tags).',
       'form.sourceSection': 'Source',
       'form.sourceTitle': 'Work',
       'form.sourceAuthor': 'Author',
@@ -397,8 +451,8 @@ window.__ModuleLoader__.load({
       'source.hint': 'After importing, tell me “拆解《title》” to generate the selected outputs.',
       'header.docHint': 'Material document: {file}',
       'filter.level': 'All levels',
-      'level.scene': 'Scene',
-      'level.arc': 'Arc / volume trope',
+      'level.scene': 'Scene beats',
+      'level.arc': 'Arc stages',
       'level.book': 'Book outline',
       'form.level': 'Level',
       'source.copyPrompt': 'Copy deconstruct prompt',
@@ -434,31 +488,53 @@ window.__ModuleLoader__.load({
       'card.useOnce': '+1 use',
       'card.undoUse': '-1',
       'card.markReady': 'Mark ready',
-      'header.combo': 'Combo draw',
+      'header.combo': 'Stage combo',
+      'header.manage': 'Manage',
+      'manage.view': 'View',
+      'manage.legacyTags': '{tags} legacy tags on {cards} cards are outside the controlled vocabulary; awaiting a confirmed cleanup plan.',
+      'empty.levelTitle': 'No cards at this level yet',
+      'empty.levelBody': 'Try another level tab or add a card at this level.',
+      'filter.statusAll': 'All',
+      'filter.tagsLabel': 'Tags (match all)',
+      'filter.more': 'More filters',
+      'filter.showAllTags': 'More tags',
+      'filter.hideAllTags': 'Fewer tags',
       'header.tagMerge': 'Tags',
       'header.backup': 'Backup',
       'header.restore': 'Merge backup',
       'header.coolAvoid': 'Avoid recent',
       'header.coolChapters': 'last {n} ch.',
-      'header.coolingHint': 'When enabled, random draws skip cards used in the last N chapters',
+      'header.coolingHint': 'Avoid recently used material cards',
       'inspiration.useForPlan': 'Copy prompt',
       'inspiration.copySingleMsg': 'Using my novel\'s setting and characters, propose a chapter outline inspired by this card: 《{title}》, id={id}, technique={technique}',
       'inspiration.copiedPrompt': 'Prompt copied. Paste it into chat to get an outline proposal.',
       'draw.emptyPool': 'No cards available under the current filters or cooling rule.',
-      'combo.title': 'Combo inspiration (conflict + character + hook)',
+      'combo.title': 'Stage-aware combo',
+      'combo.slotArc': 'Stage frame (arc)',
       'combo.slot0': 'Conflict / trope',
       'combo.slot1': 'Character / emotion',
       'combo.slot2': 'Hook / twist',
+      'combo.stage': 'Current stage',
+      'combo.hookPosition': 'Hook position',
+      'combo.pos0': 'Opening',
+      'combo.pos1': 'Middle',
+      'combo.pos2': 'Chapter end',
+      'combo.pos3': 'Across chapters',
+      'combo.bookConstraint': 'Book constraint',
+      'combo.fromStage': 'Drawn only from cards at the selected story stage and matching level',
+      'combo.missingArc': 'No arc-stage card is available for this stage.',
+      'combo.missingSlot': 'No suitable scene card for “{slot}” is available at this stage.',
+      'combo.needComplete': 'Fill the stage frame and all three scene slots before copying.',
       'combo.swap': 'Swap',
       'combo.againAll': 'Draw again',
       'combo.copyAll': 'Copy combo',
       'combo.close': 'Close',
-      'combo.prompt': 'Combine these three material cards into a chapter outline for my current novel (outline only, no prose yet):\n1. Conflict: {t1} (id={id1}): {tech1}\n2. Character: {t2} (id={id2}): {tech2}\n3. Hook: {t3} (id={id3}): {tech3}',
+      'combo.prompt': 'Using my novel\'s setting, characters, previous chapters and outline, combine these materials for the selected story stage into a chapter outline (outline only, no prose yet):\n\nCurrent stage: {stage}\nHook position: {position}\n{bookLine}\nStage frame (arc): {arcTitle} (id={arcId}) — stage goal/technique: {arcTech}\n1. Conflict: {t1} (id={id1}): {tech1}\n2. Character: {t2} (id={id2}): {tech2}\n3. Hook: {t3} (id={id3}): {tech3}\n\nFirst state where this chapter sits in the current stage and what the stage goal is, then explain how the conflict, character beat and hook serve that stage. Do not copy the source book\'s people, places or plot.',
       'tagMerge.title': 'Merge / rename tags',
-      'tagMerge.hint': 'Select tags to merge (1 tag = rename, multiple = merge), then enter the target tag name.',
+      'tagMerge.hint': 'Select tags to merge (1 tag = rename, multiple = merge), then enter a target tag from the controlled vocabulary.',
       'tagMerge.selectedCount': '{n} tags selected',
-      'tagMerge.targetLabel': 'Target tag',
-      'tagMerge.targetPlaceholder': 'e.g. public face-slap',
+      'tagMerge.targetLabel': 'Target tag (controlled vocabulary only)',
+      'tagMerge.targetPlaceholder': 'e.g. 打脸',
       'tagMerge.affected': 'Affects {n} cards',
       'tagMerge.submit': 'Merge tags',
       'tagMerge.empty': 'No tags yet',
@@ -547,7 +623,7 @@ window.__ModuleLoader__.load({
 .nml-stats{margin-bottom:10px;overflow:hidden;border:1px solid var(--nml-border);border-radius:10px;background:var(--nml-surface)}
 .nml-stats>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;font-size:12px;font-weight:600;cursor:pointer;list-style:none;user-select:none}
 .nml-stats>summary::-webkit-details-marker{display:none}
-.nml-stats-arrow{color:var(--nml-muted);font-size:10px;transition:transform .12s ease}
+.nml-stats-arrow{display:inline-block;color:var(--nml-muted);font-size:10px;transition:transform .12s ease}
 .nml-stats[open] .nml-stats-arrow{transform:rotate(180deg)}
 .nml-stats-body{display:flex;flex-direction:column;gap:8px;padding:0 10px 10px}
 .nml-stats-status{padding:6px 8px;border-radius:7px;background:var(--nml-surface-2);font-size:11px;color:var(--nml-muted)}
@@ -570,6 +646,7 @@ window.__ModuleLoader__.load({
 .nml-badge{display:inline-flex;align-items:center;max-width:100%;padding:1px 7px;border:1px solid transparent;border-radius:999px;background:var(--nml-surface-2);color:var(--nml-muted);font:inherit;font-size:11px;line-height:1.55;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 button.nml-badge{cursor:pointer}
 button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offset:1px}
+.nml-badge[aria-pressed='true']{border-color:color-mix(in srgb,var(--nml-accent) 40%,var(--nml-border));background:var(--nml-accent-soft);color:var(--nml-accent)}
 .nml-badge-type{background:var(--nml-accent-soft);color:var(--nml-accent)}
 .nml-badge-draft{color:var(--dsw-alias-state-warn-primary)}
 .nml-badge-ready{color:var(--dsw-alias-state-success-primary)}
@@ -600,10 +677,10 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
 .nml-editor-footer{display:flex;flex:none;justify-content:flex-end;gap:8px;padding:10px 12px;border-top:1px solid var(--nml-border);background:var(--dsw-alias-bg-base)}
 .nml-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .nml-field{display:flex;flex-direction:column;gap:4px;min-width:0}
-.nml-label{font-size:12px;font-weight:600;color:var(--nml-text)}
+.nml-label{font-size:11px;font-weight:600;letter-spacing:.01em;color:var(--nml-muted)}
 .nml-required{margin-left:2px;color:var(--dsw-alias-state-error-primary)}
 .nml-hint{margin:0;font-size:11px;line-height:1.45;color:var(--nml-muted)}
-.nml-section-title{display:flex;align-items:center;gap:6px;margin:4px 0 0;padding-top:10px;border-top:1px solid var(--nml-border);font-size:12px;font-weight:700}
+.nml-section-title{display:flex;align-items:center;gap:6px;margin:4px 0 0;padding-top:10px;border-top:1px solid var(--nml-border);font-size:13px;font-weight:700;line-height:1.4}
 .nml-section-title::before{content:'';width:3px;height:12px;border-radius:2px;background:var(--nml-accent)}
 .nml-error{padding:8px 10px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,var(--nml-border));border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);color:var(--dsw-alias-state-error-primary);font-size:12px;overflow-wrap:anywhere}
 .nml-state{display:flex;flex-direction:column;align-items:center;gap:10px;padding:28px 14px;text-align:center;color:var(--nml-muted)}
@@ -630,11 +707,203 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
 .nml-star-on{color:var(--dsw-alias-state-warn-primary)}
 .nml-card-meta-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;font-size:11px;color:var(--nml-muted)}
 .nml-tools-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
-.nml-cool{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--nml-muted);margin-left:auto}
+.nml-cool{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--nml-muted);margin-left:auto;flex:none}
+.nml-cool-label{display:inline-flex;align-items:center;gap:4px;cursor:pointer}
 .nml-cool .nml-select{width:auto;padding:2px 4px;font-size:11px}
 .nml-combo{display:flex;flex-direction:column;gap:8px;margin-bottom:10px;padding:10px;border:1px solid var(--nml-accent);border-radius:12px;background:var(--nml-accent-soft)}
 .nml-combo-slot{padding:8px;border:1px solid var(--nml-border);border-radius:9px;background:var(--nml-surface)}
 .nml-combo-label{font-size:11px;font-weight:700;color:var(--nml-accent);margin-bottom:4px}
+.nml-project-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.nml-project-bar .nml-select{flex:1 1 140px;width:auto;min-width:0}
+.nml-studio-groups{display:flex;gap:2px;min-width:0}
+.nml-studio-groups .nml-primary-tab{min-height:28px;padding:3px 6px}
+.nml-primary-tab:disabled{opacity:.5;cursor:not-allowed}
+.nml-subtabs{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
+.nml-subtab{min-height:26px;padding:3px 10px;border:1px solid transparent;border-radius:999px;background:transparent;color:var(--nml-muted);font:inherit;font-size:12px;font-weight:600;line-height:1.35;cursor:pointer}
+.nml-subtab:focus-visible{outline:2px solid var(--nml-accent);outline-offset:1px}
+.nml-subtab:disabled{opacity:.5;cursor:not-allowed}
+.nml-subtab[aria-selected='true']{background:var(--nml-accent-soft);color:var(--nml-accent);border-color:color-mix(in srgb,var(--nml-accent) 30%,transparent)}
+@media (hover:hover){.nml-subtab:hover:not(:disabled):not([aria-selected='true']){background:var(--nml-hover);color:var(--nml-text)}}
+.nml-library{display:flex;flex-direction:column;gap:10px}
+.nml-library-head{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:8px}
+.nml-library-title{margin:0 0 3px;font-size:14px;font-weight:600}
+.nml-continue{display:flex;align-items:center;gap:8px;width:100%;padding:9px 11px;border:1px solid color-mix(in srgb,var(--nml-accent) 35%,var(--nml-border));border-radius:12px;background:var(--nml-accent-soft);color:var(--nml-text);font:inherit;font-size:12px;text-align:left;cursor:pointer}
+.nml-continue:focus-visible,.nml-project-card:focus-visible{outline:2px solid var(--nml-accent);outline-offset:1px}
+.nml-continue:disabled{opacity:.5;cursor:not-allowed}
+@media (hover:hover){.nml-continue:hover:not(:disabled){border-color:color-mix(in srgb,var(--nml-accent) 55%,var(--nml-border))}}
+.nml-continue-label{flex:none;padding:1px 7px;border-radius:999px;background:var(--nml-accent);color:var(--dsw-alias-bg-base);font-size:10px;font-weight:700}
+.nml-continue strong{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.nml-continue-meta{flex:none;color:var(--nml-accent);font-weight:600}
+.nml-project-list{display:flex;flex-direction:column;gap:8px}
+.nml-project-card{display:flex;flex-direction:column;align-items:stretch;gap:4px;width:100%;padding:11px 12px;border:1px solid var(--nml-border);border-radius:12px;background:var(--nml-surface);color:var(--nml-text);font:inherit;text-align:left;cursor:pointer}
+.nml-project-card:disabled{opacity:.55;cursor:not-allowed}
+@media (hover:hover){.nml-project-card:hover:not(:disabled){border-color:var(--nml-border-strong);background:var(--nml-hover)}}
+.nml-project-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.nml-project-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:600}
+.nml-project-meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--nml-muted)}
+.nml-project-stats{font-size:12px;color:var(--nml-text)}
+.nml-project-card-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px}
+.nml-project-enter{flex:none;color:var(--nml-accent);font-size:12px;font-weight:600}
+.nml-create-card{display:flex;flex-direction:column;gap:8px;padding:11px 12px;border:1px solid var(--nml-border);border-radius:12px;background:var(--nml-surface-2)}
+.nml-create-card .nml-section-title{border-top:0;padding-top:0;margin-top:0}
+.nml-next-step{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 11px;border:1px solid color-mix(in srgb,var(--nml-accent) 30%,var(--nml-border));border-radius:10px;background:var(--nml-accent-soft)}
+.nml-next-copy{display:flex;flex-direction:column;gap:2px;min-width:0;font-size:12px}
+.nml-next-copy strong{font-size:11px;color:var(--nml-accent);letter-spacing:.04em}
+.nml-next-copy span{line-height:1.45;overflow-wrap:anywhere}
+.nml-page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin:0 0 12px}
+.nml-page-head>.nml-btn{flex:none}
+.nml-page-title{margin:0;font-size:16px;font-weight:700;line-height:1.35;color:var(--nml-text)}
+.nml-page-desc{display:block;margin-top:2px;font-size:11px;line-height:1.45;color:var(--nml-muted)}
+.nml-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:16px 0 8px;padding-top:12px;border-top:1px solid var(--nml-border)}
+.nml-section-head>.nml-section-title{flex:1 1 auto;min-width:0;margin:0;padding:0;border-top:0}
+.nml-section-head>.nml-btn,.nml-section-head>.nml-tools-row{flex:none}
+.nml-item-title{margin:0;font-size:13px;font-weight:600;line-height:1.45;overflow-wrap:anywhere}
+.nml-item-meta{margin:2px 0 0;font-size:11px;line-height:1.5;color:var(--nml-muted);overflow-wrap:anywhere}
+.nml-level-tabs{display:flex;gap:4px;margin-top:2px;padding:3px;border:1px solid var(--nml-border);border-radius:10px;background:var(--nml-surface-2)}
+.nml-view-tabs{display:flex;align-items:center;gap:4px}
+.nml-view-tab{min-height:24px;padding:2px 9px;border:1px solid transparent;border-radius:999px;background:transparent;color:var(--nml-muted);font:inherit;font-size:12px;font-weight:600;line-height:1.35;cursor:pointer}
+.nml-view-tab:focus-visible{outline:2px solid var(--nml-accent);outline-offset:1px}
+.nml-view-tab:disabled{opacity:.45;cursor:not-allowed}
+.nml-view-tab[aria-selected='true']{background:var(--nml-surface-2);border-color:var(--nml-border);color:var(--nml-text)}
+.nml-header .nml-manage{margin-bottom:0}
+.nml-level-tab{flex:1 1 0;min-height:28px;padding:4px 6px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--nml-muted);font:inherit;font-size:12px;font-weight:600;line-height:1.3;white-space:nowrap;cursor:pointer}
+.nml-level-tab:focus-visible,.nml-chip:focus-visible,.nml-seg-btn:focus-visible{outline:2px solid var(--nml-accent);outline-offset:1px}
+.nml-level-tab[aria-selected='true']{background:var(--nml-surface);border-color:var(--nml-border);color:var(--nml-text);box-shadow:0 1px 2px color-mix(in srgb,var(--nml-text) 8%,transparent)}
+.nml-level-count{margin-left:4px;font-size:11px;font-weight:500;color:var(--nml-muted);font-variant-numeric:tabular-nums}
+.nml-manage{display:flex;flex-direction:column;gap:8px;margin-bottom:10px;padding:10px;border:1px solid var(--nml-border);border-radius:10px;background:var(--nml-surface)}
+.nml-manage-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.nml-manage-title{font-size:11px;font-weight:700;color:var(--nml-muted);letter-spacing:.02em}
+.nml-chip-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.nml-chip{display:inline-flex;align-items:center;gap:3px;max-width:100%;padding:2px 8px;border:1px solid var(--nml-border);border-radius:999px;background:transparent;color:var(--nml-muted);font:inherit;font-size:11px;line-height:1.5;white-space:nowrap;cursor:pointer}
+.nml-chip:disabled{opacity:.5;cursor:not-allowed}
+.nml-chip[aria-pressed='true']{background:var(--nml-accent-soft);border-color:color-mix(in srgb,var(--nml-accent) 40%,var(--nml-border));color:var(--nml-accent)}
+.nml-chip-warn{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,var(--nml-border));color:var(--dsw-alias-state-error-primary)}
+.nml-chip-static{cursor:default;background:var(--nml-surface-2);color:var(--nml-muted)}
+.nml-chip-group{display:flex;flex-direction:column;gap:4px}
+.nml-chip-group-label{font-size:11px;font-weight:600;color:var(--nml-muted)}
+.nml-filter-line{display:flex;flex-direction:column;gap:4px}
+.nml-filter-line-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.nml-filter-label{font-size:11px;font-weight:600;color:var(--nml-muted)}
+.nml-seg{display:inline-flex;flex-wrap:wrap;gap:3px}
+.nml-status-line{display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px}
+.nml-status-line .nml-seg{flex:1 1 auto}
+.nml-status-line .nml-cool{margin-left:auto}
+.nml-seg-btn{min-height:24px;padding:2px 9px;border:1px solid var(--nml-border);border-radius:999px;background:transparent;color:var(--nml-muted);font:inherit;font-size:11px;font-weight:600;cursor:pointer}
+.nml-seg-btn[aria-pressed='true']{background:var(--nml-accent-soft);border-color:color-mix(in srgb,var(--nml-accent) 40%,var(--nml-border));color:var(--nml-accent)}
+.nml-more{border:1px solid var(--nml-border);border-radius:9px;background:var(--nml-surface);overflow:hidden}
+.nml-more>summary{padding:6px 9px;font-size:11px;font-weight:600;color:var(--nml-muted);cursor:pointer;list-style:none;user-select:none}
+.nml-more>summary::-webkit-details-marker{display:none}
+.nml-more>summary::after{content:'▾';float:right;display:inline-block;font-size:10px;transition:transform .12s ease}
+.nml-more[open]>summary::after{transform:rotate(180deg)}
+.nml-more-body{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:0 9px 9px}
+.nml-collapse{border:1px solid var(--nml-border);border-radius:10px;background:var(--nml-surface);margin-bottom:8px;overflow:hidden}
+.nml-collapse>summary{display:flex;align-items:center;gap:6px;padding:10px 11px;cursor:pointer;list-style:none;user-select:none}
+.nml-collapse>summary::-webkit-details-marker{display:none}
+.nml-collapse-title{flex:1 1 auto;min-width:0;margin:0;font-size:13px;font-weight:700;line-height:1.4}
+.nml-collapse-meta{flex:none;font-size:11px;font-weight:400;color:var(--nml-muted)}
+.nml-collapse-arrow{display:inline-block;flex:none;font-size:10px;color:var(--nml-muted);transition:transform .12s ease}
+.nml-root details[open]>summary .nml-collapse-arrow{transform:rotate(180deg)}
+.nml-collapse-body{display:flex;flex-direction:column;gap:8px;padding:0 11px 11px}
+.nml-outline-item{padding:9px 10px;border:1px solid var(--nml-border);border-radius:10px;background:var(--nml-surface)}
+.nml-outline-item+.nml-outline-item{margin-top:6px}
+.nml-outline-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.nml-outline-goal{margin-top:4px;font-size:12px;line-height:1.5;color:var(--nml-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nml-volume-group{border:1px solid var(--nml-border);border-radius:10px;background:var(--nml-surface);overflow:hidden;margin-top:8px}
+.nml-volume-group>summary{display:flex;align-items:center;gap:6px;padding:9px 10px;cursor:pointer;list-style:none;user-select:none}
+.nml-volume-group>summary::-webkit-details-marker{display:none}
+.nml-volume-group-body{display:flex;flex-direction:column;gap:6px;padding:0 10px 10px}
+.nml-chapter-row{display:flex;flex-direction:column;gap:5px;padding:8px;border-radius:8px;background:var(--nml-surface-2)}
+.nml-chapter-head{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.nml-character-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.nml-character-card{padding:10px 11px;border:1px solid var(--nml-border);border-radius:10px;background:var(--nml-surface)}
+.nml-character-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.nml-character-info{display:flex;flex-direction:column;gap:2px;margin-top:4px}
+.nml-character-line{font-size:11px;line-height:1.5;color:var(--nml-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nml-world-item{border:1px solid var(--nml-border);border-radius:10px;background:var(--nml-surface);margin-bottom:8px;overflow:hidden}
+.nml-world-item>summary{display:flex;align-items:center;gap:6px;padding:9px 10px;cursor:pointer;list-style:none;user-select:none}
+.nml-world-item>summary::-webkit-details-marker{display:none}
+.nml-world-item>summary>.nml-item-title{flex:0 0 auto;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nml-world-preview{flex:1 1 0;min-width:0;font-size:11px;color:var(--nml-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nml-world-item-body{display:flex;flex-direction:column;gap:8px;padding:0 10px 10px}
+.nml-root details:not([open]) > :not(summary){display:none}
+.nml-root details>summary{list-style:none}
+.nml-root details>summary::-webkit-details-marker{display:none}
+.nml-root details:not(.nml-stats):not(.nml-sources):not(.nml-collapse):not(.nml-world-item):not(.nml-volume-group):not(.nml-more)>summary{cursor:pointer;user-select:none}
+.nml-root details:not(.nml-stats):not(.nml-sources):not(.nml-collapse):not(.nml-world-item):not(.nml-volume-group):not(.nml-more)>summary::after{content:'▾';float:right;display:inline-block;margin-left:8px;font-size:10px;line-height:1.6;color:var(--nml-muted);transition:transform .12s ease}
+.nml-root details:not(.nml-stats):not(.nml-sources):not(.nml-collapse):not(.nml-world-item):not(.nml-volume-group):not(.nml-more)[open]>summary::after{transform:rotate(180deg)}
+.nml-outline-search{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;margin-bottom:8px}
+.nml-outline-search .nml-input{flex:1 1 auto;width:auto;min-width:0}
+.nml-outline-search .nml-hint{flex:none;white-space:nowrap}
+.nml-world-add{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px}
+.nml-world-add .nml-input{flex:1 1 140px;width:auto}
+.nml-combo-controls{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.nml-combo-control{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--nml-muted)}
+.nml-combo-control .nml-select{width:auto;padding:3px 6px;font-size:11px}
+.nml-combo-book{padding:7px 9px;border:1px dashed var(--nml-border-strong);border-radius:9px;background:var(--nml-surface)}
+.nml-badge-stage{background:transparent;border-color:var(--nml-border-strong);color:var(--nml-accent)}
+.nml-character-name-line{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.nml-rank-badge{font-weight:600}
+.nml-rank-badge[data-tier='0']{background:var(--nml-accent);border-color:transparent;color:var(--dsw-alias-bg-base)}
+.nml-rank-badge[data-tier='1']{background:var(--nml-accent-soft);border-color:color-mix(in srgb,var(--nml-accent) 36%,var(--nml-border));color:var(--nml-accent)}
+.nml-rank-badge[data-tier='2']{background:var(--nml-surface-2);color:var(--nml-text)}
+.nml-rank-badge[data-tier='3']{background:transparent;color:var(--nml-muted);border-color:var(--nml-border)}
+.nml-rank-badge[data-tier='unrated']{background:transparent;color:var(--nml-muted);border-style:dashed;border-color:var(--nml-border-strong)}
+.nml-rank-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 6px;margin-top:6px}
+.nml-rank-row .nml-input{flex:1 1 140px;width:auto;min-width:120px}
+.nml-rank-actions{display:inline-flex;align-items:center;gap:2px;flex:none;margin-left:auto}
+.nml-rank-actions .nml-icon-btn{width:22px;height:22px}
+.nml-rank-actions .nml-btn-small{padding:2px 6px}
+.nml-rank-order{flex:none;width:18px;font-size:11px;color:var(--nml-muted);text-align:right;font-variant-numeric:tabular-nums}
+.nml-form-section-title{margin:10px 0 0;padding-top:10px;border-top:1px solid var(--nml-border);font-size:12px;font-weight:700;line-height:1.4;color:var(--nml-text)}
+.nml-studio-root .nml-header{gap:10px}
+.nml-studio-root .nml-project-bar{gap:8px}
+.nml-studio-root .nml-studio-groups{gap:4px}
+.nml-studio-root .nml-primary-tab{min-height:32px;padding:5px 8px}
+.nml-studio-root .nml-studio-groups .nml-primary-tab{min-height:30px;padding:4px 8px}
+.nml-studio-root .nml-subtabs{gap:6px}
+.nml-studio-root .nml-subtab{min-height:30px;padding:5px 10px}
+.nml-studio-root .nml-scroll{padding:12px 12px 28px}
+.nml-studio-root .nml-page-head{margin-bottom:14px}
+.nml-studio-root .nml-page-desc{margin-top:4px;line-height:1.5}
+.nml-studio-root .nml-section-head{margin:20px 0 10px;padding-top:14px}
+.nml-studio-root .nml-section-title{margin:10px 0 8px;padding-top:14px}
+.nml-studio-root .nml-section-head>.nml-section-title{margin:0;padding:0}
+.nml-studio-root .nml-create-card>.nml-section-title{margin-top:0;padding-top:0}
+.nml-studio-root .nml-hint{line-height:1.55}
+.nml-studio-root p.nml-hint{margin:6px 0 10px}
+.nml-studio-root .nml-scroll>.nml-hint{margin:0 0 10px}
+.nml-studio-root .nml-notice{margin-bottom:12px;padding:10px 11px;line-height:1.6}
+.nml-studio-root .nml-error{margin-bottom:10px;line-height:1.55}
+.nml-studio-root .nml-btn{min-height:30px;padding:5px 11px}
+.nml-studio-root .nml-btn-small{min-height:28px;padding:3px 9px}
+.nml-studio-root .nml-icon-btn{width:28px;height:28px}
+.nml-studio-root .nml-card-actions{column-gap:6px;row-gap:8px;margin:10px 0}
+.nml-studio-root .nml-tools-row{column-gap:6px;row-gap:8px;margin:10px 0}
+.nml-studio-root .nml-page-head>.nml-card-actions,
+.nml-studio-root .nml-page-head>.nml-tools-row,
+.nml-studio-root .nml-section-head>.nml-card-actions,
+.nml-studio-root .nml-section-head>.nml-tools-row,
+.nml-studio-root .nml-form-grid>.nml-card-actions,
+.nml-studio-root .nml-tools-row>.nml-card-actions,
+.nml-studio-root .nml-card-actions>.nml-card-actions{margin:0}
+.nml-studio-root .nml-form-grid>.nml-card-actions{align-self:end}
+.nml-studio-root .nml-create-card>.nml-card-actions{margin:2px 0 0}
+.nml-studio-root .nml-world-item-body>.nml-card-actions{margin:2px 0 0}
+.nml-studio-root .nml-chapter-row>.nml-card-actions{margin:3px 0 0}
+.nml-studio-root .nml-outline-item>.nml-card-actions:last-child,
+.nml-studio-root .nml-source-item>.nml-card-actions:last-child,
+.nml-studio-root .nml-notice>.nml-card-actions:last-child{margin-bottom:0}
+.nml-studio-root .nml-form-grid{gap:12px 10px}
+.nml-studio-root .nml-field{gap:6px}
+.nml-studio-root .nml-character-list{gap:10px;margin-top:12px}
+.nml-studio-root .nml-character-card{padding:11px 12px}
+.nml-studio-root .nml-outline-item{padding:11px 12px}
+.nml-studio-root .nml-chapter-row{gap:8px;padding:10px}
+.nml-studio-root .nml-source-item{gap:4px;padding:8px 9px}
+.nml-studio-root .nml-world-add{margin:12px 0 10px;row-gap:8px}
+.nml-studio-root .nml-rank-row{gap:8px 6px;margin-top:8px}
+.nml-studio-root .nml-rank-actions .nml-icon-btn{width:24px;height:24px}
+.nml-studio-root .nml-rank-actions .nml-btn-small{min-height:26px;padding:2px 6px}
 @keyframes nml-spin{to{transform:rotate(360deg)}}
 @media (max-width:340px){.nml-stats-columns{grid-template-columns:1fr}.nml-form-grid{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.nml-spinner{animation:none}}
@@ -701,6 +970,11 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
         type: stringValue(value.type),
         level: LEVELS.includes(value.level) ? value.level : 'scene',
         tags: Array.isArray(value.tags) ? value.tags.filter(tag => typeof tag === 'string') : [],
+        stage: (() => {
+          const list = Array.isArray(value.stage) ? value.stage.filter(stage => STAGES.includes(stage)) : []
+          if (list.includes('通用')) return ['通用']
+          return Array.from(new Set(list))
+        })(),
         status: STATUSES.includes(value.status) ? value.status : 'ready',
         rating: Number.isFinite(ratingNum) ? Math.max(0, Math.min(5, Math.round(ratingNum))) : 0,
         useCount: Number.isFinite(useNum) ? Math.max(0, Math.round(useNum)) : usageLog.length,
@@ -739,6 +1013,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
         t('level.' + card.level),
         t('status.' + card.status),
         ...card.tags,
+        ...(card.stage || []),
         card.source.title,
         card.source.author,
         card.source.location,
@@ -821,16 +1096,35 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
       return !Number.isNaN(lastAt) && (Date.now() - lastAt) < 7 * 24 * 3600 * 1000
     }
 
+    function cardAppliesToStage(card, stage) {
+      if (!stage) return true
+      const list = Array.isArray(card.stage) ? card.stage : []
+      return list.length === 0 || list.includes('通用') || list.includes(stage)
+    }
+
+    function cardIsCharacterLike(card) {
+      const tags = Array.isArray(card.tags) ? card.tags : []
+      if (tags.some(tag => CHARACTER_TAGS.includes(tag))) return true
+      return String(card.breakdown?.emotionalBeat || '').trim() !== ''
+    }
+
+    function cardIsHookLike(card) {
+      const tags = Array.isArray(card.tags) ? card.tags : []
+      if (tags.some(tag => HOOK_TAGS.includes(tag))) return true
+      const text = [card.title, card.breakdown?.technique, card.variation].join(' ')
+      return /(钩子|悬念|伏笔|留白|结尾|章末|反转|转折)/.test(text)
+    }
+
+    // Combo slots: 0 = arc stage frame, 1 = conflict, 2 = character/emotion,
+    // 3 = hook. Only scene-level cards (for the three ingredients) and
+    // arc-level cards (for the frame) are eligible; nothing falls back to a
+    // different level or an unrelated stage.
     function cardMatchesSlot(card, slotIndex) {
-      const haystack = (String(card.type || '') + ' ' + (card.tags || []).join(' ') + ' ' + String(card.breakdown?.technique || '')).toLowerCase()
-      const has = words => words.some(w => haystack.includes(w))
-      if (slotIndex === 0) {
-        return card.level === 'scene' || has(['桥段', '场景', '冲突', '反转', '动作', '套路', '冲突升级'])
-      }
-      if (slotIndex === 1) {
-        return has(['人物', '动机', '关系', '情绪', '心理', '性格', '感情', '女主', '男主', '配角'])
-      }
-      return has(['钩子', '悬念', '转折', '伏笔', '结尾', '留白', '章末'])
+      if (slotIndex === 0) return card.level === 'arc'
+      if (card.level !== 'scene') return false
+      if (slotIndex === 1) return true
+      if (slotIndex === 2) return cardIsCharacterLike(card)
+      return cardIsHookLike(card)
     }
 
     function randomFrom(list) {
@@ -838,12 +1132,52 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
       return list[Math.floor(Math.random() * list.length)]
     }
 
-    function pickComboSlot(basePool, slotIndex, excludeIds) {
-      const notExcluded = basePool.filter(c => !excludeIds.includes(c.id))
+    function pickComboSlot(basePool, slotIndex, stage, excludeIds) {
+      const notExcluded = basePool.filter(c => !excludeIds.includes(c.id) && cardAppliesToStage(c, stage))
       if (notExcluded.length === 0) return null
       const typed = notExcluded.filter(c => cardMatchesSlot(c, slotIndex))
-      if (typed.length > 0) return randomFrom(typed)
-      return randomFrom(notExcluded)
+      return randomFrom(typed)
+    }
+
+    function shuffled(list) {
+      const out = list.slice()
+      for (let i = out.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1))
+        const temp = out[i]
+        out[i] = out[j]
+        out[j] = temp
+      }
+      return out
+    }
+
+    // Pick one distinct scene card for conflict / character / hook. Try the
+    // most constrained slot first and backtrack, so a valid combination is
+    // never missed just because a broad slot consumed a card another slot
+    // needed. A missing slot is returned as null instead of being back-filled
+    // with an unrelated card.
+    function pickSceneCombo(scenePool, stage, excludeIds) {
+      const candidates = {}
+      for (const slot of [1, 2, 3]) {
+        candidates[slot] = scenePool.filter(card => !excludeIds.includes(card.id) && cardAppliesToStage(card, stage) && cardMatchesSlot(card, slot))
+      }
+      const order = [1, 2, 3].sort((a, b) => candidates[a].length - candidates[b].length)
+      const chosen = {}
+      const used = new Set(excludeIds)
+      const search = position => {
+        if (position === order.length) return true
+        const slot = order[position]
+        for (const card of shuffled(candidates[slot])) {
+          if (used.has(card.id)) continue
+          used.add(card.id)
+          chosen[slot] = card
+          if (search(position + 1)) return true
+          used.delete(card.id)
+          delete chosen[slot]
+        }
+        return false
+      }
+      search(0)
+      return [chosen[1] || null, chosen[2] || null, chosen[3] || null]
     }
 
     async function copyTextToClipboard(textValue) {
@@ -1061,7 +1395,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
       return h('details', { className: 'nml-sources' },
         h('summary', null,
           h('span', null, t('source.title') + ' (' + sources.length + ')'),
-          h('span', { 'aria-hidden': true }, '▾')
+          h('span', { className: 'nml-collapse-arrow', 'aria-hidden': true }, '▾')
         ),
         h('div', { className: 'nml-sources-body' },
           sources.map(source => {
@@ -1124,6 +1458,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
         rating: '0',
         usageText: '',
         tags: '',
+        stage: [],
         sourceTitle: '',
         sourceAuthor: '',
         sourceLocation: '',
@@ -1154,6 +1489,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           .map(entry => (entry.note ? entry.label + '｜' + entry.note : entry.label))
           .join('\n'),
         tags: Array.isArray(card.tags) ? card.tags.join(', ') : '',
+        stage: Array.isArray(card.stage) ? card.stage.slice() : [],
         sourceTitle: source.title || '',
         sourceAuthor: source.author || '',
         sourceLocation: source.location || '',
@@ -1178,6 +1514,9 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
         type: form.type.trim(),
         level: LEVELS.includes(form.level) ? form.level : 'scene',
         tags: parseTags(form.tags),
+        stage: Array.isArray(form.stage)
+          ? (form.stage.includes('通用') ? ['通用'] : Array.from(new Set(form.stage.filter(stage => STAGES.includes(stage)))))
+          : [],
         status: STATUSES.includes(form.status) ? form.status : 'ready',
         scope: form.scope.trim(),
         source: {
@@ -1341,10 +1680,11 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
       )
     }
 
-    function CardItem({ card, t, busy, confirming, onEdit, onRequestDelete, onConfirmDelete, onCancelDelete, onTypeClick, onTagClick, onScopeClick, onRate, onUseCount, onQuickStatus, onArchive, onRestoreTrash }) {
+    function CardItem({ card, t, busy, confirming, activeTags, onEdit, onRequestDelete, onConfirmDelete, onCancelDelete, onTagClick, onScopeClick, onRate, onUseCount, onQuickStatus, onArchive, onRestoreTrash }) {
       const [open, setOpen] = useState(false)
       const status = STATUSES.includes(card.status) ? card.status : 'ready'
-      const level = LEVELS.includes(card.level) ? card.level : 'scene'
+      const visibleTags = (card.tags || []).filter(tag => TAG_VOCABULARY.includes(tag))
+      const stageList = Array.isArray(card.stage) ? card.stage : []
       const sourceLine = [card.source.title, card.source.author, card.source.location].filter(Boolean).join(' · ')
       const date = formatDate(card.updatedAt)
       return h('article', { className: 'nml-card', role: 'listitem' },
@@ -1360,21 +1700,16 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           }, open ? '▴' : '▾')
         ),
         h('div', { className: 'nml-badges' },
-          card.type !== t('level.' + level) ? h('span', { className: 'nml-badge' }, t('level.' + level)) : null,
-          h('button', {
-            type: 'button',
-            className: 'nml-badge nml-badge-type',
-            title: t('filter.type'),
-            onClick: () => onTypeClick(card.type || ''),
-          }, card.type || t('filter.uncategorized')),
           h('span', { className: 'nml-badge nml-badge-' + status }, t('status.' + status)),
+          stageList.map(stage => h('span', { key: 'stage:' + stage, className: 'nml-badge nml-badge-stage' }, stage)),
           card.scope !== ''
             ? h('button', { type: 'button', className: 'nml-badge', title: t('filter.scope'), onClick: () => onScopeClick(card.scope) }, card.scope)
             : null,
-          card.tags.map(tag => h('button', {
+          visibleTags.map(tag => h('button', {
             key: tag,
             type: 'button',
             className: 'nml-badge',
+            'aria-pressed': Array.isArray(activeTags) && activeTags.includes(tag),
             title: '#' + tag,
             onClick: () => onTagClick(tag),
           }, '#' + tag))
@@ -1409,6 +1744,8 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
 
     function InspirationCard({ card, t, fromFiltered, onAgain, onClose, againDisabled, busy, onRate, onUseCount, onCopyPlan, onQuickStatus }) {
       const status = STATUSES.includes(card.status) ? card.status : 'ready'
+      const visibleTags = (card.tags || []).filter(tag => TAG_VOCABULARY.includes(tag))
+      const stageList = Array.isArray(card.stage) ? card.stage : []
       return h('section', { className: 'nml-inspiration', 'aria-label': t('inspiration.title') },
         h('div', { className: 'nml-inspiration-head' },
           h('h3', { className: 'nml-inspiration-title' }, h('span', { 'aria-hidden': true }, '✦'), t('inspiration.title')),
@@ -1416,10 +1753,10 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
         ),
         h('p', { className: 'nml-inspiration-name' }, card.title),
         h('div', { className: 'nml-badges' },
-          h('span', { className: 'nml-badge nml-badge-type' }, card.type || t('filter.uncategorized')),
           h('span', { className: 'nml-badge nml-badge-' + status }, t('status.' + status)),
+          stageList.map(stage => h('span', { key: 'stage:' + stage, className: 'nml-badge nml-badge-stage' }, stage)),
           card.scope !== '' ? h('span', { className: 'nml-badge' }, card.scope) : null,
-          card.tags.map(tag => h('span', { key: tag, className: 'nml-badge' }, '#' + tag))
+          visibleTags.map(tag => h('span', { key: tag, className: 'nml-badge' }, '#' + tag))
         ),
         h(QuickRatingRow, { card, t, busy, onRate, onUseCount }),
         h(CardDetails, { card, t }),
@@ -1434,25 +1771,48 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
       )
     }
 
-    function ComboPanel({ t, slots, busy, poolSize, hintText, onSwap, onAgainAll, onCopyAll, onClose, onRate, onUseCount }) {
+    function ComboPanel({ t, slots, bookCard, stage, hookPosition, busy, poolSize, hintText, onStageChange, onHookPositionChange, onSwap, onAgainAll, onCopyAll, onClose, onRate, onUseCount }) {
       const available = slots.filter(Boolean).length
+      const complete = available === slots.length
+      const slotLabels = [t('combo.slotArc'), t('combo.slot0'), t('combo.slot1'), t('combo.slot2')]
       return h('section', { className: 'nml-combo', 'aria-label': t('combo.title') },
         h('div', { className: 'nml-inspiration-head' },
           h('h3', { className: 'nml-inspiration-title' }, h('span', { 'aria-hidden': true }, '✦'), t('combo.title')),
           h('span', { className: 'nml-inspiration-hint' }, hintText || '')
         ),
+        h('div', { className: 'nml-combo-controls' },
+          h('label', { className: 'nml-combo-control' },
+            h('span', null, t('combo.stage')),
+            h('select', { className: 'nml-select', value: stage, disabled: busy, 'aria-label': t('combo.stage'), onChange: event => onStageChange(event.target.value) },
+              STORY_STAGES.map(item => h('option', { key: item, value: item }, item)))
+          ),
+          h('label', { className: 'nml-combo-control' },
+            h('span', null, t('combo.hookPosition')),
+            h('select', { className: 'nml-select', value: hookPosition, disabled: busy, 'aria-label': t('combo.hookPosition'), onChange: event => onHookPositionChange(event.target.value) },
+              HOOK_POSITIONS.map((item, index) => h('option', { key: item, value: item }, t('combo.pos' + index))))
+          )
+        ),
+        bookCard !== null && bookCard !== undefined
+          ? h('div', { className: 'nml-combo-book' },
+              h('div', { className: 'nml-combo-label' }, t('combo.bookConstraint')),
+              h('p', { className: 'nml-detail-text' }, h('strong', null, bookCard.title)),
+              bookCard.breakdown.technique !== ''
+                ? h('p', { className: 'nml-hint', style: { marginTop: '2px' } }, bookCard.breakdown.technique)
+                : null
+            )
+          : null,
         slots.map((card, idx) => h('div', { key: 'combo-slot-' + idx, className: 'nml-combo-slot' },
-          h('div', { className: 'nml-combo-label' }, t('combo.slot' + idx)),
+          h('div', { className: 'nml-combo-label' }, slotLabels[idx]),
           card === null
-            ? h('p', { className: 'nml-hint' }, t('draw.emptyPool'))
+            ? h('p', { className: 'nml-hint' }, idx === 0 ? t('combo.missingArc') : t('combo.missingSlot', { slot: slotLabels[idx] }))
             : h(Fragment, null,
                 h('p', { className: 'nml-inspiration-name', style: { margin: '0 0 4px' } }, card.title),
                 h('div', { className: 'nml-badges' },
-                  h('span', { className: 'nml-badge nml-badge-type' }, card.type || t('filter.uncategorized')),
+                  (card.stage || []).map(item => h('span', { key: 'stage:' + item, className: 'nml-badge nml-badge-stage' }, item)),
                   card.scope !== '' ? h('span', { className: 'nml-badge' }, card.scope) : null,
-                  card.tags.slice(0, 4).map(tag => h('span', { key: tag, className: 'nml-badge' }, '#' + tag))
+                  (card.tags || []).filter(tag => TAG_VOCABULARY.includes(tag)).slice(0, 4).map(tag => h('span', { key: tag, className: 'nml-badge' }, '#' + tag))
                 ),
-                h(QuickRatingRow, { card, t, busy, onRate, onUseCount }),
+                idx > 0 ? h(QuickRatingRow, { card, t, busy, onRate, onUseCount }) : null,
                 card.breakdown.technique !== ''
                   ? h('p', { className: 'nml-detail-text', style: { marginTop: '4px' } },
                       h('strong', null, t('field.technique') + '：'), card.breakdown.technique)
@@ -1465,7 +1825,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
         )),
         h('div', { className: 'nml-inspiration-actions' },
           h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || poolSize === 0, onClick: onAgainAll }, t('combo.againAll')),
-          h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-primary', disabled: busy || available === 0, onClick: onCopyAll }, t('combo.copyAll')),
+          h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-primary', disabled: busy || !complete, title: complete ? '' : t('combo.needComplete'), onClick: onCopyAll }, t('combo.copyAll')),
           h('button', { type: 'button', className: 'nml-btn nml-btn-small', onClick: onClose }, t('combo.close'))
         )
       )
@@ -1510,7 +1870,8 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               ),
           h('label', { className: 'nml-field' },
             h('span', { className: 'nml-label' }, t('tagMerge.targetLabel')),
-            h('input', { className: 'nml-input', type: 'text', value: target, placeholder: t('tagMerge.targetPlaceholder'), maxLength: 40, onChange: e => setTarget(e.target.value) })
+            h('input', { className: 'nml-input', type: 'text', value: target, placeholder: t('tagMerge.targetPlaceholder'), maxLength: 40, list: 'nml-tag-merge-targets', onChange: e => setTarget(e.target.value) }),
+            h('datalist', { id: 'nml-tag-merge-targets' }, TAG_VOCABULARY.map(tag => h('option', { key: tag, value: tag })))
           ),
           h('p', { className: 'nml-hint' },
             t('tagMerge.selectedCount', { n: selected.length }) + ' · ' + t('tagMerge.affected', { n: affected })
@@ -1574,9 +1935,24 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
       )
     }
 
-    function CardForm({ t, mode, initialCard, busy, error, typeOptions, scopeOptions, onCancel, onSubmit }) {
+    function CardForm({ t, mode, initialCard, busy, error, scopeOptions, onCancel, onSubmit }) {
       const [form, setForm] = useState(() => draftFromCard(initialCard))
       const [localError, setLocalError] = useState(null)
+      const selectedTags = parseTags(form.tags)
+      const legacyTags = selectedTags.filter(tag => !TAG_VOCABULARY.includes(tag))
+      const stageValue = Array.isArray(form.stage) ? form.stage : []
+      const toggleFormTag = tag => setForm(previous => {
+        const current = parseTags(previous.tags)
+        const next = current.includes(tag) ? current.filter(item => item !== tag) : current.concat([tag])
+        return { ...previous, tags: next.join(', ') }
+      })
+      const toggleFormStage = value => setForm(previous => {
+        const current = Array.isArray(previous.stage) ? previous.stage : []
+        if (value === '通用') return { ...previous, stage: current.includes('通用') ? [] : ['通用'] }
+        const specific = current.filter(stage => stage !== '通用')
+        const next = specific.includes(value) ? specific.filter(stage => stage !== value) : specific.concat([value])
+        return { ...previous, stage: next }
+      })
       const setField = name => event => {
         const value = event.target.value
         setForm(previous => ({ ...previous, [name]: value }))
@@ -1587,6 +1963,10 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
         if (busy) return
         if (form.title.trim() === '') {
           setLocalError(t('form.titleRequired'))
+          return
+        }
+        if (legacyTags.length > 0) {
+          setLocalError(t('form.tagsBlocked'))
           return
         }
         onSubmit(buildDraft(form))
@@ -1639,19 +2019,52 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             field(t('form.status'), h('select', { className: 'nml-select', value: form.status, onChange: setField('status') },
               STATUSES.map(status => h('option', { key: status, value: status }, t('status.' + status)))))
           ),
-          field(t('form.type'), h('input', {
-            className: 'nml-input',
-            type: 'text',
-            value: form.type,
-            placeholder: t('form.typePlaceholder'),
-            maxLength: 80,
-            list: 'nml-type-options',
-            onChange: setField('type'),
-          })),
-          typeOptions.length > 0
-            ? h('datalist', { id: 'nml-type-options' }, typeOptions.map(option => h('option', { key: option, value: option })))
-            : null,
-          field(t('form.tags'), textInput('tags', '', 600), { hint: t('form.tagsHint') }),
+          h('div', { className: 'nml-field' },
+            h('span', { className: 'nml-label' }, t('form.tags')),
+            selectedTags.length > 0
+              ? h('div', { className: 'nml-chip-row' }, selectedTags.map(tag => h('button', {
+                  key: 'selected-tag:' + tag,
+                  type: 'button',
+                  className: 'nml-chip' + (TAG_VOCABULARY.includes(tag) ? '' : ' nml-chip-warn'),
+                  'aria-pressed': true,
+                  title: TAG_VOCABULARY.includes(tag) ? '点击移除' : '旧标签不在受控词表内，点击移除',
+                  onClick: () => toggleFormTag(tag),
+                }, '#' + tag + ' ×')))
+              : null,
+            legacyTags.length > 0
+              ? h('p', { className: 'nml-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, t('form.tagsLegacy'))
+              : null,
+            h('div', { className: 'nml-chip-group' }, TAG_GROUPS.map(group => h('div', { key: 'tag-group:' + group.label, className: 'nml-chip-group' },
+              h('span', { className: 'nml-chip-group-label' }, group.label),
+              h('div', { className: 'nml-chip-row' }, group.tags.map(tag => h('button', {
+                key: 'tag-option:' + tag,
+                type: 'button',
+                className: 'nml-chip',
+                'aria-pressed': selectedTags.includes(tag),
+                onClick: () => toggleFormTag(tag),
+              }, tag)))
+            ))),
+            h('span', { className: 'nml-hint' }, t('form.tagsHint'))
+          ),
+          h('div', { className: 'nml-field' },
+            h('span', { className: 'nml-label' }, t('form.stage')),
+            h('div', { className: 'nml-chip-row' },
+              STORY_STAGES.map(stage => h('button', {
+                key: 'stage-option:' + stage,
+                type: 'button',
+                className: 'nml-chip',
+                'aria-pressed': stageValue.includes(stage),
+                onClick: () => toggleFormStage(stage),
+              }, stage)),
+              h('button', {
+                type: 'button',
+                className: 'nml-chip',
+                'aria-pressed': stageValue.length === 0 || stageValue.includes('通用'),
+                onClick: () => toggleFormStage('通用'),
+              }, '通用')
+            ),
+            h('span', { className: 'nml-hint' }, t('form.stageHint'))
+          ),
           field(t('form.scope'), h('input', {
               className: 'nml-input',
               type: 'text',
@@ -1732,10 +2145,11 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           const [loadError, setLoadError] = useState(null)
           const [reloadToken, setReloadToken] = useState(0)
           const [query, setQuery] = useState('')
-          const [typeFilter, setTypeFilter] = useState('')
-          const [tagFilter, setTagFilter] = useState('')
+          const [selectedTags, setSelectedTags] = useState([])
           const [statusFilter, setStatusFilter] = useState('')
-          const [levelFilter, setLevelFilter] = useState('')
+          const [activeLevel, setActiveLevel] = useState('scene')
+          const [manageOpen, setManageOpen] = useState(false)
+          const [tagPanelOpen, setTagPanelOpen] = useState(false)
           const [scopeFilter, setScopeFilter] = useState('')
           const [useFilter, setUseFilter] = useState('')
           const [ratingFilter, setRatingFilter] = useState('')
@@ -1743,6 +2157,8 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           const [avoidRecent, setAvoidRecent] = useState(false)
           const [coolChapters, setCoolChapters] = useState(5)
           const [comboIds, setComboIds] = useState(null)
+          const [comboStage, setComboStage] = useState('开局')
+          const [comboHookPosition, setComboHookPosition] = useState('章末')
           const [tagMergeOpen, setTagMergeOpen] = useState(false)
           const [tagMergeError, setTagMergeError] = useState(null)
           const [editing, setEditing] = useState(null)
@@ -1778,10 +2194,11 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             setNotice(null)
             setLoadError(null)
             setQuery('')
-            setTypeFilter('')
-            setTagFilter('')
+            setSelectedTags([])
             setStatusFilter('')
-            setLevelFilter('')
+            setActiveLevel('scene')
+            setManageOpen(false)
+            setTagPanelOpen(false)
             setScopeFilter('')
             setUseFilter('')
             setRatingFilter('')
@@ -1789,6 +2206,8 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             setAvoidRecent(false)
             setCoolChapters(5)
             setComboIds(null)
+            setComboStage('开局')
+            setComboHookPosition('章末')
             setTagMergeOpen(false)
             setTagMergeError(null)
             setConfirmingSourceId(null)
@@ -1881,57 +2300,68 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             return () => clearInterval(timer)
           }, [sessionId])
 
-          const sortedAll = useMemo(() => cards.slice().sort((left, right) => {
+          const sortedCardsAll = useMemo(() => cards.slice().sort((left, right) => {
             const leftTime = Date.parse(left.updatedAt)
             const rightTime = Date.parse(right.updatedAt)
             return (Number.isNaN(rightTime) ? 0 : rightTime) - (Number.isNaN(leftTime) ? 0 : leftTime)
           }), [cards])
-
-          const typeCounts = useMemo(() => {
-            const counts = new Map()
-            for (const card of cards) {
-              const key = card.type || ''
-              counts.set(key, (counts.get(key) || 0) + 1)
-            }
-            return Array.from(counts.entries()).sort((left, right) => right[1] - left[1] || String(left[0]).localeCompare(String(right[0])))
+          const levelCards = useMemo(() => cards.filter(card => card.level === activeLevel), [cards, activeLevel])
+          const levelCounts = useMemo(() => {
+            const counts = { book: 0, arc: 0, scene: 0 }
+            for (const card of cards) counts[card.level] = (counts[card.level] || 0) + 1
+            return counts
           }, [cards])
-
+          const legacyTagStats = useMemo(() => {
+            const tags = new Set()
+            let cardCount = 0
+            for (const card of cards) {
+              const bad = (card.tags || []).filter(tag => !TAG_VOCABULARY.includes(tag))
+              if (bad.length > 0) {
+                cardCount += 1
+                for (const tag of bad) tags.add(tag)
+              }
+            }
+            return { tags: tags.size, cards: cardCount }
+          }, [cards])
           const tagCounts = useMemo(() => {
             const counts = new Map()
-            for (const card of cards) {
-              for (const tag of card.tags) counts.set(tag, (counts.get(tag) || 0) + 1)
+            for (const card of levelCards) {
+              for (const tag of card.tags) {
+                if (!TAG_VOCABULARY.includes(tag)) continue
+                counts.set(tag, (counts.get(tag) || 0) + 1)
+              }
             }
-            return Array.from(counts.entries()).sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+            return Array.from(counts.entries()).sort((left, right) => right[1] - left[1] || TAG_VOCABULARY.indexOf(left[0]) - TAG_VOCABULARY.indexOf(right[0]))
+          }, [levelCards])
+          const allTagCounts = useMemo(() => {
+            const counts = new Map()
+            for (const card of cards) {
+              for (const tag of card.tags) {
+                if (!TAG_VOCABULARY.includes(tag)) continue
+                counts.set(tag, (counts.get(tag) || 0) + 1)
+              }
+            }
+            return Array.from(counts.entries()).sort((left, right) => right[1] - left[1] || TAG_VOCABULARY.indexOf(left[0]) - TAG_VOCABULARY.indexOf(right[0]))
           }, [cards])
-
-          const statusCounts = useMemo(() => ({
-            draft: cards.filter(card => card.status === 'draft').length,
-            ready: cards.filter(card => card.status === 'ready').length,
-            used: cards.filter(card => card.status === 'used').length,
-          }), [cards])
-
           const scopeOptions = useMemo(() => {
             const set = new Set()
             for (const card of cards) if (card.scope !== '') set.add(card.scope)
             return Array.from(set).sort((a, b) => a.localeCompare(b))
           }, [cards])
 
-          const activeFilters = query.trim() !== '' || typeFilter !== '' || tagFilter !== '' || statusFilter !== '' || levelFilter !== ''
+          const activeFilters = query.trim() !== '' || selectedTags.length > 0 || statusFilter !== ''
             || scopeFilter !== '' || useFilter !== '' || ratingFilter !== ''
-          const selectedTag = tagFilter.startsWith('g:') ? tagFilter.slice(2) : ''
           const searchRank = useMemo(() => {
             const map = new Map()
             if (Array.isArray(relevance)) relevance.forEach((hit, index) => map.set(hit.id, index))
             return map
           }, [relevance])
 
-          const filteredSorted = useMemo(() => {
+          const filteredAll = useMemo(() => {
             const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-            const list = sortedAll.filter(card => {
-              if (typeFilter !== '' && ('t:' + (card.type || '')) !== typeFilter) return false
-              if (selectedTag !== '' && !card.tags.includes(selectedTag)) return false
+            const list = sortedCardsAll.filter(card => {
+              if (selectedTags.length > 0 && !selectedTags.every(tag => card.tags.includes(tag))) return false
               if (statusFilter !== '' && card.status !== statusFilter) return false
-              if (levelFilter !== '' && card.level !== levelFilter) return false
               if (scopeFilter !== '' && (card.scope || '通用') !== scopeFilter) return false
               if (useFilter === 'unused' && card.useCount !== 0) return false
               if (useFilter === 'light' && !(card.useCount >= 1 && card.useCount <= 2)) return false
@@ -1952,7 +2382,10 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               return list.slice().sort((a, b) => (searchRank.get(a.id) ?? 1e9) - (searchRank.get(b.id) ?? 1e9))
             }
             return list
-          }, [sortedAll, query, typeFilter, selectedTag, statusFilter, levelFilter, scopeFilter, useFilter, ratingFilter, sortBy, t, relevance, searchRank])
+          }, [sortedCardsAll, query, selectedTags, statusFilter, scopeFilter, useFilter, ratingFilter, sortBy, t, relevance, searchRank])
+
+          const filteredSorted = useMemo(() => filteredAll.filter(card => card.level === activeLevel), [filteredAll, activeLevel])
+          const sortedAll = useMemo(() => sortedCardsAll.filter(card => card.level === activeLevel), [sortedCardsAll, activeLevel])
 
           const inspiration = useMemo(() => {
             if (inspirationId === null) return null
@@ -1963,6 +2396,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             if (!Array.isArray(comboIds)) return null
             return comboIds.map(id => cards.find(card => card.id === id) || null)
           }, [cards, comboIds])
+          const bookCard = useMemo(() => cards.find(card => card.level === 'book') || null, [cards])
 
           const pool = activeFilters ? filteredSorted : sortedAll
           const maxUsedChapter = useMemo(() => globalMaxUsedChapter(cards), [cards])
@@ -1970,27 +2404,28 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             if (!avoidRecent) return pool
             return pool.filter(card => !isCardInCooling(card, maxUsedChapter, coolChapters))
           }, [pool, avoidRecent, maxUsedChapter, coolChapters])
+          const comboBasePool = activeFilters ? filteredAll : sortedCardsAll
+          const comboDrawPool = useMemo(() => {
+            if (!avoidRecent) return comboBasePool
+            return comboBasePool.filter(card => !isCardInCooling(card, maxUsedChapter, coolChapters))
+          }, [comboBasePool, avoidRecent, maxUsedChapter, coolChapters])
+          const comboPoolSize = useMemo(() => comboDrawPool.filter(card => (card.level === 'scene' || card.level === 'arc') && cardAppliesToStage(card, comboStage)).length, [comboDrawPool, comboStage])
           const randomDisabled = pool.length === 0 || busy || viewMode !== 'active'
+          const comboDisabled = busy || viewMode !== 'active' || !comboDrawPool.some(card => card.level === 'scene' || card.level === 'arc')
           const initialBlocked = cards.length === 0 && (loading || loadError !== null)
 
           const clearFilters = () => {
             setQuery('')
-            setTypeFilter('')
-            setTagFilter('')
+            setSelectedTags([])
             setStatusFilter('')
-            setLevelFilter('')
             setScopeFilter('')
             setUseFilter('')
             setRatingFilter('')
             setSortBy('updated')
           }
-          const toggleTypeFilter = key => {
-            const next = 't:' + key
-            setTypeFilter(previous => previous === next ? '' : next)
-          }
           const toggleTagFilter = tag => {
-            const next = 'g:' + tag
-            setTagFilter(previous => previous === next ? '' : next)
+            if (!TAG_VOCABULARY.includes(tag)) return
+            setSelectedTags(previous => previous.includes(tag) ? previous.filter(item => item !== tag) : previous.concat([tag]))
           }
           const toggleScopeFilter = scope => {
             setScopeFilter(previous => previous === scope ? '' : scope)
@@ -2014,27 +2449,31 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             scrollToTop()
           }
           const drawCombo = () => {
-            const currentPool = drawPool
-            if (currentPool.length === 0) {
+            const currentPool = comboDrawPool
+            if (!currentPool.some(card => card.level === 'scene' || card.level === 'arc')) {
               setNotice(t('draw.emptyPool'))
               return
             }
             setNotice(null)
             setInspirationId(null)
-            const first = pickComboSlot(currentPool, 0, [])
-            const second = pickComboSlot(currentPool, 1, first ? [first.id] : [])
-            const third = pickComboSlot(currentPool, 2, [first, second].filter(Boolean).map(c => c.id))
-            setComboIds([first, second, third].map(c => c ? c.id : ''))
+            const arc = pickComboSlot(currentPool, 0, comboStage, [])
+            const scenePool = currentPool.filter(card => card.level === 'scene')
+            const [conflict, character, hook] = pickSceneCombo(scenePool, comboStage, arc ? [arc.id] : [])
+            setComboIds([arc, conflict, character, hook].map(c => c ? c.id : ''))
             scrollToTop()
           }
           const swapComboSlot = index => {
-            if (!Array.isArray(comboIds) || drawPool.length === 0) return
-            const others = comboIds.filter((id, i) => i !== index)
-            const picked = pickComboSlot(drawPool, index, others)
+            if (!Array.isArray(comboIds) || comboDrawPool.length === 0) return
+            const others = comboIds.filter((id, i) => i !== index && id !== '')
+            const picked = pickComboSlot(comboDrawPool, index, comboStage, others)
             if (!picked) return
             const next = comboIds.slice()
             next[index] = picked.id
             setComboIds(next)
+          }
+          const changeComboStage = value => {
+            setComboStage(STORY_STAGES.includes(value) ? value : '开局')
+            setComboIds(null)
           }
           const startCreate = () => {
             setActionError(null)
@@ -2482,19 +2921,30 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           const handleCopyComboPlan = async () => {
             const list = Array.isArray(comboCards) ? comboCards : []
             const at = i => list[i] || null
-            const a = at(0)
-            const b = at(1)
-            const c = at(2)
+            const arc = at(0)
+            const conflict = at(1)
+            const character = at(2)
+            const hook = at(3)
+            if (!arc || !conflict || !character || !hook) {
+              setNotice(t('combo.needComplete'))
+              return
+            }
             const promptText = t('combo.prompt', {
-              t1: a ? a.title : '（从库里挑）',
-              id1: a ? a.id : '',
-              tech1: a ? (a.breakdown.technique || a.variation || a.title) : '',
-              t2: b ? b.title : '（从库里挑）',
-              id2: b ? b.id : '',
-              tech2: b ? (b.breakdown.technique || b.variation || b.title) : '',
-              t3: c ? c.title : '（从库里挑）',
-              id3: c ? c.id : '',
-              tech3: c ? (c.breakdown.technique || c.variation || c.title) : '',
+              stage: comboStage,
+              position: comboHookPosition,
+              bookLine: bookCard ? `${t('combo.bookConstraint')}：《${bookCard.title}》——${bookCard.breakdown.technique || bookCard.variation || bookCard.title}` : '',
+              arcTitle: arc.title,
+              arcId: arc.id,
+              arcTech: arc.breakdown.technique || arc.breakdown.goal || arc.variation || arc.title,
+              t1: conflict.title,
+              id1: conflict.id,
+              tech1: conflict.breakdown.technique || conflict.variation || conflict.title,
+              t2: character.title,
+              id2: character.id,
+              tech2: character.breakdown.technique || character.variation || character.title,
+              t3: hook.title,
+              id3: hook.id,
+              tech3: hook.breakdown.technique || hook.variation || hook.title,
             })
             const okCopy = await copyTextToClipboard(promptText)
             setNotice(okCopy ? t('inspiration.copiedPrompt') : promptText)
@@ -2566,7 +3016,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 key: 'tag-merge',
                 t,
                 cards,
-                tagCounts,
+                tagCounts: allTagCounts,
                 busy,
                 error: tagMergeError,
                 onCancel: () => { if (!busy) { setTagMergeOpen(false); setTagMergeError(null) } },
@@ -2599,7 +3049,6 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 initialCard: editing.card,
                 busy,
                 error: actionError,
-                typeOptions: typeCounts.map(([key]) => key).filter(key => key !== ''),
                 scopeOptions,
                 onCancel: cancelEdit,
                 onSubmit: saveCard,
@@ -2607,6 +3056,36 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             )
           }
 
+          const switchView = mode => {
+            const nextCards = rawCards.filter(card => {
+              if (mode === 'trash') return Boolean(card.deletedAt)
+              if (mode === 'archived') return !card.deletedAt && Boolean(card.archivedAt)
+              return !card.deletedAt && !card.archivedAt
+            })
+            if (!nextCards.some(card => card.level === activeLevel)) {
+              const nextLevel = LEVEL_TABS.find(level => nextCards.some(card => card.level === level))
+              if (nextLevel) setActiveLevel(nextLevel)
+            }
+            setViewMode(mode)
+            setConfirmingId(null)
+            setInspirationId(null)
+            setComboIds(null)
+          }
+          const managePanel = manageOpen
+            ? h('section', { className: 'nml-manage', 'aria-label': t('header.manage') },
+                h('div', { className: 'nml-manage-row' },
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || cards.length === 0, onClick: () => { setTagMergeError(null); setActionError(null); setTagMergeOpen(true) } }, t('header.tagMerge')),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || cards.length === 0, onClick: handleExportBackup }, t('header.backup')),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => { if (backupInputRef.current) backupInputRef.current.click() } }, t('header.restore')),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || loading, onClick: handleCreateFullBackup }, t('header.fullBackup')),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || loading, onClick: handleOpenRestore }, t('header.restorePanel')),
+                  h('input', { ref: backupInputRef, type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: handleRestoreFile })
+                ),
+                legacyTagStats.tags > 0
+                  ? h('p', { className: 'nml-hint' }, t('manage.legacyTags', { tags: legacyTagStats.tags, cards: legacyTagStats.cards }))
+                  : null
+              )
+            : null
           const header = h('header', { className: 'nml-header' },
             h('div', { className: 'nml-title-row' },
               h(NovelIcon, { size: 20 }),
@@ -2620,36 +3099,42 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || initialBlocked, onClick: startCreate }, t('header.add')),
               h('button', { type: 'button', className: 'nml-btn', disabled: loading || busy || importing, onClick: startImport }, t('header.import')),
               h('button', { type: 'button', className: 'nml-btn', disabled: randomDisabled, title: activeFilters ? t('inspiration.fromFiltered') : t('inspiration.fromAll'), onClick: drawInspiration }, t('header.random')),
-              h('button', { type: 'button', className: 'nml-btn', disabled: randomDisabled, title: t('combo.title'), onClick: drawCombo }, t('header.combo'))
+              h('button', { type: 'button', className: 'nml-btn', disabled: comboDisabled, title: t('combo.title'), onClick: drawCombo }, t('header.combo')),
+              h('button', { type: 'button', className: 'nml-btn', 'aria-expanded': manageOpen, onClick: () => setManageOpen(value => !value) }, t('header.manage')),
+              h('button', { type: 'button', className: 'nml-btn', disabled: loading || busy, onClick: refresh }, t('header.refresh'))
             ),
-            h('div', { className: 'nml-tools-row' },
+            managePanel,
+            h('div', { className: 'nml-view-tabs', role: 'tablist', 'aria-label': '素材状态' },
               ['active', 'archived', 'trash'].map(mode => h('button', {
-                key: 'view:' + mode,
+                key: 'view-tab:' + mode,
                 type: 'button',
-                className: 'nml-btn nml-btn-small' + (viewMode === mode ? ' nml-btn-primary' : ''),
-                'aria-pressed': viewMode === mode,
+                role: 'tab',
+                className: 'nml-view-tab',
+                'aria-selected': viewMode === mode,
                 disabled: busy,
-                onClick: () => { setViewMode(mode); setConfirmingId(null); setInspirationId(null); setComboIds(null) },
+                onClick: () => switchView(mode),
               }, t('view.' + mode)))
             ),
-            h('div', { className: 'nml-tools-row' },
-              h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || cards.length === 0, onClick: () => { setTagMergeError(null); setActionError(null); setTagMergeOpen(true) } }, t('header.tagMerge')),
-              h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || cards.length === 0, onClick: handleExportBackup }, t('header.backup')),
-              h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => { if (backupInputRef.current) backupInputRef.current.click() } }, t('header.restore')),
-              h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || loading, onClick: handleCreateFullBackup }, t('header.fullBackup')),
-              h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || loading, onClick: handleOpenRestore }, t('header.restorePanel')),
-              h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: loading || busy, onClick: refresh }, t('header.refresh')),
-              h('input', { ref: backupInputRef, type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: handleRestoreFile }),
-              h('label', { className: 'nml-cool', title: t('header.coolingHint') },
-                h('input', { type: 'checkbox', checked: avoidRecent, onChange: event => setAvoidRecent(event.target.checked) }),
-                h('span', null, t('header.coolAvoid'))
-              ),
-              h('select', { className: 'nml-select', style: { width: 'auto', padding: '2px 4px', fontSize: '11px' }, disabled: !avoidRecent, value: String(coolChapters), 'aria-label': t('header.coolAvoid'), onChange: event => setCoolChapters(Number(event.target.value) || 5) },
-                [3, 5, 10].map(n => h('option', { key: n, value: String(n) }, t('header.coolChapters', { n })))
-              )
+            h('div', { className: 'nml-level-tabs', role: 'tablist', 'aria-label': '素材层级' },
+              LEVEL_TABS.map(level => h('button', {
+                key: 'level-tab:' + level,
+                type: 'button',
+                role: 'tab',
+                'aria-selected': activeLevel === level,
+                className: 'nml-level-tab',
+                onClick: () => { setActiveLevel(level); setInspirationId(null); setComboIds(null); setConfirmingId(null) },
+              }, t('level.' + level), h('span', { className: 'nml-level-count' }, String(levelCounts[level] || 0))))
             )
           )
 
+          const chipTags = []
+          for (const tag of selectedTags) {
+            const found = tagCounts.find(([item]) => item === tag)
+            chipTags.push([tag, found ? found[1] : 0])
+          }
+          for (const pair of (tagPanelOpen ? tagCounts : tagCounts.slice(0, 8))) {
+            if (!chipTags.some(([tag]) => tag === pair[0])) chipTags.push(pair)
+          }
           const toolbar = h('div', { className: 'nml-toolbar' },
             h('input', {
               type: 'search',
@@ -2659,52 +3144,75 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               'aria-label': t('search.placeholder'),
               onChange: event => setQuery(event.target.value),
             }),
-            h('div', { className: 'nml-filters' },
-              h('select', { className: 'nml-select', value: typeFilter, 'aria-label': t('filter.type'), onChange: event => setTypeFilter(event.target.value) },
-                h('option', { value: '' }, t('filter.type')),
-                typeCounts.map(([key, count]) => h('option', { key: 'type:' + key, value: 't:' + key }, (key || t('filter.uncategorized')) + ' (' + count + ')'))
+            h('div', { className: 'nml-filter-line' },
+              h('div', { className: 'nml-filter-line-head' },
+                h('span', { className: 'nml-filter-label' }, t('filter.tagsLabel')),
+                tagCounts.length > 8
+                  ? h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-ghost', onClick: () => setTagPanelOpen(value => !value) }, t(tagPanelOpen ? 'filter.hideAllTags' : 'filter.showAllTags'))
+                  : null
               ),
-              h('select', { className: 'nml-select', value: tagFilter, 'aria-label': t('filter.tag'), onChange: event => setTagFilter(event.target.value) },
-                h('option', { value: '' }, t('filter.tag')),
-                tagCounts.map(([tag, count]) => h('option', { key: 'tag:' + tag, value: 'g:' + tag }, '#' + tag + ' (' + count + ')'))
-              ),
-              h('select', { className: 'nml-select', value: statusFilter, 'aria-label': t('filter.status'), onChange: event => setStatusFilter(event.target.value) },
-                h('option', { value: '' }, t('filter.status')),
-                STATUSES.map(status => h('option', { key: status, value: status }, t('status.' + status) + ' (' + statusCounts[status] + ')'))
-              ),
-              h('select', { className: 'nml-select', value: levelFilter, 'aria-label': t('filter.level'), onChange: event => setLevelFilter(event.target.value) },
-                h('option', { value: '' }, t('filter.level')),
-                LEVELS.map(level => h('option', { key: level, value: level }, t('level.' + level)))
-              ),
-              h('select', { className: 'nml-select', value: scopeFilter, 'aria-label': t('filter.scope'), onChange: event => setScopeFilter(event.target.value) },
-                h('option', { value: '' }, t('filter.scope')),
-                scopeOptions.map(scope => h('option', { key: 'scope:' + scope, value: scope }, scope))
-              ),
-              h('select', { className: 'nml-select', value: useFilter, 'aria-label': t('filter.useCount'), onChange: event => setUseFilter(event.target.value) },
-                h('option', { value: '' }, t('filter.useCount')),
-                h('option', { value: 'unused' }, t('useFilter.unused')),
-                h('option', { value: 'light' }, t('useFilter.light')),
-                h('option', { value: 'heavy' }, t('useFilter.heavy'))
-              ),
-              h('select', { className: 'nml-select', value: ratingFilter, 'aria-label': t('filter.rating'), onChange: event => setRatingFilter(event.target.value) },
-                h('option', { value: '' }, t('filter.rating')),
-                h('option', { value: 'unrated' }, t('filter.ratingUnrated')),
-                [1, 2, 3, 4, 5].map(n => h('option', { key: n, value: String(n) }, t('filter.ratingMin', { n })))
+              chipTags.length > 0
+                ? h('div', { className: 'nml-chip-row' }, chipTags.map(([tag, count]) => h('button', {
+                    key: 'tag-chip:' + tag,
+                    type: 'button',
+                    className: 'nml-chip',
+                    'aria-pressed': selectedTags.includes(tag),
+                    onClick: () => toggleTagFilter(tag),
+                  }, '#' + tag, h('span', { style: { opacity: .65 } }, ' ' + count))))
+                : null
+            ),
+            h('div', { className: 'nml-filter-line' },
+              h('div', { className: 'nml-status-line' },
+                h('div', { className: 'nml-seg' },
+                  [['', t('filter.statusAll')]].concat(STATUSES.map(status => [status, t('status.' + status)])).map(([value, label]) => h('button', {
+                    key: 'status:' + value,
+                    type: 'button',
+                    className: 'nml-seg-btn',
+                    'aria-pressed': statusFilter === value,
+                    onClick: () => setStatusFilter(value),
+                  }, label))
+                ),
+                h('div', { className: 'nml-cool', title: t('header.coolingHint') },
+                  h('label', { className: 'nml-cool-label' },
+                    h('input', { type: 'checkbox', checked: avoidRecent, onChange: event => setAvoidRecent(event.target.checked) }),
+                    h('span', null, t('header.coolAvoid'))
+                  ),
+                  h('select', { className: 'nml-select', disabled: !avoidRecent, value: String(coolChapters), 'aria-label': t('header.coolAvoid'), onChange: event => setCoolChapters(Number(event.target.value) || 5) },
+                    [3, 5, 10].map(n => h('option', { key: n, value: String(n) }, t('header.coolChapters', { n })))
+                  )
+                )
               )
             ),
-            h('div', { className: 'nml-tools-row' },
-              h('span', { className: 'nml-hint' }, t('filter.sort') || '排序'),
-              h('select', { className: 'nml-select', style: { flex: '1 1 auto', width: 'auto' }, value: sortBy, onChange: event => setSortBy(event.target.value), 'aria-label': '排序' },
-                h('option', { value: 'updated' }, t('sort.updated')),
-                h('option', { value: 'relevance' }, t('sort.relevance')),
-                h('option', { value: 'rating' }, t('sort.rating')),
-                h('option', { value: 'useDesc' }, t('sort.useDesc')),
-                h('option', { value: 'useAsc' }, t('sort.useAsc'))
+            h('details', { className: 'nml-more' },
+              h('summary', null, t('filter.more')),
+              h('div', { className: 'nml-more-body' },
+                h('select', { className: 'nml-select', value: scopeFilter, 'aria-label': t('filter.scope'), onChange: event => setScopeFilter(event.target.value) },
+                  h('option', { value: '' }, t('filter.scope')),
+                  scopeOptions.map(scope => h('option', { key: 'scope:' + scope, value: scope }, scope))
+                ),
+                h('select', { className: 'nml-select', value: useFilter, 'aria-label': t('filter.useCount'), onChange: event => setUseFilter(event.target.value) },
+                  h('option', { value: '' }, t('filter.useCount')),
+                  h('option', { value: 'unused' }, t('useFilter.unused')),
+                  h('option', { value: 'light' }, t('useFilter.light')),
+                  h('option', { value: 'heavy' }, t('useFilter.heavy'))
+                ),
+                h('select', { className: 'nml-select', value: ratingFilter, 'aria-label': t('filter.rating'), onChange: event => setRatingFilter(event.target.value) },
+                  h('option', { value: '' }, t('filter.rating')),
+                  h('option', { value: 'unrated' }, t('filter.ratingUnrated')),
+                  [1, 2, 3, 4, 5].map(n => h('option', { key: n, value: String(n) }, t('filter.ratingMin', { n })))
+                ),
+                h('select', { className: 'nml-select', value: sortBy, onChange: event => setSortBy(event.target.value), 'aria-label': t('filter.sort') || '排序' },
+                  h('option', { value: 'updated' }, t('sort.updated')),
+                  h('option', { value: 'relevance' }, t('sort.relevance')),
+                  h('option', { value: 'rating' }, t('sort.rating')),
+                  h('option', { value: 'useDesc' }, t('sort.useDesc')),
+                  h('option', { value: 'useAsc' }, t('sort.useAsc'))
+                )
               )
             ),
             activeFilters
               ? h('div', { className: 'nml-filter-note' },
-                  h('span', null, t('header.results', { shown: filteredSorted.length, total: cards.length })),
+                  h('span', null, t('header.results', { shown: filteredSorted.length, total: levelCards.length })),
                   h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-ghost', onClick: clearFilters }, t('filter.clear'))
                 )
               : null
@@ -2721,12 +3229,29 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               h('div', { className: 'nml-error', role: 'alert' }, loadError),
               h('button', { type: 'button', className: 'nml-btn', onClick: refresh }, t('error.retry'))
             )
+          } else if (viewMode !== 'active' && cards.length === 0) {
+            content = h('div', { className: 'nml-state' },
+              h('h3', { className: 'nml-state-title' }, t(viewMode === 'archived' ? 'empty.archivedTitle' : 'empty.trashTitle')),
+              h('button', { type: 'button', className: 'nml-btn', onClick: () => switchView('active') }, t('empty.backActive'))
+            )
           } else if (cards.length === 0) {
             content = h('div', { className: 'nml-state' },
               h('div', { className: 'nml-empty-icon' }, h(NovelIcon, { size: 44 })),
               h('h3', { className: 'nml-state-title' }, t('empty.title')),
               h('p', { className: 'nml-state-body' }, t('empty.body')),
               h('button', { type: 'button', className: 'nml-btn nml-btn-primary', onClick: startCreate }, t('empty.action'))
+            )
+          } else if (levelCards.length === 0) {
+            const levelTitle = viewMode === 'archived'
+              ? t('empty.levelArchivedTitle')
+              : viewMode === 'trash' ? t('empty.levelTrashTitle') : t('empty.levelTitle')
+            const levelBody = viewMode === 'active' ? t('empty.levelBody') : t('empty.levelBodyInactive')
+            content = h('div', { className: 'nml-state' },
+              h('h3', { className: 'nml-state-title' }, levelTitle),
+              h('p', { className: 'nml-state-body' }, levelBody),
+              viewMode === 'active'
+                ? h('button', { type: 'button', className: 'nml-btn', onClick: startCreate }, t('header.add'))
+                : h('button', { type: 'button', className: 'nml-btn', onClick: () => switchView('active') }, t('empty.backActive'))
             )
           } else if (filteredSorted.length === 0) {
             content = h('div', { className: 'nml-state' },
@@ -2742,11 +3267,11 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 t,
                 busy,
                 confirming: confirmingId === card.id,
+                activeTags: selectedTags,
                 onEdit: startEdit,
                 onRequestDelete: id => setConfirmingId(id),
                 onConfirmDelete: deleteCard,
                 onCancelDelete: () => setConfirmingId(null),
-                onTypeClick: toggleTypeFilter,
                 onTagClick: toggleTagFilter,
                 onScopeClick: toggleScopeFilter,
                 onRate: handleRate,
@@ -2784,9 +3309,14 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 ? h(ComboPanel, {
                     t,
                     slots: comboCards,
+                    bookCard,
+                    stage: comboStage,
+                    hookPosition: comboHookPosition,
                     busy,
-                    poolSize: drawPool.length,
-                    hintText: avoidRecent ? (t('header.coolAvoid') + ' ' + t('header.coolChapters', { n: coolChapters })) : (activeFilters ? t('inspiration.fromFiltered') : t('inspiration.fromAll')),
+                    poolSize: comboPoolSize,
+                    hintText: t('combo.fromStage', { stage: comboStage }) + (avoidRecent ? ' · ' + t('header.coolAvoid') + ' ' + t('header.coolChapters', { n: coolChapters }) : ''),
+                    onStageChange: changeComboStage,
+                    onHookPositionChange: setComboHookPosition,
                     onSwap: swapComboSlot,
                     onAgainAll: drawCombo,
                     onCopyAll: handleCopyComboPlan,
@@ -2796,17 +3326,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   })
                 : null,
               toolbar,
-              h(StatsPanel, {
-                t,
-                cards,
-                typeCounts,
-                tagCounts,
-                statusCounts,
-                typeFilter,
-                tagFilter,
-                onToggleType: toggleTypeFilter,
-                onToggleTag: toggleTagFilter,
-              }),
+              content,
               h(SourcesPanel, {
                 t,
                 sources,
@@ -2819,24 +3339,44 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 onCancelRemove: () => setConfirmingSourceId(null),
                 onTask: handleTaskAction,
               }),
-              content,
               file !== '' ? h('p', { className: 'nml-file-hint' }, t('header.fileHint', { file })) : null,
               docFile !== '' ? h('p', { className: 'nml-file-hint' }, t('header.docHint', { file: docFile })) : null
             )
           )
         }
 
-        const STUDIO_CHAR_FIELDS = [
-          ['aliases', '别名'], ['identity', '身份'], ['age', '年龄'], ['appearance', '外貌'], ['personality', '性格'], ['background', '背景经历'],
-          ['motivation', '行为动机'], ['coreDesire', '核心欲望'], ['weaknesses', '缺点与弱点'], ['speechHabits', '语言习惯'], ['neverDoes', '绝不会做的事'],
-          ['relationships', '人物关系'], ['arc', '成长弧线'], ['currentState', '当前状态'], ['knownInfo', '已知信息'], ['unknownInfo', '未知信息'],
-          ['firstAppearance', '首次登场章节'], ['lastAppearance', '最近出现章节'],
+        const DEFAULT_CHARACTER_RANKS = ['男主', '女主', '男二', '女二', '男三', '女三', '配角', '龙套']
+        const STUDIO_CHAR_GROUPS = [
+          { label: '基本信息', fields: [
+            ['gender', '性别'], ['aliases', '别名'], ['identity', '身份'], ['age', '年龄'], ['appearance', '外貌'], ['personality', '性格'],
+          ] },
+          { label: '更多信息（按需填写，日常文可留空）', collapsible: true, fields: [
+            ['species', '种族/物种'], ['faction', '阵营/所属'], ['pronoun', '代词/称呼'],
+          ] },
+          { label: '背景与动机', fields: [
+            ['background', '背景经历'], ['motivation', '行为动机'], ['coreDesire', '核心欲望'], ['weaknesses', '缺点与弱点'],
+          ] },
+          { label: '语言与表达', fields: [
+            ['speechHabits', '语言习惯'], ['speechVocabulary', '常用词汇与句式倾向'], ['speechLength', '说话长短、语气与称呼'],
+            ['speechUnderPressure', '激动/紧张/愤怒时的变化'], ['speechByRelationship', '面对不同角色的表达差异'],
+            ['speechFormality', '正式与私下场合的差异'], ['speechForbidden', '不符合角色性格的表达'],
+            ['subtext', '潜台词与言行不一致'], ['neverDoes', '绝不会做的事'],
+          ] },
+          { label: '关系与状态', fields: [
+            ['relationships', '角色关系'], ['arc', '成长弧线'], ['currentState', '当前状态'],
+            ['knownInfo', '已知信息'], ['unknownInfo', '未知信息'],
+            ['firstAppearance', '首次登场章节'], ['lastAppearance', '最近出现章节'],
+          ] },
         ]
+        const CHAR_FIELD_SUGGESTIONS = {
+          gender: ['男', '女', '其他', '无', '未定'],
+          species: ['人类', '动物', '妖', '神', '鬼', '机械', 'AI', '器灵'],
+          pronoun: ['他', '她', '它', 'TA', '牠', '祂'],
+        }
         const STUDIO_CHAPTER_FIELDS = [
-          ['goal', '章节目标'], ['pov', '主视角人物'], ['conflict', '核心冲突'], ['plot', '情节推进'], ['relationshipChange', '人物关系变化'],
+          ['goal', '章节目标'], ['pov', '主视角角色'], ['conflict', '核心冲突'], ['plot', '情节推进'], ['relationshipChange', '角色关系变化'],
           ['emotionalBeat', '情绪节拍'], ['informationReveal', '信息揭露'], ['foreshadowing', '伏笔安排'], ['hook', '章末钩子'], ['relatedCards', '关联素材'],
         ]
-        const STUDIO_TECH_FIELDS = [['适用场景', '适用场景'], ['方法步骤', '方法步骤'], ['示例', '示例'], ['不适用与风险', '不适用与风险'], ['自己的变式', '自己的变式']]
         const StyleCenter = ({ projectId, chapters, callChecked, setError, setNotice }) => {
           const [center, setCenter] = useState({ profile: null, voices: [], rules: [], editCandidates: [], drift: null, detectorSettings: {} })
           const [loading, setLoading] = useState(true)
@@ -2942,8 +3482,8 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           const statusLabel = { pending: '待确认候选', active: '已启用', disabled: '已停用', revoked: '已撤销' }
           const drift = center.drift
           return h(Fragment, null,
-            h('h3', { className: 'nml-section-title' }, '文风学习中心（本地统计；不调用模型，不把统计当硬模板）'),
-            h('p', { className: 'nml-hint' }, '档案只从作者验收稿件与有权使用的参考材料提炼抽象技法，不保存参考全文，不复制独特表达、剧情或人物。作者修改学习只认工作台验收时相对 AI 稿的真实人工差异；AI 自动修改不会当作作者偏好。'),
+            h('p', { className: 'nml-hint' }, '本地统计；不调用模型，不把统计当硬模板。'),
+            h('p', { className: 'nml-hint' }, '档案只从作者验收稿件与有权使用的参考材料提炼抽象技法，不保存参考全文，不复制独特表达、剧情或角色。作者修改学习只认工作台验收时相对 AI 稿的真实人工差异；AI 自动修改不会当作作者偏好。'),
             h('h3', { className: 'nml-section-title' }, '一、文风档案（客观统计与主观偏好分开）'),
             h('div', { className: 'nml-card-actions' },
               h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: !!busyKey, onClick: generateProfile }, busyKey === 'profile' ? '正在本地统计…' : '从已验收稿件生成 / 刷新文风档案')
@@ -2971,16 +3511,16 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             ),
             h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn', disabled: !!busyKey, onClick: saveSubjective }, busyKey === 'subjective' ? '保存中…' : '保存主观偏好')),
 
-            h('h3', { className: 'nml-section-title' }, '二、人物声线档案（保存在 02_characters/ 人物卡）'),
+            h('h3', { className: 'nml-section-title' }, '二、角色声线档案（保存在 02_characters/ 角色卡）'),
             (center.voices || []).length > 0 ? center.voices.map(voice => {
               const fields = isRecord(voice.fields) ? Object.entries(voice.fields).filter(([, value]) => String(value || '').trim()) : []
               const missing = Array.isArray(voice.completeness?.missing) ? voice.completeness.missing : []
               return h('div', { key: 'voice-' + voice.id, className: 'nml-source-item' },
                 h('strong', null, voice.name || voice.id),
                 h('span', { className: 'nml-source-meta' }, missing.length ? `声线资料待补：${missing.join('、')}` : '声线资料完整'),
-                fields.length ? fields.map(([key, value]) => h('div', { key, className: 'nml-hint' }, `${key}：${String(value).slice(0, 400)}`)) : h('div', { className: 'nml-hint' }, '尚未填写语言习惯或声线细分字段；可到「人物」页补充。已有声线资料时不会另启独立声线采集角色。')
+                fields.length ? fields.map(([key, value]) => h('div', { key, className: 'nml-hint' }, `${key}：${String(value).slice(0, 400)}`)) : h('div', { className: 'nml-hint' }, '尚未填写语言习惯或声线细分字段；可到「角色」页补充。已有声线资料时不会另启独立声线采集角色。')
               )
-            }) : h('p', { className: 'nml-hint' }, '还没有人物卡。'),
+            }) : h('p', { className: 'nml-hint' }, '还没有角色卡。'),
 
             h('h3', { className: 'nml-section-title' }, '三、作者修改学习与候选偏好（未确认不生效）'),
             (center.editCandidates || []).length > 0 ? h('div', { className: 'nml-form-grid' },
@@ -3036,10 +3576,67 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           )
         }
 
+        const STUDIO_GROUPS = [
+          { key: 'home', label: '概览', tabs: [['overview', '项目概览'], ['skills', 'Skill 绑定']] },
+          { key: 'story', label: '故事', tabs: [['premise', '故事内核'], ['outline', '大纲'], ['characters', '角色'], ['world', '世界观']] },
+          { key: 'writing', label: '写作', tabs: [['workbench', '创作工作台'], ['drafts', '正文版本'], ['review', '审稿与审计']] },
+          { key: 'data', label: '资料', tabs: [['memory', '记忆与伏笔'], ['recommend', '智能素材'], ['style', '文风学习']] },
+          { key: 'insights', label: '分析', tabs: [['dashboard', '看板'], ['analysis', '分析与导出']] },
+        ]
+        const STUDIO_TAB_KEYS = STUDIO_GROUPS.flatMap(group => group.tabs.map(([key]) => key))
+        const STUDIO_TAB_LABELS = Object.fromEntries(STUDIO_GROUPS.flatMap(group => group.tabs))
+        const STUDIO_PREFS_KEY = 'dsh-plugin-moxia:studio-prefs'
+
+        function readStudioPrefs() {
+          const empty = { recent: {}, lastProjectId: '', tabs: {} }
+          try {
+            if (typeof window === 'undefined' || !window.localStorage) return empty
+            const raw = window.localStorage.getItem(STUDIO_PREFS_KEY)
+            if (!raw) return empty
+            const value = JSON.parse(raw)
+            return {
+              recent: isRecord(value?.recent) ? value.recent : {},
+              lastProjectId: typeof value?.lastProjectId === 'string' ? value.lastProjectId : '',
+              tabs: isRecord(value?.tabs) ? value.tabs : {},
+            }
+          } catch { return empty }
+        }
+
+        function writeStudioPrefs(value) {
+          try {
+            if (typeof window !== 'undefined' && window.localStorage) window.localStorage.setItem(STUDIO_PREFS_KEY, JSON.stringify(value))
+          } catch {}
+        }
+
+        function sortStudioProjects(list, recent) {
+          const openedAt = item => Number(recent && recent[item.id]) || 0
+          const timeOf = item => {
+            const parsed = Date.parse(item?.updatedAt || item?.createdAt || '')
+            return Number.isFinite(parsed) ? parsed : 0
+          }
+          return [...(list || [])].sort((a, b) => {
+            const byOpened = openedAt(b) - openedAt(a)
+            if (byOpened !== 0) return byOpened
+            const byTime = timeOf(b) - timeOf(a)
+            if (byTime !== 0) return byTime
+            return String(a.title || a.id).localeCompare(String(b.title || b.id), 'zh-CN')
+          })
+        }
+
+        function formatStudioDate(value) {
+          const date = new Date(value || '')
+          if (!value || Number.isNaN(date.getTime())) return ''
+          const pad = number => String(number).padStart(2, '0')
+          return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+        }
+
         const StudioBody = ({ sessionId, t: tt }) => {
           const [projects, setProjects] = useState([])
           const [projectId, setProjectId] = useState('')
-          const [data, setData] = useState({ project: null, outline: null, memory: null, characters: [], world: null, skills: null, techniques: [] })
+          const [view, setView] = useState('library')
+          const [prefs, setPrefs] = useState(readStudioPrefs)
+          const [showCreate, setShowCreate] = useState(false)
+          const [data, setData] = useState({ project: null, outline: null, memory: null, characters: [], world: null, skills: null })
           const [tab, setTab] = useState('overview')
           const [busy, setBusy] = useState(false)
           const [error, setError] = useState('')
@@ -3057,7 +3654,16 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           const [dashboard, setDashboard] = useState(null)
           const [analysis, setAnalysis] = useState({ result: null })
           const [exportState, setExportState] = useState({ format: 'markdown', volume: '', chapter: '', includeUnfinalized: false, author: '', result: null })
+          const [outlineQuery, setOutlineQuery] = useState('')
           const loadedRef = useRef('')
+          const orderedProjects = useMemo(() => sortStudioProjects(projects, prefs.recent), [projects, prefs.recent])
+          const projectReady = Boolean(data.project && data.outline)
+          const activeGroup = STUDIO_GROUPS.find(group => group.tabs.some(([key]) => key === tab)) || STUDIO_GROUPS[0]
+          const updatePrefs = updater => setPrefs(previous => {
+            const next = updater(previous)
+            if (next !== previous) writeStudioPrefs(next)
+            return next
+          })
 
           const callChecked = async (endpoint, payload) => {
             const result = await call(endpoint, { sessionId, ...payload })
@@ -3072,7 +3678,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
 
           const loadAll = async pid => {
             if (!pid) {
-              setData({ project: null, outline: null, memory: null, characters: [], world: null, skills: null, techniques: data.techniques || [] })
+              setData({ project: null, outline: null, memory: null, characters: [], world: null, skills: null })
               return
             }
             setBusy(true)
@@ -3093,6 +3699,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               if (loadedRef.current !== pid) {
                 loadedRef.current = pid
                 setEditor({})
+                setOutlineQuery('')
                 setSearch({ query: '', emotion: '', result: null, context: null })
                 setWorkbench(null)
                 setWbFinalText('')
@@ -3109,7 +3716,6 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   stateChapter: (o.chapters || []).slice(-1)[0]?.id || '',
                   summaryScope: 'book', summaryVolume: (o.volumes || [])[0]?.id || '', summaryChapter: (o.chapters || []).slice(-1)[0]?.id || '',
                   summaryText: m.bookSummary || '', summaryEvents: '', summaryConflicts: '', summaryCharacters: '',
-                  techQuery: '',
                   wbChapter: (o.chapters || []).slice(-1)[0]?.id || '', wbGoals: '', wbConstraints: '', wbMode: 'fast',
                   wbPlanType: 'chapter', wbPlanInstructions: '',
                   auditChapter: (o.chapters || []).filter(ch => ch.status === '已定稿').slice(-1)[0]?.id || '',
@@ -3127,30 +3733,90 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             }
           }
 
-          const loadProjects = async preferId => {
+          const loadProjectsList = async () => {
             setBusy(true)
             setError('')
             try {
               const value = await callChecked('projectsList', {})
               const list = value.projects || []
               setProjects(list)
-              const nextId = preferId || (list.some(item => item.id === projectId) ? projectId : list[0]?.id) || ''
-              setProjectId(nextId)
-              if (nextId) await loadAll(nextId)
-              else { setData({ project: null, outline: null, memory: null, characters: [], world: null, skills: null, techniques: data.techniques || [] }); setBusy(false) }
+              return list
             } catch (err) {
               setError(errorText(err, tt('error.unknown')))
+              return null
+            } finally {
               setBusy(false)
             }
           }
 
-          useEffect(() => { loadProjects() }, [sessionId])
+          const enterProject = async (id, preferredTab) => {
+            if (!id) return
+            const savedTab = prefs.tabs[id] && prefs.tabs[id].tab
+            const nextTab = STUDIO_TAB_KEYS.includes(preferredTab) ? preferredTab : (STUDIO_TAB_KEYS.includes(savedTab) ? savedTab : 'overview')
+            const group = STUDIO_GROUPS.find(item => item.tabs.some(([key]) => key === nextTab))
+            setView('project')
+            setProjectId(id)
+            setTab(nextTab)
+            setEditor({})
+            setError('')
+            setData(previous => ({ ...previous, project: null, outline: null, memory: null, characters: [], world: null }))
+            updatePrefs(previous => {
+              const tabState = previous.tabs[id] || {}
+              return {
+                ...previous,
+                lastProjectId: id,
+                recent: { ...previous.recent, [id]: Date.now() },
+                tabs: { ...previous.tabs, [id]: { ...tabState, tab: nextTab, byGroup: { ...(tabState.byGroup || {}), ...(group ? { [group.key]: nextTab } : {}) } } },
+              }
+            })
+            await loadAll(id)
+          }
+
+          const openLibrary = async () => {
+            setView('library')
+            setProjectId('')
+            loadedRef.current = ''
+            setData(previous => ({ ...previous, project: null, outline: null, memory: null, characters: [], world: null }))
+            setEditor({})
+            setError('')
+            setNotice('')
+            setForm(previous => ({ ...previous, newDir: '', newTitle: '', newGenre: '', newAdopt: false }))
+            await loadProjectsList()
+          }
+
+          const refreshProjects = async () => {
+            if (view === 'project' && projectId) {
+              await loadProjectsList()
+              await loadAll(projectId)
+            } else {
+              await loadProjectsList()
+            }
+          }
+
+          const goGroup = groupKey => {
+            const group = STUDIO_GROUPS.find(item => item.key === groupKey)
+            if (!group) return
+            const saved = prefs.tabs[projectId]?.byGroup?.[group.key]
+            const groupTabs = group.tabs.map(([key]) => key)
+            const nextTab = groupTabs.includes(saved) ? saved : group.tabs[0][0]
+            setTab(nextTab)
+            closeEditor()
+            setError('')
+          }
+
+          useEffect(() => { loadProjectsList() }, [sessionId])
           useEffect(() => {
-            if (tab !== 'techniques') return undefined
-            let alive = true
-            callChecked('techniquesList', {}).then(value => { if (alive) setData(previous => ({ ...previous, techniques: value.techniques || [] })) }).catch(err => { if (alive) setError(errorText(err, '')) })
-            return () => { alive = false }
-          }, [tab, sessionId])
+            if (view !== 'project' || !projectId || !STUDIO_TAB_KEYS.includes(tab)) return
+            const group = STUDIO_GROUPS.find(item => item.tabs.some(([key]) => key === tab))
+            updatePrefs(previous => {
+              const current = previous.tabs[projectId] || {}
+              if (current.tab === tab && (!group || current.byGroup?.[group.key] === tab)) return previous
+              return {
+                ...previous,
+                tabs: { ...previous.tabs, [projectId]: { ...current, tab, ...(group ? { byGroup: { ...(current.byGroup || {}), [group.key]: tab } } : {}) } },
+              }
+            })
+          }, [tab, view, projectId])
 
           const loadWbFor = async (chapterId, runId) => {
             if (!chapterId) return
@@ -3194,13 +3860,14 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
           }
           useEffect(() => {
-            if (tab === 'workbench' && projectId && data.outline) {
+            if (view !== 'project' || !projectId || !projectReady) return
+            if (tab === 'workbench' && data.outline) {
               const cid = form.wbChapter || (data.outline.chapters || []).slice(-1)[0]?.id || ''
               if (cid) loadWbFor(cid)
             }
-            if (tab === 'review' && projectId) refreshReviewCenter()
-            if (tab === 'dashboard' && projectId) loadDashboard()
-          }, [tab, projectId])
+            if (tab === 'review') refreshReviewCenter()
+            if (tab === 'dashboard') loadDashboard()
+          }, [tab, projectId, projectReady])
           // Poll only while a real model call or async memory job is active.
           // Polling reads run.json via workbenchGet without touching the
           // author's acceptance textarea or flipping the global busy flag.
@@ -3236,7 +3903,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             try {
               const value = await callChecked(endpoint, { projectId, ...payload })
               if (message) setNotice(message)
-              if (endpoint !== 'techniqueSave' && endpoint !== 'techniqueDelete') await loadAll(projectId)
+              await loadAll(projectId)
               return value
             } catch (err) {
               setError(errorText(err, tt('error.unknown')))
@@ -3267,9 +3934,21 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             setBusy(true); setError(''); setNotice('')
             try {
               const created = await callChecked('projectCreate', { name: form.newDir.trim(), title: form.newTitle.trim(), genre: form.newGenre || '', adopt: form.newAdopt === true })
-              setNotice('已创建/初始化作品：' + created.title)
-              await loadProjects(created.id)
+              const value = await callChecked('projectsList', {})
+              setProjects(value.projects || [])
+              setShowCreate(false)
+              setView('project')
+              setProjectId(created.id)
               setTab('overview')
+              setEditor({})
+              updatePrefs(previous => ({
+                ...previous,
+                lastProjectId: created.id,
+                recent: { ...previous.recent, [created.id]: Date.now() },
+                tabs: { ...previous.tabs, [created.id]: { tab: 'overview', byGroup: { home: 'overview' } } },
+              }))
+              setNotice('已创建/初始化作品：' + created.title)
+              await loadAll(created.id)
             } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
           }
 
@@ -3279,27 +3958,71 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           const textArea = (value, onChange, rows = 5, maxLength = 50000) => h('textarea', { className: 'nml-textarea', rows, value: value || '', maxLength, onChange: event => onChange(event.target.value) })
           const select = (value, onChange, options) => h('select', { className: 'nml-select', value: value || '', onChange: event => onChange(event.target.value) }, options.map(option => h('option', { key: option[0], value: option[0] }, option[1])))
 
-          let body
-          if (!data.project) {
-            body = h('div', { className: 'nml-state' },
-              h('h3', { className: 'nml-state-title' }, '还没有可管理的作品'),
-              h('p', { className: 'nml-state-body' }, '新建一个作品会初始化 Chuangzuo.md 规定的 00_premise.md、01_world.md、02_characters/、03_outline/、04_state/、05_drafts/ 等文件。已有 Chuangzuo 作品目录可勾选“接管已有目录”。'),
-              h('div', { className: 'nml-state-body' },
-                field('作品目录名（工作区内的文件夹）', textInput(form.newDir, value => setField('newDir', value), '例如：小说1 / 我的新书')),
-                field('书名', textInput(form.newTitle, value => setField('newTitle', value), '作品书名')),
-                field('题材（可选）', textInput(form.newGenre, value => setField('newGenre', value), '例如：古言 / 现言 / 玄幻')),
-                h('label', { className: 'nml-check' }, h('input', { type: 'checkbox', checked: form.newAdopt === true, onChange: event => setField('newAdopt', event.target.checked) }), h('span', null, '接管/初始化已有兼容目录（不覆盖已有文件）')),
-                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: createNewProject }, busy ? tt('loading') : '创建/初始化作品'))
-              )
+          const renderLibrary = () => {
+            const last = orderedProjects.find(item => item.id === prefs.lastProjectId) || null
+            const statusLabels = { planning: '规划中', writing: '写作中', paused: '暂停', completed: '已完成' }
+            const createForm = (showCreate || (orderedProjects.length === 0 && !busy)) ? h('div', { className: 'nml-create-card' },
+              h('h3', { className: 'nml-section-title' }, '新建作品'),
+              h('p', { className: 'nml-hint' }, '会初始化 00_premise.md、01_world.md、02_characters/、03_outline/、04_state/、05_drafts/ 等文件；已有兼容目录可勾选“接管”。'),
+              field('作品目录名（工作区内的文件夹）', textInput(form.newDir, value => setField('newDir', value), '例如：小说1 / 我的新书')),
+              field('书名', textInput(form.newTitle, value => setField('newTitle', value), '作品书名')),
+              field('题材（可选）', textInput(form.newGenre, value => setField('newGenre', value), '例如：古言 / 现言 / 玄幻')),
+              h('label', { className: 'nml-check' }, h('input', { type: 'checkbox', checked: form.newAdopt === true, onChange: event => setField('newAdopt', event.target.checked) }), h('span', null, '接管/初始化已有兼容目录（不覆盖已有文件）')),
+              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: createNewProject }, busy ? tt('loading') : '创建并进入作品'))
+            ) : null
+            return h('div', { className: 'nml-library' },
+              h('div', { className: 'nml-library-head' },
+                h('div', null,
+                  h('h3', { className: 'nml-library-title' }, '我的作品'),
+                  h('p', { className: 'nml-hint' }, '先选作品，再进入它的大纲、角色、正文与记忆。')
+                ),
+                orderedProjects.length > 0 ? h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => setShowCreate(previous => !previous) }, showCreate ? '收起新建' : '新建作品') : null
+              ),
+              last ? h('button', { type: 'button', className: 'nml-continue', disabled: busy, onClick: () => enterProject(last.id) },
+                h('span', { className: 'nml-continue-label' }, '继续上次'),
+                h('strong', null, last.title),
+                h('span', { className: 'nml-continue-meta' }, '进入 →')
+              ) : null,
+              createForm,
+              orderedProjects.length > 0 ? h('div', { className: 'nml-project-list' }, orderedProjects.map(item => {
+                const progress = item.progress || {}
+                return h('button', { key: 'project-' + item.id, type: 'button', className: 'nml-project-card', disabled: busy, onClick: () => enterProject(item.id) },
+                  h('span', { className: 'nml-project-card-top' },
+                    h('strong', { className: 'nml-project-name' }, item.title),
+                    h('span', { className: 'nml-badge' }, statusLabels[item.status] || item.status || '规划中')
+                  ),
+                  h('span', { className: 'nml-project-meta' }, [item.genre, item.directory].filter(Boolean).join(' · ')),
+                  h('span', { className: 'nml-project-stats' }, `${progress.chapters || 0} 章 · ${progress.totalWords || 0} 字 · ${progress.draftVersions || 0} 个版本`),
+                  h('span', { className: 'nml-project-card-foot' },
+                    h('span', { className: 'nml-hint' }, item.id === prefs.lastProjectId ? '上次打开' : (formatStudioDate(item.updatedAt || item.createdAt) ? '更新于 ' + formatStudioDate(item.updatedAt || item.createdAt) : '')),
+                    h('span', { className: 'nml-project-enter' }, '进入 →')
+                  )
+                )
+              })) : null
             )
-          } else {
+          }
+
+          let body
+          if (view === 'project' && data.project) {
             const project = data.project
             const outline = data.outline || { book: { sections: [] }, volumes: [], chapters: [], scenes: [] }
             const memory = data.memory || { foreshadowing: [], timeline: [], pendingProposals: [], foreshadowingWarnings: [], characterStates: [] }
             const chapterOptions = [['', '（不指定章节）'], ...(outline.chapters || []).map(ch => [ch.id, `${ch.id} ${ch.title} · ${ch.status}`])]
             const volumeOptions = [['', '（不指定卷）'], ...(outline.volumes || []).map(v => [v.id, `${v.id} ${v.title}`])]
-            const renderOverview = () => h(Fragment, null,
-              h('div', { className: 'nml-notice' }, `进度：${project.progress.chapters} 章 · ${project.progress.totalWords} 字 · ${project.progress.draftVersions} 个草稿版本`),
+            const renderOverview = () => {
+              const chapters = outline.chapters || []
+              const pending = chapters.find(chapter => chapter.status !== '已定稿') || null
+              const nextStep = !chapters.length
+                ? { text: '还没有章纲，先到大纲写下第一章的章纲。', label: '去写大纲', tab: 'outline' }
+                : pending
+                  ? { text: `下一章：${pending.id} ${pending.title || ''}（${pending.status || '待写作'}）`, label: '去创作工作台', tab: 'workbench' }
+                  : { text: '已有章纲都已定稿，可以复盘或导出。', label: '分析与导出', tab: 'analysis' }
+              return h(Fragment, null,
+                h('div', { className: 'nml-next-step' },
+                  h('div', { className: 'nml-next-copy' }, h('strong', null, '下一步'), h('span', null, nextStep.text)),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-primary nml-btn-small', disabled: busy, onClick: () => { setTab(nextStep.tab); closeEditor(); setError('') } }, nextStep.label)
+                ),
+                h('div', { className: 'nml-notice' }, `进度：${project.progress.chapters} 章 · ${project.progress.totalWords} 字 · ${project.progress.draftVersions} 个草稿版本`),
               h('h3', { className: 'nml-section-title' }, '作品信息'),
               field('书名', textInput(form.title !== undefined ? form.title : project.title, value => setField('title', value))),
               h('div', { className: 'nml-form-grid' },
@@ -3311,102 +4034,424 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               h('div', { className: 'nml-card-actions' },
                 h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => mutate('projectUpdate', { patch: { title: form.title !== undefined ? form.title : project.title, genre: form.genre !== undefined ? form.genre : project.genre, status: form.status !== undefined ? form.status : project.status, preferences: form.preferences !== undefined ? form.preferences : project.preferences, intro: form.intro !== undefined ? form.intro : project.intro } }, '作品信息已保存（含 00_premise.md 的一句话核心）') }, '保存作品信息')
               ),
-              h('h3', { className: 'nml-section-title' }, '00_premise.md（故事内核，由作者确认）'),
-              textArea(form.premise || '', value => setField('premise', value), 14, 50000),
-              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: () => mutate('projectDocumentSave', { key: 'premise', content: form.premise || '' }, '故事内核已保存') }, '保存故事内核')),
-              h('h3', { className: 'nml-section-title' }, '新建另一个作品'),
-              h('div', { className: 'nml-form-grid' },
-                field('目录名', textInput(form.newDir, value => setField('newDir', value), '工作区内的新文件夹或空目录名')),
-                field('书名', textInput(form.newTitle, value => setField('newTitle', value)))
-              ),
-              field('题材', textInput(form.newGenre, value => setField('newGenre', value))),
-              h('label', { className: 'nml-check' }, h('input', { type: 'checkbox', checked: form.newAdopt === true, onChange: event => setField('newAdopt', event.target.checked) }), h('span', null, '接管已有 Chuangzuo 兼容目录（不会覆盖已有内容）')),
-              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: createNewProject }, '创建/初始化作品'))
             )
-            const renderCharacters = () => h(Fragment, null,
-              h('div', { className: 'nml-tools-row' },
-                h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => setEditor({ kind: 'character', id: '', name: '', fields: {} }) }, '新建人物'),
-                (data.characters || []).map(character => h('button', { key: character.id, type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'character', id: character.id, name: character.name, fields: character.fields || {} }) }, character.name))
-              ),
-              editor.kind === 'character'
-                ? h(Fragment, null,
-                    field('姓名', textInput(editor.name, value => setEditor(previous => ({ ...previous, name: value })))),
-                    (editor.fields && Object.keys(editor.fields).length > 0 ? [] : []),
-                    STUDIO_CHAR_FIELDS.map(([key, label]) => field(label, textArea(editor.fields?.[key] || '', value => setEditor(previous => ({ ...previous, fields: { ...(previous.fields || {}), [key]: value } })), key === 'appearance' || key === 'speechHabits' || key === 'neverDoes' ? 2 : 3))),
-                    h('p', { className: 'nml-hint' }, '强制保留：语言习惯、绝不会做的事。当前状态与详细状态账本以 04_state/characters_state.md 为权威，可在「记忆与伏笔」更新。'),
-                    h('div', { className: 'nml-card-actions' },
-                      h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !editor.name || !String(editor.name).trim(), onClick: async () => { const res = await mutate('characterSave', { character: { id: editor.id || undefined, name: editor.name, fields: editor.fields || {} } }, '人物档案已保存'); if (res && res.character) setEditor(previous => ({ ...previous, id: res.character.id, name: res.character.name, fields: res.character.fields || {} })) } }, '保存人物档案'),
-                      h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭编辑')
+            }
+            const renderPremise = () => h(Fragment, null,
+              h('p', { className: 'nml-hint' }, '00_premise.md · 由作者确认。故事内核是整本书的锚点；这里由你确认和保存，AI 只能提议。'),
+              textArea(form.premise || '', value => setField('premise', value), 16, 50000),
+              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => mutate('projectDocumentSave', { key: 'premise', content: form.premise || '' }, '故事内核已保存') }, '保存故事内核'))
+            )
+            const renderCharacters = () => {
+              const characters = data.characters || []
+              const projectRanks = Array.isArray(data.project?.characterRanks) && data.project.characterRanks.length > 0
+                ? data.project.characterRanks.filter((rank, index, list) => typeof rank === 'string' && rank.trim() !== '' && list.indexOf(rank) === index)
+                : DEFAULT_CHARACTER_RANKS.slice()
+              const usedRanks = {}
+              for (const character of characters) {
+                const rank = String(character.fields?.roleRank || '').trim()
+                if (rank !== '') usedRanks[rank] = (usedRanks[rank] || 0) + 1
+              }
+              const rankOrder = rank => rank === '' ? 2000 : (projectRanks.includes(rank) ? projectRanks.indexOf(rank) : 1000)
+              const sortedCharacters = characters.slice().sort((left, right) => {
+                const a = String(left.fields?.roleRank || '').trim()
+                const b = String(right.fields?.roleRank || '').trim()
+                return rankOrder(a) - rankOrder(b) || String(left.name || '').localeCompare(String(right.name || ''), 'zh-CN')
+              })
+              const rankTier = rank => {
+                if (rank === '') return 'unrated'
+                const index = projectRanks.indexOf(rank)
+                if (index < 0) return '2'
+                if (index < 2) return '0'
+                if (index < 4) return '1'
+                if (index === projectRanks.length - 1) return '3'
+                return '2'
+              }
+              const renderRankEditor = () => {
+                const ranks = Array.isArray(editor.ranks) ? editor.ranks : projectRanks.slice()
+                const moveRank = (index, delta) => setEditor(previous => {
+                  const current = Array.isArray(previous.ranks) ? previous.ranks.slice() : ranks.slice()
+                  const target = index + delta
+                  if (target < 0 || target >= current.length) return previous
+                  const [item] = current.splice(index, 1)
+                  current.splice(target, 0, item)
+                  return { ...previous, ranks: current }
+                })
+                const addRank = () => {
+                  const rank = String(form.newRank || '').trim()
+                  if (rank === '') return
+                  if (ranks.includes(rank)) { setError('这个角色地位已经存在。'); return }
+                  setError('')
+                  setEditor(previous => ({ ...previous, ranks: ranks.concat([rank]) }))
+                  setField('newRank', '')
+                }
+                return h('div', { className: 'nml-outline-item', style: { marginTop: '8px' } },
+                  h('h4', { className: 'nml-item-title', style: { marginBottom: '4px' } }, '调整角色地位顺序'),
+                  h('p', { className: 'nml-hint' }, '这里的顺序就是角色列表的排序。正在被角色使用的地位不能改名或删除，请先把这些角色改到其他地位。'),
+                  ranks.map((rank, index) => {
+                    const count = usedRanks[rank] || 0
+                    return h('div', { key: 'rank-row:' + index, className: 'nml-rank-row' },
+                      h('span', { className: 'nml-rank-order' }, String(index + 1)),
+                      h('input', {
+                        className: 'nml-input',
+                        type: 'text',
+                        value: rank,
+                        maxLength: 20,
+                        disabled: busy || count > 0,
+                        'aria-label': `第 ${index + 1} 个角色地位`,
+                        onChange: event => setEditor(previous => ({ ...previous, ranks: ranks.map((item, i) => i === index ? event.target.value : item) })),
+                      }),
+                      count > 0 ? h('span', { className: 'nml-badge' }, `使用中 ×${count}`) : null,
+                      h('div', { className: 'nml-rank-actions' },
+                        h('button', { type: 'button', className: 'nml-icon-btn', disabled: busy || index === 0, title: '上移', 'aria-label': '上移', onClick: () => moveRank(index, -1) }, '↑'),
+                        h('button', { type: 'button', className: 'nml-icon-btn', disabled: busy || index === ranks.length - 1, title: '下移', 'aria-label': '下移', onClick: () => moveRank(index, 1) }, '↓'),
+                        h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || count > 0, title: count > 0 ? '仍有角色使用，不能删除' : '删除', onClick: () => setEditor(previous => ({ ...previous, ranks: ranks.filter((item, i) => i !== index) })) }, '删除')
+                      )
                     )
-                  )
-                : (data.characters || []).length === 0 ? h('p', { className: 'nml-hint' }, '还没有人物卡。点击“新建人物”开始；大模型只能提议，正式档案由你保存。') : null
-            )
-            const renderWorld = () => h(Fragment, null,
-              h('p', { className: 'nml-hint' }, '世界观硬性规则等内容以 01_world.md 存储。锁定的核心设定不可被 AI 擅自修改；手动解锁或改动需你确认，所有变更都有事务日志和备份。'),
-              h('div', { className: 'nml-tools-row' }, textInput(form.newWorldTitle || '', value => setField('newWorldTitle', value), '新增自定义设定条目名'), h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || !String(form.newWorldTitle || '').trim(), onClick: async () => { const title = String(form.newWorldTitle || '').trim(); const res = await mutate('worldSectionSave', { section: { title, content: '' } }, '已新增设定条目'); if (res) { setField('newWorldTitle', ''); } } }, '新增条目')),
-              ((data.world && data.world.sections) || []).map(section => {
-                const key = 'world:' + section.title
-                const current = form[key] !== undefined ? form[key] : section.content
-                const locked = !!(form['worldLock:' + section.title] !== undefined ? form['worldLock:' + section.title] : section.locked)
-                return h('div', { key: 'world-' + section.title, style: { border: '1px solid var(--nml-border)', borderRadius: '8px', padding: '8px', marginBottom: '8px' } },
-                  h('div', { className: 'nml-source-head' },
-                    h('strong', null, section.title),
-                    h('span', { className: 'nml-badge' }, locked ? '🔒 核心设定（受保护）' : '普通设定')
+                  }),
+                  h('div', { className: 'nml-world-add' },
+                    h('input', { className: 'nml-input', type: 'text', value: form.newRank || '', maxLength: 20, placeholder: '新增角色地位，如 男配 / 特别出演', onChange: event => setField('newRank', event.target.value) }),
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || !String(form.newRank || '').trim(), onClick: addRank }, '添加地位')
                   ),
-                  textArea(current, value => setField(key, value), 2, 50000),
                   h('div', { className: 'nml-card-actions' },
-                    h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => { if (locked && current !== section.content && !window.confirm(`“${section.title}”是核心设定，确认要修改吗？`)) return; mutate('worldSectionSave', { section: { title: section.title, content: current, locked: locked, confirmLocked: true } }, `已保存：${section.title}`) } }, '保存条目'),
-                    h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => { if (locked && !window.confirm(`确认解除“${section.title}”的核心设定锁定吗？`)) return; mutate('worldSectionSave', { section: { title: section.title, content: current, locked: !locked, confirmLocked: true } }, locked ? '已解除锁定' : '已标记为核心设定（受保护）') } }, locked ? '解除锁定' : '标记为核心设定')
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: async () => {
+                      const cleaned = ranks.map(rank => String(rank || '').trim()).filter(Boolean)
+                      if (cleaned.length === 0) { setError('至少保留一个角色地位。'); return }
+                      const result = await mutate('projectUpdate', { patch: { characterRanks: cleaned } }, '角色地位顺序已保存')
+                      if (result) setEditor({})
+                    } }, '保存地位顺序'),
+                    h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭')
                   )
                 )
+              }
+              const renderCharacterEditor = () => {
+                const fields = editor.fields || {}
+                const setCharField = (key, value) => setEditor(previous => ({ ...previous, fields: { ...(previous.fields || {}), [key]: value } }))
+                const rankOptions = [['', '未定级'], ...projectRanks.map(rank => [rank, rank])]
+                const currentRank = String(fields.roleRank || '').trim()
+                if (currentRank !== '' && !projectRanks.includes(currentRank)) rankOptions.push([currentRank, currentRank + '（不在当前地位表）'])
+                const renderField = (key, label) => {
+                  const value = fields[key] || ''
+                  if (key === 'gender' || key === 'species' || key === 'pronoun') {
+                    return h(Fragment, { key }, field(label, h('input', {
+                      className: 'nml-input',
+                      type: 'text',
+                      value,
+                      maxLength: 80,
+                      list: 'nml-char-' + key + '-options',
+                      placeholder: key === 'gender' ? '可留空，如：男 / 女 / 无' : (key === 'species' ? '可留空，如：人类 / 妖 / AI' : '可留空，如：她 / 他 / TA'),
+                      onChange: event => setCharField(key, event.target.value),
+                    })))
+                  }
+                  if (key === 'faction' || key === 'aliases' || key === 'age') {
+                    return h(Fragment, { key }, field(label, h('input', { className: 'nml-input', type: 'text', value, maxLength: 200, onChange: event => setCharField(key, event.target.value) })))
+                  }
+                  return h(Fragment, { key }, field(label, textArea(value, next => setCharField(key, next), key === 'appearance' || key === 'speechHabits' || key === 'neverDoes' || key === 'identity' ? 2 : 3)))
+                }
+                return h('div', { className: 'nml-outline-item', style: { marginTop: '8px' } },
+                  h('h4', { className: 'nml-item-title', style: { marginBottom: '8px' } }, editor.id ? `编辑角色：${editor.name || ''}` : '新建角色'),
+                  h('div', { className: 'nml-form-grid' },
+                    field('姓名', textInput(editor.name, value => setEditor(previous => ({ ...previous, name: value })))),
+                    field('角色地位', select(fields.roleRank || '', value => setCharField('roleRank', value), rankOptions))
+                  ),
+                  h('p', { className: 'nml-hint' }, '只把生物或智慧体建为角色卡；普通物品、道具、地点、组织不建角色卡，请记到世界观的条目或记忆的物品台账里。'),
+                  STUDIO_CHAR_GROUPS.map(group => group.collapsible
+                    ? h('details', { key: group.label, className: 'nml-more', style: { marginTop: '8px' } },
+                        h('summary', null, group.label),
+                        h('div', { className: 'nml-more-body', style: { gridTemplateColumns: '1fr' } },
+                          group.fields.map(([key, label]) => renderField(key, label))
+                        )
+                      )
+                    : h(Fragment, { key: group.label },
+                        h('h5', { className: 'nml-form-section-title' }, group.label),
+                        group.fields.map(([key, label]) => renderField(key, label))
+                      )),
+                  ['gender', 'species', 'pronoun'].map(key => h('datalist', { id: 'nml-char-' + key + '-options', key }, (CHAR_FIELD_SUGGESTIONS[key] || []).map(value => h('option', { key: value, value })))),
+                  h('p', { className: 'nml-hint' }, '强制保留：语言习惯、绝不会做的事。当前状态与详细状态账本以 04_state/characters_state.md 为权威，可在「记忆与伏笔」更新。'),
+                  h('div', { className: 'nml-card-actions' },
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !editor.name || !String(editor.name).trim(), onClick: async () => { const res = await mutate('characterSave', { character: { id: editor.id || undefined, name: editor.name, fields: editor.fields || {} } }, '角色档案已保存'); if (res && res.character) setEditor(previous => ({ ...previous, id: res.character.id, name: res.character.name, fields: res.character.fields || {} })) } }, '保存角色档案'),
+                    h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭编辑')
+                  )
+                )
+              }
+              return h(Fragment, null,
+                h('div', { className: 'nml-page-head' },
+                  h('div', null,
+                    h('h3', { className: 'nml-page-title' }, '角色'),
+                    h('span', { className: 'nml-page-desc' }, characters.length > 0 ? `共 ${characters.length} 个角色` : '还没有角色卡')
+                  ),
+                  h('div', { className: 'nml-tools-row' },
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'ranks', ranks: projectRanks.slice() }) }, '调整地位顺序'),
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => setEditor({ kind: 'character', id: '', name: '', fields: {} }) }, '新建角色')
+                  )
+                ),
+                h('p', { className: 'nml-hint' }, '角色只包括生物或智慧体；普通物品、道具、地点、组织不建角色卡。性别、年龄、身份常驻显示；种族/物种、阵营/所属、代词/称呼填了才显示，日常文可以完全不填。'),
+                editor.kind === 'ranks' ? renderRankEditor() : null,
+                editor.kind === 'character' && !editor.id ? renderCharacterEditor() : null,
+                characters.length === 0
+                  ? h('p', { className: 'nml-hint' }, '还没有角色卡。点击“新建角色”开始；大模型只能提议，正式档案由你保存。')
+                  : h('div', { className: 'nml-character-list' }, sortedCharacters.map(character => {
+                      const fields = character.fields || {}
+                      const rank = String(fields.roleRank || '').trim()
+                      const metaLine = [['性别', fields.gender], ['种族', fields.species], ['年龄', fields.age]]
+                        .filter(([, value]) => value !== undefined && String(value).trim() !== '')
+                        .map(([label, value]) => `${label}：${String(value).trim()}`).join(' · ')
+                      const identityLine = String(fields.identity || '').trim() !== '' ? `身份：${String(fields.identity).trim()}` : ''
+                      const extraLine = [['阵营', fields.faction], ['别名', fields.aliases], ['首次登场', fields.firstAppearance]]
+                        .filter(([, value]) => value !== undefined && String(value).trim() !== '')
+                        .map(([label, value]) => `${label}：${String(value).trim()}`).join(' · ')
+                      const info = [metaLine, identityLine, extraLine].filter(line => line !== '')
+                      const editingThis = editor.kind === 'character' && editor.id === character.id
+                      return h('article', { key: character.id, className: 'nml-character-card' },
+                        h('div', { className: 'nml-character-head' },
+                          h('div', { className: 'nml-character-name-line' },
+                            h('strong', { className: 'nml-item-title' }, character.name),
+                            h('span', { className: 'nml-badge nml-rank-badge', 'data-tier': rankTier(rank) }, rank || '未定级')
+                          ),
+                          h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor(editingThis ? {} : { kind: 'character', id: character.id, name: character.name, fields: { ...fields } }) }, editingThis ? '收起编辑' : '编辑')
+                        ),
+                        editingThis
+                          ? renderCharacterEditor()
+                          : info.length > 0
+                            ? h('div', { className: 'nml-character-info' }, info.map(line => h('div', { key: line, className: 'nml-character-line', title: line }, line)))
+                            : h('p', { className: 'nml-hint', style: { marginTop: '4px' } }, '基本信息未填写')
+                      )
+                    }))
+              )
+            }
+            const renderWorld = () => {
+              const sections = (data.world && data.world.sections) || []
+              const suggestions = ['地理与地点', '历史背景', '社会制度', '势力与组织', '力量体系', '经济体系', '特殊能力', '重要物品', '术语表']
+              const isCore = section => section.title === '硬性规则' || section.locked === true
+              const coreSections = sections.filter(isCore)
+              const optionalFilled = sections.filter(section => !isCore(section) && String(form['world:' + section.title] !== undefined ? form['world:' + section.title] : (section.content || '')).trim() !== '')
+              const valueOf = section => form['world:' + section.title] !== undefined ? form['world:' + section.title] : (section.content || '')
+              const saveSection = async (title, content, locked, savedContent) => {
+                if (locked && content !== (savedContent || '') && !window.confirm(`“${title}”是核心设定，确认要修改吗？`)) return false
+                const result = await mutate('worldSectionSave', { section: { title, content, locked: locked === true, confirmLocked: true } }, `已保存：${title}`)
+                return Boolean(result)
+              }
+              const toggleLock = (title, content, locked) => {
+                if (locked && !window.confirm(`确认解除“${title}”的核心设定锁定吗？`)) return
+                mutate('worldSectionSave', { section: { title, content, locked: !locked, confirmLocked: true } }, locked ? '已解除锁定' : '已标记为核心设定（受保护）')
+              }
+              const renderWorldSectionBody = section => {
+                const current = valueOf(section)
+                const locked = section.locked === true
+                return h('div', { className: 'nml-world-item-body' },
+                  textArea(current, value => setField('world:' + section.title, value), section.title === '硬性规则' ? 4 : 2, 50000),
+                  h('div', { className: 'nml-card-actions' },
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => saveSection(section.title, current, locked, section.content) }, '保存条目'),
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => toggleLock(section.title, current, locked) }, locked ? '解除锁定' : '标记为核心设定')
+                  )
+                )
+              }
+              const openWorldEditor = title => {
+                const value = String(title || '').trim()
+                if (value === '') return
+                const existing = sections.find(section => section.title === value)
+                setEditor({ kind: 'world', title: value, content: existing ? (existing.content || '') : '', locked: existing ? existing.locked === true : false })
+                setField('newWorldTitle', '')
+              }
+              const renderOptional = section => {
+                const current = valueOf(section)
+                const preview = String(current || '').replace(/\s+/g, ' ').trim()
+                return h('details', { key: 'world-opt:' + section.title, className: 'nml-world-item' },
+                  h('summary', null,
+                    h('strong', { className: 'nml-item-title' }, section.title),
+                    section.locked === true ? h('span', { className: 'nml-badge' }, '🔒 核心设定（受保护）') : null,
+                    h('span', { className: 'nml-world-preview' }, preview),
+                    h('span', { className: 'nml-collapse-arrow', 'aria-hidden': true }, '▾')
+                  ),
+                  renderWorldSectionBody(section)
+                )
+              }
+              return h(Fragment, null,
+                h('div', { className: 'nml-page-head' },
+                  h('div', null,
+                    h('h3', { className: 'nml-page-title' }, '世界观'),
+                    h('span', { className: 'nml-page-desc' }, `已启用 ${coreSections.length + optionalFilled.length} 项设定`)
+                  )
+                ),
+                h('p', { className: 'nml-hint' }, '世界观以 01_world.md 存储。硬性规则始终显示并受保护；空的可选设定不占页面，需要时在下方添加。所有变更都有事务日志和备份。'),
+                coreSections.map(section => h('details', { key: 'world-core:' + section.title, className: 'nml-world-item', open: true },
+                  h('summary', null,
+                    h('strong', { className: 'nml-item-title' }, section.title),
+                    h('span', { className: 'nml-badge' }, '🔒 核心设定（受保护）'),
+                    h('span', { className: 'nml-collapse-meta' }, '始终启用'),
+                    h('span', { className: 'nml-collapse-arrow', 'aria-hidden': true }, '▾')
+                  ),
+                  renderWorldSectionBody(section)
+                )),
+                optionalFilled.length > 0
+                  ? h('div', { className: 'nml-section-head' }, h('h3', { className: 'nml-section-title' }, '扩展设定'))
+                  : null,
+                optionalFilled.map(renderOptional),
+                editor.kind === 'world'
+                  ? h('div', { className: 'nml-outline-item', style: { marginTop: '8px' } },
+                      h('h4', { className: 'nml-item-title', style: { marginBottom: '8px' } }, `添加设定：${editor.title}`),
+                      textArea(editor.content || '', value => setEditor(previous => ({ ...previous, content: value })), 3, 50000),
+                      h('div', { className: 'nml-card-actions' },
+                        h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: async () => {
+                          const title = String(editor.title || '').trim()
+                          if (title === '') return
+                          const target = sections.find(section => section.title === title)
+                          if (await saveSection(title, editor.content || '', target ? target.locked === true : false, target ? target.content : '')) setEditor({})
+                        } }, '保存条目'),
+                        h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭')
+                      )
+                    )
+                  : null,
+                h('div', { className: 'nml-world-add' },
+                  h('input', {
+                    className: 'nml-input',
+                    type: 'text',
+                    value: form.newWorldTitle || '',
+                    placeholder: '添加设定：如 社会制度、力量体系、势力与组织',
+                    maxLength: 120,
+                    list: 'nml-world-suggestions',
+                    onChange: event => setField('newWorldTitle', event.target.value),
+                  }),
+                  h('datalist', { id: 'nml-world-suggestions' }, suggestions.map(title => h('option', { key: title, value: title }))),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !String(form.newWorldTitle || '').trim(), onClick: () => openWorldEditor(form.newWorldTitle) }, '添加设定')
+                )
+              )
+            }
+            const renderOutline = () => {
+              const volumes = outline.volumes || []
+              const chapters = outline.chapters || []
+              const bookSections = (outline.book && outline.book.sections) || []
+              const queryText = outlineQuery.trim().toLowerCase()
+              const matchesQuery = chapter => queryText === '' || [chapter.id, chapter.title, chapter.volume].join(' ').toLowerCase().includes(queryText)
+              const shownChapters = chapters.filter(matchesQuery)
+              const lastChapter = chapters[chapters.length - 1]
+              const openVolumeId = lastChapter && lastChapter.volume ? lastChapter.volume : (volumes[0]?.id || '')
+              const volumeGroups = volumes.map(volume => ({ volume, chapters: shownChapters.filter(chapter => chapter.volume === volume.id) }))
+              const unassigned = shownChapters.filter(chapter => !chapter.volume || !volumes.some(volume => volume.id === chapter.volume))
+              if (unassigned.length > 0) volumeGroups.push({ volume: null, chapters: unassigned })
+              const hasBookDirty = bookSections.some(section => {
+                const saved = section.content || ''
+                const current = form['book:' + section.title] !== undefined ? form['book:' + section.title] : saved
+                return current !== saved
               })
-            )
-            const renderOutline = () => h(Fragment, null,
-              h('h3', { className: 'nml-section-title' }, '全书大纲（03_outline/book.md）'),
-              (outline.book.sections || []).map(section => h('div', { key: 'book-' + section.title },
-                field(section.title, textArea(form['book:' + section.title] !== undefined ? form['book:' + section.title] : section.content, value => setField('book:' + section.title, value), 3, 50000))
-              )),
-              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => { const sections = {}; for (const section of outline.book.sections || []) sections[section.title] = form['book:' + section.title] !== undefined ? form['book:' + section.title] : section.content; mutate('outlineBookSave', { sections }, '全书大纲已保存') } }, '保存全书大纲')),
-              h('h3', { className: 'nml-section-title' }, '分卷大纲'),
-              h('div', { className: 'nml-tools-row' }, h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'volume', id: '', title: '', start_chapter: 0, end_chapter: 0, goal: '', conflictEscalation: '', turningPoints: '', volumeEnd: '' }) }, '新建卷'),
-                (outline.volumes || []).map(volume => h('button', { key: volume.id, type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'volume', ...volume }) }, `${volume.id} ${volume.title}`))),
-              editor.kind === 'volume' ? h('div', { className: 'nml-editor-scroll', style: { maxHeight: 'none' } },
+              const saveBook = () => {
+                const sections = {}
+                for (const section of bookSections) sections[section.title] = form['book:' + section.title] !== undefined ? form['book:' + section.title] : section.content
+                mutate('outlineBookSave', { sections }, '全书大纲已保存')
+              }
+              const renderVolumeEditor = () => editor.kind === 'volume' ? h('div', { className: 'nml-outline-item', style: { marginTop: '8px' } },
+                h('h4', { className: 'nml-item-title', style: { marginBottom: '8px' } }, editor.id ? `编辑卷纲：${editor.id}` : '新建卷'),
                 field('卷标题', textInput(editor.title, value => setEditor(previous => ({ ...previous, title: value })))),
                 h('div', { className: 'nml-form-grid' },
                   field('起始章（数字）', textInput(String(editor.start_chapter || ''), value => setEditor(previous => ({ ...previous, start_chapter: Number(value) || 0 })))),
                   field('结束章（数字）', textInput(String(editor.end_chapter || ''), value => setEditor(previous => ({ ...previous, end_chapter: Number(value) || 0 }))))
                 ),
-                [['goal', '本卷目标'], ['conflictEscalation', '阻力升级'], ['turningPoints', '关键转折'], ['volumeEnd', '卷末钩子']].map(([key, label]) => field(label, textArea(editor[key] || '', value => setEditor(previous => ({ ...previous, [key]: value })), 2))),
-                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !editor.title, onClick: async () => { const res = await mutate('volumeSave', { volume: { id: editor.id || undefined, title: editor.title, start_chapter: editor.start_chapter, end_chapter: editor.end_chapter, goal: editor.goal, conflictEscalation: editor.conflictEscalation, turningPoints: editor.turningPoints, volumeEnd: editor.volumeEnd } }, '卷纲已保存'); if (res && res.volume) setEditor({ kind: 'volume', ...res.volume }) } }, '保存卷纲'), h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭'))
-              ) : null,
-              h('h3', { className: 'nml-section-title' }, `章纲与章节（${(outline.chapters || []).length} 章）`),
-              h('div', { className: 'nml-tools-row' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => setEditor({ kind: 'chapter', id: '', title: '', volume: (outline.volumes || [])[0]?.id || '', planned_words: 2500, goal: '', pov: '', conflict: '', plot: '', emotionalBeat: '', hook: '', foreshadowing: '', informationReveal: '', relationshipChange: '', relatedCards: '' }) }, '新建章节')),
-              (outline.chapters || []).map((chapter, index) => h('div', { key: chapter.id, className: 'nml-source-item' },
-                h('div', { className: 'nml-source-head' },
-                  h('strong', null, `${chapter.id} ${chapter.title}`),
-                  h('span', { className: 'nml-badge' }, chapter.status),
-                  chapter.current_version ? h('span', { className: 'nml-badge' }, chapter.current_version) : null,
-                  chapter.acceptance_mode === 'author-override' ? h('span', { className: 'nml-badge', title: `特批原因：${chapter.acceptance_reason || ''}` }, `特批验收（${chapter.acceptance_reason || '已记录原因'}）`) : null
-                ),
-                h('span', { className: 'nml-source-meta' }, `计划 ${chapter.planned_words || 0} 字 · 实际 ${chapter.actual_words || 0} 字${chapter.volume ? ' · ' + chapter.volume : ''}`),
+                [['goal', '本卷目标'], ['conflictEscalation', '阻力升级'], ['turningPoints', '关键转折'], ['volumeEnd', '卷末钩子']].map(([key, label]) => h(Fragment, { key }, field(label, textArea(editor[key] || '', value => setEditor(previous => ({ ...previous, [key]: value })), 2)))),
                 h('div', { className: 'nml-card-actions' },
-                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'chapter', ...chapter.plan, id: chapter.id, volume: chapter.plan?.volume || '', planned_words: chapter.plan?.planned_words || 0 }) }, '编辑章纲'),
-                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => { setTab('drafts'); loadDraft(chapter.id) } }, '正文/版本'),
-                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || index === 0, onClick: () => { const ids = outline.chapters.map(item => item.id); const next = ids.slice(); next[index - 1] = ids[index]; next[index] = ids[index - 1]; mutate('chaptersReorder', { ids: next }, '章节顺序已调整') } }, '上移'),
-                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || index === outline.chapters.length - 1, onClick: () => { const ids = outline.chapters.map(item => item.id); const next = ids.slice(); next[index + 1] = ids[index]; next[index] = ids[index + 1]; mutate('chaptersReorder', { ids: next }, '章节顺序已调整') } }, '下移')
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !editor.title, onClick: async () => { const res = await mutate('volumeSave', { volume: { id: editor.id || undefined, title: editor.title, start_chapter: editor.start_chapter, end_chapter: editor.end_chapter, goal: editor.goal, conflictEscalation: editor.conflictEscalation, turningPoints: editor.turningPoints, volumeEnd: editor.volumeEnd } }, '卷纲已保存'); if (res && res.volume) setEditor({ kind: 'volume', ...res.volume }) } }, '保存卷纲'),
+                  h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭')
                 )
-              )),
-              editor.kind === 'chapter' ? h('div', { style: { border: '1px solid var(--nml-border)', borderRadius: '8px', padding: '8px', marginTop: '8px' } },
-                h('h3', { className: 'nml-section-title' }, editor.id ? `编辑 ${editor.id}` : '新建章节'),
+              ) : null
+              const renderChapterEditor = () => editor.kind === 'chapter' ? h('div', { className: 'nml-outline-item', style: { marginTop: '8px' } },
+                h('h4', { className: 'nml-item-title', style: { marginBottom: '8px' } }, editor.id ? `编辑章纲：${editor.id}` : '新建章节'),
                 field('章节标题（不含“第N章”）', textInput(editor.title, value => setEditor(previous => ({ ...previous, title: value })))),
                 h('div', { className: 'nml-form-grid' },
                   field('所属卷', select(editor.volume || '', value => setEditor(previous => ({ ...previous, volume: value })), volumeOptions)),
                   field('计划字数', textInput(String(editor.planned_words ?? ''), value => setEditor(previous => ({ ...previous, planned_words: Number(value) || 0 }))))
                 ),
-                STUDIO_CHAPTER_FIELDS.map(([key, label]) => field(label, textArea(editor[key] || '', value => setEditor(previous => ({ ...previous, [key]: value })), key === 'goal' || key === 'pov' ? 2 : 3))),
-                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !String(editor.title || '').trim(), onClick: async () => { const payload = { chapter: { id: editor.id || undefined, title: editor.title, volume: editor.volume, planned_words: editor.planned_words } }; for (const [key] of STUDIO_CHAPTER_FIELDS) payload.chapter[key] = editor[key] || ''; const res = await mutate('chapterPlanSave', payload, '章纲已保存'); if (res && res.chapter) setEditor(previous => ({ ...previous, ...res.chapter, kind: 'chapter' })) } }, '保存章纲'), h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭'))
+                STUDIO_CHAPTER_FIELDS.map(([key, label]) => h(Fragment, { key }, field(label, textArea(editor[key] || '', value => setEditor(previous => ({ ...previous, [key]: value })), key === 'goal' || key === 'pov' ? 2 : 3)))),
+                h('div', { className: 'nml-card-actions' },
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !String(editor.title || '').trim(), onClick: async () => { const payload = { chapter: { id: editor.id || undefined, title: editor.title, volume: editor.volume, planned_words: editor.planned_words } }; for (const [key] of STUDIO_CHAPTER_FIELDS) payload.chapter[key] = editor[key] || ''; const res = await mutate('chapterPlanSave', payload, '章纲已保存'); if (res && res.chapter) setEditor(previous => ({ ...previous, ...res.chapter, kind: 'chapter' })) } }, '保存章纲'),
+                  h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭')
+                )
               ) : null
-            )
+              const renderChapterRow = chapter => {
+                const index = chapters.findIndex(item => item.id === chapter.id)
+                return h(Fragment, { key: chapter.id },
+                  h('div', { className: 'nml-chapter-row' },
+                    h('div', { className: 'nml-chapter-head' },
+                      h('strong', { className: 'nml-item-title', style: { flex: '1 1 100%' } }, `${chapter.id} ${chapter.title}`),
+                      h('span', { className: 'nml-badge' }, chapter.status),
+                      chapter.current_version ? h('span', { className: 'nml-badge' }, chapter.current_version) : null,
+                      chapter.acceptance_mode === 'author-override' ? h('span', { className: 'nml-badge', title: `特批原因：${chapter.acceptance_reason || ''}` }, `特批验收（${chapter.acceptance_reason || '已记录原因'}）`) : null
+                    ),
+                    h('span', { className: 'nml-item-meta' }, `计划 ${chapter.planned_words || 0} 字 · 实际 ${chapter.actual_words || 0} 字`),
+                    h('div', { className: 'nml-card-actions' },
+                      h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'chapter', ...(chapter.plan || {}), id: chapter.id, volume: chapter.plan?.volume || chapter.volume || '', planned_words: chapter.plan?.planned_words || 0 }) }, '编辑章纲'),
+                      h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => { setTab('drafts'); loadDraft(chapter.id) } }, '正文/版本'),
+                      h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || index <= 0, onClick: () => { const ids = chapters.map(item => item.id); const next = ids.slice(); next[index - 1] = ids[index]; next[index] = ids[index - 1]; mutate('chaptersReorder', { ids: next }, '章节顺序已调整') } }, '上移'),
+                      h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || index === chapters.length - 1, onClick: () => { const ids = chapters.map(item => item.id); const next = ids.slice(); next[index + 1] = ids[index]; next[index] = ids[index + 1]; mutate('chaptersReorder', { ids: next }, '章节顺序已调整') } }, '下移')
+                    )
+                  ),
+                  editor.kind === 'chapter' && editor.id === chapter.id ? renderChapterEditor() : null
+                )
+              }
+              return h(Fragment, null,
+                h('div', { className: 'nml-page-head' },
+                  h('div', null,
+                    h('h3', { className: 'nml-page-title' }, '大纲'),
+                    h('span', { className: 'nml-page-desc' }, `${volumes.length} 卷 · ${chapters.length} 章`)
+                  )
+                ),
+                h('details', { className: 'nml-collapse' },
+                  h('summary', { className: 'nml-collapse-summary' },
+                    h('span', { className: 'nml-collapse-title' }, '全书大纲'),
+                    h('span', { className: 'nml-collapse-meta' }, `${bookSections.length} 节 · ${hasBookDirty ? '有未保存修改' : '已保存'}`),
+                    h('span', { className: 'nml-collapse-arrow', 'aria-hidden': true }, '▾')
+                  ),
+                  h('div', { className: 'nml-collapse-body' },
+                    bookSections.map(section => h('div', { key: 'book:' + section.title },
+                      field(section.title, textArea(form['book:' + section.title] !== undefined ? form['book:' + section.title] : section.content, value => setField('book:' + section.title, value), 3, 50000))
+                    )),
+                    h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: saveBook }, '保存全书大纲'))
+                  )
+                ),
+                h('div', { className: 'nml-section-head' },
+                  h('h3', { className: 'nml-section-title' }, '分卷大纲'),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-primary nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'volume', id: '', title: '', start_chapter: 0, end_chapter: 0, goal: '', conflictEscalation: '', turningPoints: '', volumeEnd: '' }) }, '新建卷')
+                ),
+                volumes.length === 0 && editor.kind !== 'volume' ? h('p', { className: 'nml-hint' }, '还没有卷纲。点击“新建卷”开始。') : null,
+                volumes.map(volume => h('div', { key: volume.id, className: 'nml-outline-item' },
+                  h('div', { className: 'nml-outline-row' },
+                    h('div', { style: { minWidth: 0 } },
+                      h('h4', { className: 'nml-item-title' }, `${volume.id} ${volume.title}`),
+                      h('p', { className: 'nml-item-meta' }, `${volume.start_chapter ? '第 ' + volume.start_chapter + ' 章' : '起始章未填'} – ${volume.end_chapter ? '第 ' + volume.end_chapter + ' 章' : '结束章未填'} · 本卷 ${chapters.filter(chapter => chapter.volume === volume.id).length} 章`)
+                    ),
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'volume', ...volume }) }, '编辑卷纲')
+                  ),
+                  volume.goal ? h('p', { className: 'nml-outline-goal', title: volume.goal }, volume.goal) : null
+                )),
+                renderVolumeEditor(),
+                h('div', { className: 'nml-section-head' },
+                  h('h3', { className: 'nml-section-title' }, `章纲与章节（${chapters.length} 章）`),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-primary nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'chapter', id: '', title: '', volume: openVolumeId || (volumes[0]?.id || ''), planned_words: 2500, goal: '', pov: '', conflict: '', plot: '', emotionalBeat: '', hook: '', foreshadowing: '', informationReveal: '', relationshipChange: '', relatedCards: '' }) }, '新建章节')
+                ),
+                h('div', { className: 'nml-outline-search' },
+                  h('input', { className: 'nml-input', type: 'search', value: outlineQuery, placeholder: '查找章节（章号或标题）', 'aria-label': '查找章节', onChange: event => setOutlineQuery(event.target.value) }),
+                  queryText !== '' ? h('span', { className: 'nml-hint' }, `找到 ${shownChapters.length} 章`) : null
+                ),
+                editor.kind === 'chapter' && !editor.id ? renderChapterEditor() : null,
+                volumeGroups.length === 0 ? h('p', { className: 'nml-hint' }, queryText !== '' ? '没有匹配的章节。' : '还没有章纲。点击“新建章节”开始。') : null,
+                volumeGroups.map(group => {
+                  const volume = group.volume
+                  if (queryText !== '' && group.chapters.length === 0) return null
+                  const groupOpen = queryText !== '' ? group.chapters.length > 0 : Boolean(volume && volume.id === openVolumeId)
+                  const title = volume ? `${volume.id} ${volume.title}` : '未分卷'
+                  const range = volume ? `${volume.start_chapter || '—'}–${volume.end_chapter || '—'} 章` : ''
+                  return h('details', { key: 'volume-group:' + (volume ? volume.id : '__unassigned'), className: 'nml-volume-group', open: groupOpen ? true : undefined },
+                    h('summary', null,
+                      h('span', { className: 'nml-item-title', style: { flex: '1 1 auto', minWidth: 0 } }, title),
+                      h('span', { className: 'nml-collapse-meta' }, `${group.chapters.length} 章${range ? ' · ' + range : ''}`),
+                      h('span', { className: 'nml-collapse-arrow', 'aria-hidden': true }, '▾')
+                    ),
+                    h('div', { className: 'nml-volume-group-body' },
+                      group.chapters.length === 0
+                        ? h('p', { className: 'nml-hint' }, '本卷还没有章纲。')
+                        : group.chapters.map(renderChapterRow)
+                    )
+                  )
+                })
+              )
+            }
             const renderDrafts = () => h(Fragment, null,
               h('div', { className: 'nml-tools-row' }, (outline.chapters || []).map(chapter => h('button', { key: 'draft-' + chapter.id, type: 'button', className: 'nml-btn nml-btn-small' + (editor.chapter === chapter.id ? ' nml-btn-primary' : ''), disabled: busy, onClick: () => loadDraft(chapter.id) }, `${chapter.id} ${chapter.title}`))),
               editor.kind === 'draft' ? h('div', null,
@@ -3433,10 +4478,10 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               (memory.foreshadowingWarnings || []).length > 0 ? h('div', { className: 'nml-notice', role: 'alert' }, h('strong', null, '伏笔提醒：'), memory.foreshadowingWarnings.map(warning => h('div', { key: warning.code + warning.id + warning.message }, '• ' + warning.message))) : null,
               (memory.pendingProposals || []).length > 0 ? h('div', null,
                 h('h3', { className: 'nml-section-title' }, `候选记忆（${memory.pendingProposals.length} 份，未写入正式数据）`),
-                h('p', { className: 'nml-hint' }, '章节验收后，工作台已用当前会话模型基于最终正文自动生成候选。候选只是建议：请先展开审阅，只有点击“确认应用到正式记忆”并确认后，才会一次性更新正式摘要、人物状态与历史、时间线、伏笔和物品台账。'),
+                h('p', { className: 'nml-hint' }, '章节验收后，工作台已用当前会话模型基于最终正文自动生成候选。候选只是建议：请先展开审阅，只有点击“确认应用到正式记忆”并确认后，才会一次性更新正式摘要、角色状态与历史、时间线、伏笔和物品台账。'),
                 memory.pendingProposals.map(proposal => {
                   const p = proposal.payload || {}
-                  const counts = [`事件 ${(p.events || []).length}`, `人物状态 ${(p.characterStates || []).length}`, `时间线 ${(p.timeline || []).length}`, `伏笔 ${(p.foreshadowing || []).length}`, `物品 ${(p.items || []).length}`].join(' · ')
+                  const counts = [`事件 ${(p.events || []).length}`, `角色状态 ${(p.characterStates || []).length}`, `时间线 ${(p.timeline || []).length}`, `伏笔 ${(p.foreshadowing || []).length}`, `物品 ${(p.items || []).length}`].join(' · ')
                   return h('div', { key: proposal.id, className: 'nml-source-item' },
                     h('strong', null, `${proposal.chapter} · 候选 ${proposal.id}`),
                     h('span', { className: 'nml-source-meta' }, `来源：${proposal.createdBy === 'workbench' ? '验收后自动生成' : (proposal.createdBy || 'AI 候选')} · 依据版本：${proposal.sourceVersion || '未记录（旧候选）'}${proposal.model?.model ? ' · 模型：' + proposal.model.model : ''}`),
@@ -3448,7 +4493,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                       h('pre', { style: { whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '12px', maxHeight: '320px', overflow: 'auto', border: '1px solid var(--nml-border)', borderRadius: '8px', padding: '8px' } }, JSON.stringify(p, null, 2))
                     ),
                     h('div', { className: 'nml-card-actions' },
-                      h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-primary', disabled: busy, onClick: async () => { if (!window.confirm(`确认将这份候选记忆（依据 ${proposal.sourceVersion || '当前定稿'}）应用到正式账本吗？将更新章节摘要、人物状态与历史、时间线、伏笔和物品，且仅当本章当前验收版本与候选依据一致。`)) return; const result = await mutate('memoryProposalApply', { proposalId: proposal.id, confirmed: true }, ''); if (result) { const c = result.counts || {}; setNotice(`候选记忆已应用：摘要 ${c.summary || 0}、人物状态 ${c.characterStates || 0}、时间线 ${c.timeline || 0}、伏笔 ${c.foreshadowing || 0}、物品 ${c.items || 0}。正式状态账本已更新。`) } } }, '确认应用到正式记忆'),
+                      h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-primary', disabled: busy, onClick: async () => { if (!window.confirm(`确认将这份候选记忆（依据 ${proposal.sourceVersion || '当前定稿'}）应用到正式账本吗？将更新章节摘要、角色状态与历史、时间线、伏笔和物品，且仅当本章当前验收版本与候选依据一致。`)) return; const result = await mutate('memoryProposalApply', { proposalId: proposal.id, confirmed: true }, ''); if (result) { const c = result.counts || {}; setNotice(`候选记忆已应用：摘要 ${c.summary || 0}、角色状态 ${c.characterStates || 0}、时间线 ${c.timeline || 0}、伏笔 ${c.foreshadowing || 0}、物品 ${c.items || 0}。正式状态账本已更新。`) } } }, '确认应用到正式记忆'),
                       h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => mutate('memoryProposalReject', { proposalId: proposal.id }, '已驳回候选记忆；正式账本未改变') }, '驳回（不写入）')
                     )
                   )
@@ -3462,14 +4507,14 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               ),
               field('摘要', textArea(form.summaryText || '', value => setField('summaryText', value), 4)),
               (form.summaryScope || 'book') === 'chapter' ? h(Fragment, null,
-                field('本章人物', textArea(form.summaryCharacters || '', value => setField('summaryCharacters', value), 2)),
+                field('本章角色', textArea(form.summaryCharacters || '', value => setField('summaryCharacters', value), 2)),
                 field('主要事件（分号或换行）', textArea(form.summaryEvents || '', value => setField('summaryEvents', value), 2)),
                 field('未解决冲突（分号或换行）', textArea(form.summaryConflicts || '', value => setField('summaryConflicts', value), 2))
               ) : null,
               h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => { const scope = form.summaryScope || 'book'; const payload = { scope, summary: form.summaryText || '' }; if (scope === 'volume') payload.volume = form.summaryVolume || ''; if (scope === 'chapter') { payload.chapter = form.summaryChapter || ''; payload.characters = form.summaryCharacters || ''; payload.events = (form.summaryEvents || '').split(/[；;\n]+/).filter(Boolean); payload.openConflicts = (form.summaryConflicts || '').split(/[；;\n]+/).filter(Boolean) } mutate('memorySummarySave', payload, '摘要已写入正式记忆') } }, '保存正式摘要')),
-              h('h3', { className: 'nml-section-title' }, '人物状态账本（04_state/characters_state.md + 历史 CSV）'),
+              h('h3', { className: 'nml-section-title' }, '角色状态账本（04_state/characters_state.md + 历史 CSV）'),
               h('div', { className: 'nml-form-grid' },
-                field('人物', select(form.stateCharacter || '', value => setField('stateCharacter', value), (data.characters || []).map(character => [character.id, character.name]))),
+                field('角色', select(form.stateCharacter || '', value => setField('stateCharacter', value), (data.characters || []).map(character => [character.id, character.name]))),
                 field('章节', select(form.stateChapter || '', value => setField('stateChapter', value), chapterOptions))
               ),
               field('位置', textInput(form.stateLocation || '', value => setField('stateLocation', value))),
@@ -3479,9 +4524,9 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               ),
               field('已知信息', textArea(form.stateKnown || '', value => setField('stateKnown', value), 2)),
               field('未知信息', textArea(form.stateUnknown || '', value => setField('stateUnknown', value), 2)),
-              field('人物关系', textArea(form.stateRelationships || '', value => setField('stateRelationships', value), 2)),
+              field('角色关系', textArea(form.stateRelationships || '', value => setField('stateRelationships', value), 2)),
               field('更新原因', textInput(form.stateReason || '', value => setField('stateReason', value))),
-              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !form.stateCharacter, onClick: () => mutate('characterStateSave', { state: { character: form.stateCharacter, chapter: form.stateChapter || '', location: form.stateLocation || '', condition: form.stateCondition || '', known: form.stateKnown || '', unknown: form.stateUnknown || '', relationships: form.stateRelationships || '', possessions: form.statePossessions || '', reason: form.stateReason || '' } }, '人物状态与历史已写入状态账本') }, '更新人物状态')),
+              h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !form.stateCharacter, onClick: () => mutate('characterStateSave', { state: { character: form.stateCharacter, chapter: form.stateChapter || '', location: form.stateLocation || '', condition: form.stateCondition || '', known: form.stateKnown || '', unknown: form.stateUnknown || '', relationships: form.stateRelationships || '', possessions: form.statePossessions || '', reason: form.stateReason || '' } }, '角色状态与历史已写入状态账本') }, '更新角色状态')),
               (memory.characterStates || []).length > 0 ? h('div', { className: 'nml-notice' }, memory.characterStates.map(row => h('div', { key: row.character }, `${row['姓名']}：${row['位置'] || '位置未记'} · ${row['状态'] || '状态未记'} · 更新：${row['更新章节'] || '—'} ${row['更新原因'] ? '(' + row['更新原因'] + ')' : ''}`))) : null,
               h('h3', { className: 'nml-section-title' }, '伏笔台账（04_state/foreshadowing.csv）'),
               h('div', { className: 'nml-tools-row' }, h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'foreshadow', id: '', 标题: '', 内容: '', 埋设章: '', 计划回收章: '', 实际回收章: '', 状态: '待埋设', 重要程度: '中' }) }, '新增伏笔')),
@@ -3520,13 +4565,13 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 field('章节', select(form.timelineChapter || '', value => setField('timelineChapter', value), chapterOptions)),
                 field('故事时间', textInput(form.timelineStoryTime || '', value => setField('timelineStoryTime', value), '可倒叙：如 三年前')),
                 field('叙述顺序', textInput(form.timelineOrder || '', value => setField('timelineOrder', value), '正文出现次序的数字')),
-                field('故事线', select(form.timelineLine || '主线', value => setField('timelineLine', value), ['主线', '支线', '人物线', '情感线', '悬念线', '伏笔线'].map(value => [value, value]))),
-                field('人物', textInput(form.timelineCharacters || '', value => setField('timelineCharacters', value)))
+              field('故事线', select(form.timelineLine || '主线', value => setField('timelineLine', value), ['主线', '支线', '人物线', '情感线', '悬念线', '伏笔线'].map(value => [value, value === '人物线' ? '角色线' : value]))),
+                field('角色', textInput(form.timelineCharacters || '', value => setField('timelineCharacters', value)))
               ),
               field('描述', textArea(form.timelineDescription || '', value => setField('timelineDescription', value), 2)),
               h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn', disabled: busy || !String(form.timelineTitle || '').trim(), onClick: () => mutate('timelineSave', { event: { title: form.timelineTitle || '', chapter: form.timelineChapter || '', storyTime: form.timelineStoryTime || '', narrativeOrder: form.timelineOrder || '', line: form.timelineLine || '主线', characters: form.timelineCharacters || '', description: form.timelineDescription || '' } }, '时间线事件已保存') }, '添加时间线事件')),
-              h('h3', { className: 'nml-section-title' }, '人物状态历史（04_state/character_state_history.csv）'),
-              (memory.stateHistory || []).length > 0 ? h('div', { className: 'nml-notice' }, (memory.stateHistory || []).slice(-20).reverse().map((row, index) => h('div', { key: 'state-h-' + index }, `${row.recorded_at || ''} · ${row['更新章节'] || '—'} · ${row['姓名'] || row.character}：${row['位置'] || '—'} / ${row['状态'] || '—'}${row['更新原因'] ? '（' + row['更新原因'] + '）' : ''}`))) : h('p', { className: 'nml-hint' }, '尚无人物状态变化历史。每次更新人物状态都会追加一节到历史 CSV。'),
+              h('h3', { className: 'nml-section-title' }, '角色状态历史（04_state/character_state_history.csv）'),
+              (memory.stateHistory || []).length > 0 ? h('div', { className: 'nml-notice' }, (memory.stateHistory || []).slice(-20).reverse().map((row, index) => h('div', { key: 'state-h-' + index }, `${row.recorded_at || ''} · ${row['更新章节'] || '—'} · ${row['姓名'] || row.character}：${row['位置'] || '—'} / ${row['状态'] || '—'}${row['更新原因'] ? '（' + row['更新原因'] + '）' : ''}`))) : h('p', { className: 'nml-hint' }, '尚无角色状态变化历史。每次更新角色状态都会追加一节到历史 CSV。'),
               h('h3', { className: 'nml-section-title' }, '重要物品与归属（04_state/memory/items.csv）'),
               h('div', { className: 'nml-tools-row' }, h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'item', id: '', item: '', owner: '', location: '', status: '', chapter: '', notes: '' }) }, '新增重要物品')),
               (memory.items || []).map(row => h('div', { key: 'item-' + row.id, className: 'nml-source-item' },
@@ -3578,32 +4623,6 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 h('pre', { style: { whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '12px' } }, search.context.text),
                 h('p', { className: 'nml-hint' }, '上下文来源记录：' + (search.context.provenancePath || '未写入日志（仅本次返回）'))
               ) : null
-            )
-            const renderTechniques = () => h(Fragment, null,
-              h('div', { className: 'nml-tools-row' }, h('input', { className: 'nml-input', type: 'search', value: form.techQuery || '', placeholder: '筛选技巧（标题/标签/内容）', onChange: event => setField('techQuery', event.target.value) }), h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy, onClick: () => setEditor({ kind: 'technique', id: '', title: '', tags: '', scope: '通用', source: '人类创作经验', sections: {} }) }, '新建技巧')),
-              h('p', { className: 'nml-hint' }, '知识库保存在工作区「人类的创作技巧」文件夹：一个技巧一个 Markdown；可手动编辑。自动生成的素材 Skill 与这里的原创技巧分开保存。'),
-              editor.kind === 'technique' ? h('div', { style: { border: '1px solid var(--nml-border)', borderRadius: '8px', padding: '8px', marginBottom: '8px' } },
-                field('技巧标题', textInput(editor.title, value => setEditor(previous => ({ ...previous, title: value })))),
-                h('div', { className: 'nml-form-grid' },
-                  field('标签（逗号分隔）', textInput(editor.tags, value => setEditor(previous => ({ ...previous, tags: value })))),
-                  field('适用题材（通用或题材名）', textInput(editor.scope, value => setEditor(previous => ({ ...previous, scope: value })))),
-                  field('来源', textInput(editor.source, value => setEditor(previous => ({ ...previous, source: value }))))
-                ),
-                STUDIO_TECH_FIELDS.map(([key, label]) => field(label, textArea(editor.sections?.[key] || '', value => setEditor(previous => ({ ...previous, sections: { ...(previous.sections || {}), [key]: value } })), key === '方法步骤' || key === '示例' ? 4 : 2))),
-                h('div', { className: 'nml-card-actions' },
-                  h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !String(editor.title || '').trim(), onClick: async () => { const value = await mutate('techniqueSave', { technique: { id: editor.id || undefined, title: editor.title, tags: editor.tags, scope: editor.scope || '通用', source: editor.source, sections: editor.sections || {} } }, '技巧已保存'); if (value && value.technique) { setEditor({ kind: 'technique', ...value.technique, tags: (value.technique.tags || []).join(', '), sections: Object.fromEntries((value.technique.sections || []).map(item => [item.title, item.content])) }); const list = await callChecked('techniquesList', {}); setData(previous => ({ ...previous, techniques: list.techniques || [] })) } } }, '保存技巧'),
-                  h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: closeEditor }, '关闭')
-                )
-              ) : null,
-              (data.techniques || []).filter(item => { const q = String(form.techQuery || '').trim().toLowerCase(); if (!q) return true; return [item.title, (item.tags || []).join(' '), item.scope, ...(item.sections || []).map(section => section.content)].join('\n').toLowerCase().split(/\s+/).some(part => part.includes(q) || q.includes(part)) }).map(item => h('div', { key: 'tech-' + item.id, className: 'nml-source-item' },
-                h('div', { className: 'nml-source-head' }, h('strong', null, item.title), h('span', { className: 'nml-badge' }, item.scope || '通用')),
-                h('span', { className: 'nml-source-meta' }, `标签：${(item.tags || []).join(' / ') || '—'} · 来源：${item.source || '未填'}`),
-                h('p', { className: 'nml-detail-text' }, (item.sections || []).map(section => `${section.title}：${section.content}`).join('\n').slice(0, 280)),
-                h('div', { className: 'nml-card-actions' },
-                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'technique', id: item.id, title: item.title, tags: (item.tags || []).join(', '), scope: item.scope === '通用' ? '通用' : item.scope, source: item.source, sections: Object.fromEntries((item.sections || []).map(section => [section.title, section.content])) }) }, '编辑'),
-                  h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-danger', disabled: busy, onClick: async () => { if (!window.confirm(`把技巧“${item.title}”移到知识库 .trash 备份目录吗？`)) return; const value = await mutate('techniqueDelete', { id: item.id }, '技巧已移入知识库 .trash'); if (value) { const list = await callChecked('techniquesList', {}); setData(previous => ({ ...previous, techniques: list.techniques || [] })) } } }, '移除')
-                )
-              ))
             )
             const renderSkills = () => {
               const catalog = (data.skills && data.skills.skills) || []
@@ -3840,12 +4859,12 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 h('div', { className: 'nml-notice' }, `写作进度：${p.chapterCount || 0} 章 · 计划 ${p.plannedTotal || 0} 字 · 实际 ${p.actualTotal || 0} 字 · 完成度 ${p.percent || 0}% · 已定稿 ${(p.memory && p.memory.finalizedChapters) || 0} 章 · 正式摘要覆盖 ${Math.round(((p.memory && p.memory.summaryCoverage) || 0) * 100)}% · 伏笔未收 ${(dashboard.foreshadowing && dashboard.foreshadowing.active) || 0}（过期 ${(dashboard.foreshadowing && dashboard.foreshadowing.overdue) || 0}）`),
                 h('div', { style: { height: '10px', background: 'var(--nml-border)', borderRadius: '5px', overflow: 'hidden' } }, h('div', { style: { width: Math.min(100, p.percent || 0) + '%', height: '100%', background: 'var(--nml-accent)' } })),
                 h('p', { className: 'nml-hint' }, '以下均为脚本读取 MD/CSV 后的客观统计，不是模型主观评分。'),
-                h('h3', { className: 'nml-section-title' }, `人物关系图（${nodes.length} 人 · ${edges.length} 条关系）`),
+                h('h3', { className: 'nml-section-title' }, `角色关系图（${nodes.length} 人 · ${edges.length} 条关系）`),
                 h('svg', { viewBox: '0 0 600 340', style: { width: '100%', height: 'auto', display: 'block', background: 'var(--nml-surface)', borderRadius: '8px' } },
                   edges.map((edge, index) => { const a = positions[edge.source]; const b = positions[edge.target]; return a && b ? h('line', { key: 'edge-' + index, x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: 'var(--dsw-alias-border-l2)', strokeWidth: 1.3 }) : null }),
                   nodes.map(node => { const pos = positions[node.id]; return h('g', { key: 'node-' + node.id }, h('circle', { cx: pos.x, cy: pos.y, r: 22, fill: 'var(--nml-accent-soft)', stroke: 'var(--nml-accent)', strokeWidth: 1.5 }), h('text', { x: pos.x, y: pos.y + 4, textAnchor: 'middle', fontSize: '12', fill: 'var(--nml-text)' }, node.name)) })
                 ),
-                edges.length ? h('div', null, edges.map((edge, index) => { const a = nodes.find(node => node.id === edge.source); const b = nodes.find(node => node.id === edge.target); return h('span', { key: 'edge-label-' + index, className: 'nml-badge', style: { margin: '2px' }, title: edge.evidence || '' }, `${a ? a.name : edge.source} — ${b ? b.name : edge.target}：${edge.label || '关系'}`) })) : h('p', { className: 'nml-hint' }, '尚未从人物关系中识别到已知角色之间的关系。'),
+                edges.length ? h('div', null, edges.map((edge, index) => { const a = nodes.find(node => node.id === edge.source); const b = nodes.find(node => node.id === edge.target); return h('span', { key: 'edge-label-' + index, className: 'nml-badge', style: { margin: '2px' }, title: edge.evidence || '' }, `${a ? a.name : edge.source} — ${b ? b.name : edge.target}：${edge.label || '关系'}`) })) : h('p', { className: 'nml-hint' }, '尚未从角色关系中识别到已知角色之间的关系。'),
                 h('h3', { className: 'nml-section-title' }, '时间线：叙述顺序 vs 故事时间'),
                 h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' } },
                   h('div', null, h('strong', null, '正文叙述顺序'), timelineEvents.map(event => h('div', { key: 'narr-' + event.id, className: 'nml-source-item' }, h('span', null, `${event.chapter || '—'} · ${event.title || event['标题'] || ''}`), h('span', { className: 'nml-source-meta' }, `故事时间：${event.storyTime || event['故事时间'] || '—'} · ${event.line || event['故事线'] || ''}`)))),
@@ -3892,50 +4911,93 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             }
             const renderBody = () => {
               if (tab === 'overview') return renderOverview()
+              if (tab === 'premise') return renderPremise()
               if (tab === 'characters') return renderCharacters()
               if (tab === 'world') return renderWorld()
               if (tab === 'outline') return renderOutline()
               if (tab === 'drafts') return renderDrafts()
               if (tab === 'memory') return renderMemory()
               if (tab === 'recommend') return renderRecommend()
-              if (tab === 'techniques') return renderTechniques()
               if (tab === 'skills') return renderSkills()
               if (tab === 'workbench') return renderWorkbench()
               if (tab === 'review') return renderReviewAudit()
               if (tab === 'dashboard') return renderDashboard()
               if (tab === 'analysis') return renderAnalysisExport()
               if (tab === 'style') return h(StyleCenter, { projectId, chapters: outline.chapters || [], callChecked, setError, setNotice })
-              return null
+              return renderOverview()
             }
             body = h(Fragment, null,
-              h('div', { className: 'nml-tools-row', style: { overflowX: 'auto', paddingBottom: '4px' } },
-                [['overview', '项目'], ['characters', '人物'], ['world', '世界观'], ['outline', '大纲'], ['drafts', '正文版本'], ['memory', '记忆与伏笔'], ['recommend', '智能素材'], ['workbench', '创作工作台'], ['review', '审稿与审计'], ['dashboard', '看板'], ['analysis', '分析与导出'], ['style', '文风学习'], ['techniques', '技巧库'], ['skills', 'Skill 绑定']].map(([key, label]) => h('button', { key: 'studio-tab-' + key, type: 'button', className: 'nml-btn nml-btn-small' + (tab === key ? ' nml-btn-primary' : ''), disabled: busy, onClick: () => { setTab(key); closeEditor(); setError('') } }, label))
-              ),
               error ? h('div', { className: 'nml-error', role: 'alert' }, error) : null,
               notice ? h('div', { className: 'nml-notice', role: 'status' }, notice) : null,
+              ['outline', 'characters', 'world'].includes(tab)
+                ? null
+                : h('div', { className: 'nml-page-head' },
+                    h('div', null, h('h3', { className: 'nml-page-title' }, STUDIO_TAB_LABELS[tab] || activeGroup.label))
+                  ),
               renderBody()
+            )
+          } else if (view === 'project') {
+            body = h(Fragment, null,
+              error ? h('div', { className: 'nml-error', role: 'alert' }, error) : null,
+              h('div', { className: 'nml-state' },
+                h('h3', { className: 'nml-state-title' }, busy ? '正在打开作品…' : '没能打开这个作品'),
+                busy ? null : h('button', { type: 'button', className: 'nml-btn', onClick: openLibrary }, '← 返回作品列表')
+              )
+            )
+          } else {
+            body = h(Fragment, null,
+              error ? h('div', { className: 'nml-error', role: 'alert' }, error) : null,
+              notice ? h('div', { className: 'nml-notice', role: 'status' }, notice) : null,
+              renderLibrary()
             )
           }
 
-          return h('div', { className: 'nml-root' },
+          return h('div', { className: 'nml-root nml-studio-root' },
             h('style', null, CSS),
             h('header', { className: 'nml-header' },
               h('div', { className: 'nml-title-row' },
                 h(NovelIcon, { size: 20 }),
                 h('h2', { className: 'nml-title' }, tt('studio.tabTitle')),
-                data.project ? h('span', { className: 'nml-count' }, data.project.title) : null
+                view === 'project' && data.project
+                  ? null
+                  : h('span', { className: 'nml-count' }, `${orderedProjects.length} 部作品`)
               ),
-              h('div', { className: 'nml-tools-row' },
-                projects.length > 0 ? h('select', { className: 'nml-select', style: { flex: '1 1 180px', width: 'auto' }, value: projectId, disabled: busy, 'aria-label': '选择作品', onChange: event => { const next = event.target.value; setProjectId(next); setTab('overview'); setEditor({}); loadAll(next) } },
-                  projects.map(item => h('option', { key: item.id, value: item.id }, `${item.title}（${item.directory}）`))
-                ) : null,
-                h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => loadProjects(projectId) }, tt('header.refresh'))
-              )
+              view === 'project' && data.project ? h(Fragment, null,
+                h('div', { className: 'nml-project-bar' },
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: openLibrary, title: '返回作品列表' }, '← 全部作品'),
+                  orderedProjects.length > 0
+                    ? h('select', { className: 'nml-select nml-project-select', value: projectId, disabled: busy, 'aria-label': '切换作品', onChange: event => { if (event.target.value !== projectId) enterProject(event.target.value) } },
+                        orderedProjects.map(item => h('option', { key: item.id, value: item.id }, `${item.title}${item.genre ? ' · ' + item.genre : ''}`))
+                      )
+                    : h('span', { className: 'nml-hint' }, data.project.title),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: refreshProjects }, tt('header.refresh'))
+                ),
+                h('div', { className: 'nml-studio-groups', role: 'tablist', 'aria-label': '作品内栏目' },
+                  STUDIO_GROUPS.map(group => h('button', {
+                    key: 'studio-group-' + group.key,
+                    type: 'button',
+                    role: 'tab',
+                    'aria-selected': activeGroup.key === group.key,
+                    className: 'nml-primary-tab',
+                    disabled: busy,
+                    onClick: () => goGroup(group.key),
+                  }, group.label))
+                ),
+                h('div', { className: 'nml-subtabs', role: 'tablist', 'aria-label': activeGroup.label + '栏目' },
+                  activeGroup.tabs.map(([key, label]) => h('button', {
+                    key: 'studio-subtab-' + key,
+                    type: 'button',
+                    role: 'tab',
+                    'aria-selected': tab === key,
+                    className: 'nml-subtab',
+                    disabled: busy,
+                    onClick: () => { setTab(key); closeEditor(); setError('') },
+                  }, label))
+                )
+              ) : null
             ),
             h('div', { className: 'nml-scroll', ref: undefined },
-              busy ? h('div', { className: 'nml-hint' }, '正在读取/保存…') : null,
-              error && !data.project ? h('div', { className: 'nml-error', role: 'alert' }, error) : null,
-              notice && !data.project ? h('div', { className: 'nml-notice', role: 'status' }, notice) : null,
+              busy && !(view === 'project' && !data.project) ? h('div', { className: 'nml-hint' }, '正在读取/保存…') : null,
               body
             )
           )

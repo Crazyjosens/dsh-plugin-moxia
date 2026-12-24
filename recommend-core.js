@@ -67,7 +67,7 @@ function buildQueryText(project, chapter, chapterPlan, memory, input) {
 function cardPosition(card, chapter, project) {
   const hay = `${card.title || ''} ${card.type || ''} ${(card.tags || []).join(' ')}`
   if (/(钩子|悬念|章末|结尾|转折)/.test(hay)) return `章末钩子 / 转折（${chapter?.title || '当前章'}）`
-  if (/(人物|动机|关系|情绪|心理|性格|感情)/.test(hay)) return `人物互动或关系变化段落（${chapter?.title || '当前章'}）`
+  if (/(角色|动机|关系|情绪|心理|性格|感情)/.test(hay)) return `角色互动或关系变化段落（${chapter?.title || '当前章'}）`
   if (/(伏笔|铺垫|信息差|揭示)/.test(hay)) return `信息揭示或伏笔安排（${chapter?.title || '当前章'}）`
   return `本章核心冲突或场景推进（${chapter?.title || project.title}）`
 }
@@ -147,12 +147,12 @@ export async function recommendCards(workspace, projectRef, input = {}) {
     if (card.breakdown?.technique) score += 1
     if (card.breakdown?.goal) score += 0.5
     if (!chapterPlan || !chapterPlan.goal) risks.push('当前章纲尚未填写章节目标，推荐依据较弱')
-    if (card.excerpt) risks.push('含来源摘句：只借鉴结构，不要把原句或具体人物情节搬进正文')
+    if (card.excerpt) risks.push('含来源摘句：只借鉴结构，不要把原句或具体角色情节搬进正文')
     if (scoped && genre) reasons.push(`本作题材：${genre}`)
     const method = card.breakdown?.technique || card.breakdown?.goal || card.variation || '借鉴其“目标—阻碍—代价”结构，不照搬具体桥段'
     const pov = chapterPlan?.pov || '本章主视角'
     const goal = (chapterPlan?.goal || '本章目标').replace(/\s+/g, ' ').slice(0, 80)
-    const variationSuggestion = `把「${card.title}」的写法迁移到本作${genre ? `「${genre}」` : ''}：围绕「${chapter?.title || project.title}」的目标“${goal}”，换成${pov}的处境重新设计阻碍与代价，保留${card.breakdown?.technique ? '技法结构' : '节奏思路'}，不使用来源作品的人物、专名或原情节；可在你的变体“${(card.variation || '待补充').slice(0, 60)}”基础上再改写。`
+    const variationSuggestion = `把「${card.title}」的写法迁移到本作${genre ? `「${genre}」` : ''}：围绕「${chapter?.title || project.title}」的目标“${goal}”，换成${pov}的处境重新设计阻碍与代价，保留${card.breakdown?.technique ? '技法结构' : '节奏思路'}，不使用来源作品的角色、专名或原情节；可在你的变体“${(card.variation || '待补充').slice(0, 60)}”基础上再改写。`
     recommendations.push({
       cardId: card.id,
       title: card.title,
@@ -264,7 +264,7 @@ function buildStyleProfileContext(profile, activeRules) {
     if (dislikes.length) lines.push(`- 作者不喜欢的写法：${dislikes.slice(0, 12).join('；').slice(0, 900)}`)
     if (sub.perspective) lines.push(`- 作者确认的视角偏好：${String(sub.perspective).slice(0, 500)}`)
     if (sub.notes) lines.push(`- 作者补充：${String(sub.notes).slice(0, 600)}`)
-    lines.push('- 使用边界：只迁移抽象技法；不照搬参考作品的人物、剧情、专名或独特表达；不要机械复制长度统计。')
+    lines.push('- 使用边界：只迁移抽象技法；不照搬参考作品的角色、剧情、专名或独特表达；不要机械复制长度统计。')
   }
   const rulesText = styleRuleText(activeRules)
   if (rulesText) lines.push('', '# 作者已确认的文风规则（仅 active；冲突按工作区规则交作者裁决）', rulesText)
@@ -373,7 +373,7 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     const state = states.find(item => item.character === character.id)
     charBlocks.push(`${character.content.trim()}${state ? `\n\n### 04_state 当前状态（权威账本）\n位置：${state['位置']}；状态：${state['状态']}；已知：${state['已知信息']}；未知：${state['未知信息']}；关系：${state['关系']}；持有物：${state['持有物']}；更新章节：${state['更新章节']}；原因：${state['更新原因']}` : ''}`)
   }
-  if (charBlocks.length > 0) pushSection(sections, 2, `本章涉及人物档案及当前状态（${involved.length} 人）`, charBlocks.join('\n\n---\n\n'), `${project.directory}/02_characters/, ${project.directory}/04_state/characters_state.md`)
+  if (charBlocks.length > 0) pushSection(sections, 2, `本章涉及角色档案及当前状态（${involved.length} 人）`, charBlocks.join('\n\n---\n\n'), `${project.directory}/02_characters/, ${project.directory}/04_state/characters_state.md`)
 
   const volume = chapter?.volume ? outline.volumes.find(item => item.id === chapter.volume) : null
   if (volume) pushSection(sections, 3, `当前卷大纲：${volume.title}`, [volume.goal, volume.conflictEscalation, volume.turningPoints, volume.newForeshadowing, volume.emotionalCurve, volume.volumeEnd].filter(Boolean).join('\n'), `${project.directory}/03_outline/${volume.id}.md`)

@@ -5,15 +5,17 @@
  * repair identifiers. The legacy permissive functions remain in core.js for
  * API compatibility, but all RPC/CLI paths use this module.
  */
-import { LIMITS, LibraryError, isRecord, normalizeTags } from './core.js'
+import { LIMITS, LibraryError, STAGES, TAG_VOCABULARY, isRecord, normalizeStage, normalizeTags } from './core.js'
 
 export const SCHEMA_VERSION = 2
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const STATUSES = new Set(['draft', 'ready', 'used'])
 const LEVELS = new Set(['scene', 'arc', 'book'])
+const STAGE_SET = new Set(STAGES)
+const TAG_SET = new Set(TAG_VOCABULARY)
 const SOURCE_STATUSES = new Set(['pending', 'processing', 'done', 'failed'])
 export const CONTENT_PATHS = [
-  'title', 'type', 'tags', 'level', 'status', 'scope',
+  'title', 'type', 'tags', 'stage', 'level', 'status', 'scope',
   'source.title', 'source.author', 'source.location', 'source.note',
   'breakdown.goal', 'breakdown.obstacle', 'breakdown.cost', 'breakdown.informationGap',
   'breakdown.emotionalBeat', 'breakdown.technique', 'variation', 'excerpt',
@@ -50,6 +52,31 @@ function strictInt(value, path, { min = 0, max = Number.MAX_SAFE_INTEGER, fallba
     throw invalid('invalid-field', `${path} 必须是 ${min}–${max} 的整数。`, { path })
   }
   return value
+}
+
+function strictStage(value, path) {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) throw invalid('invalid-field', `${path} 必须是字符串数组。`, { path })
+  if (value.length > STAGES.length) throw invalid('field-too-long', `${path} 最多 ${STAGES.length} 个。`, { path })
+  for (const [index, item] of value.entries()) strictString(item, `${path}[${index}]`, 10, { required: true })
+  const stage = normalizeStage(value)
+  for (const item of value) {
+    const clean = typeof item === 'string' ? item.trim() : ''
+    if (clean !== '' && !STAGE_SET.has(clean)) throw invalid('invalid-field', `“${clean}”不是有效的适用阶段。可选：${STAGES.join('、')}`, { path })
+  }
+  return stage
+}
+
+function strictVocabulary(tags, path = 'tags') {
+  for (const tag of tags) {
+    if (TAG_SET.has(tag)) continue
+    throw invalid('invalid-tags', `标签“${tag}”不在受控词表内。标签只接受可复用的技法、关系、情绪、结构；人名、地名、机构名、作品名和单次事件不能作为标签，请写进标题或拆解。`, {
+      path,
+      tag,
+      allowed: TAG_VOCABULARY,
+    })
+  }
+  return tags
 }
 
 export function canonicalJson(value) {
@@ -126,6 +153,9 @@ export function validateStoredCard(raw, index = 0, options = {}) {
   for (const [tagIndex, tag] of tagsRaw.entries()) strictString(tag, `${path}.tags[${tagIndex}]`, LIMITS.tag, { required: true })
   const tags = normalizeTags(tagsRaw)
   if (raw.tags && raw.tags.length > LIMITS.tags) throw invalid('field-too-long', `${path}.tags 最多 ${LIMITS.tags} 个。`, { path: `${path}.tags` })
+  // Stored libraries may still contain legacy tags until the author applies a
+  // migration. Reads stay permissive; write paths enforce the vocabulary.
+  const stage = normalizeStage(raw.stage)
   const level = raw.level === undefined ? 'scene' : raw.level
   if (!LEVELS.has(level)) throw invalid('invalid-field', `${path}.level 无效。`, { path: `${path}.level` })
   const status = raw.status === undefined ? 'ready' : raw.status
@@ -156,6 +186,7 @@ export function validateStoredCard(raw, index = 0, options = {}) {
     title,
     type: strictString(raw.type, `${path}.type`, LIMITS.type),
     tags,
+    stage,
     level,
     status,
     sourceId: strictString(raw.sourceId, `${path}.sourceId`, LIMITS.sourceId),
@@ -260,7 +291,7 @@ export function migrateSourcesDocument(raw) {
  */
 export function validateContentPatch(patch) {
   if (!isRecord(patch)) throw invalid('invalid-card', '卡片修改内容必须是对象。')
-  const allowed = new Set(['title', 'type', 'tags', 'level', 'status', 'scope', 'source', 'breakdown', 'variation', 'excerpt'])
+  const allowed = new Set(['title', 'type', 'tags', 'stage', 'level', 'status', 'scope', 'source', 'breakdown', 'variation', 'excerpt'])
   for (const key of Object.keys(patch)) {
     if (!allowed.has(key)) throw invalid('field-not-editable', `字段 ${key} 不能通过普通内容编辑修改。`, { path: key })
   }
@@ -271,8 +302,9 @@ export function validateContentPatch(patch) {
     if (!Array.isArray(patch.tags)) throw invalid('invalid-field', 'tags 必须是字符串数组。', { path: 'tags' })
     if (patch.tags.length > LIMITS.tags) throw invalid('field-too-long', `tags 最多 ${LIMITS.tags} 个。`, { path: 'tags' })
     for (const [index, tag] of patch.tags.entries()) strictString(tag, `tags[${index}]`, LIMITS.tag, { required: true })
-    out.tags = normalizeTags(patch.tags)
+    out.tags = strictVocabulary(normalizeTags(patch.tags), 'tags')
   }
+  if ('stage' in patch) out.stage = strictStage(patch.stage, 'stage')
   if ('level' in patch) {
     if (!LEVELS.has(patch.level)) throw invalid('invalid-field', 'level 无效。', { path: 'level' })
     out.level = patch.level
@@ -293,7 +325,7 @@ export function validateNewCardInput(input, options = {}) {
   const { user = false, statusDefault = 'ready' } = options
   if (!isRecord(input)) throw invalid('invalid-card', '卡片内容必须是对象。')
   if (typeof input.title !== 'string' || input.title.trim() === '') throw invalid('invalid-field', 'title 不能为空。', { path: 'title' })
-  const content = validateContentPatch(Object.fromEntries(Object.entries(input).filter(([key]) => ['title', 'type', 'tags', 'level', 'status', 'scope', 'source', 'breakdown', 'variation', 'excerpt'].includes(key))))
+  const content = validateContentPatch(Object.fromEntries(Object.entries(input).filter(([key]) => ['title', 'type', 'tags', 'stage', 'level', 'status', 'scope', 'source', 'breakdown', 'variation', 'excerpt'].includes(key))))
   content.status = content.status || statusDefault
   if (content.level === undefined) content.level = 'scene'
   if (user && input.rating !== undefined) {

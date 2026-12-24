@@ -15,6 +15,15 @@ export const VERSION = 1
 export const STATUSES = new Set(['draft', 'ready', 'used'])
 export const LEVELS = new Set(['scene', 'arc', 'book'])
 export const SOURCE_STATUSES = new Set(['pending', 'processing', 'done', 'failed'])
+export const STAGES = ['开局', '上升', '冲突', '转折', '高潮', '收束', '通用']
+// Tags describe reusable narrative methods, relationships, emotions or
+// structures only. People, places, organisations, titles and one-off plot
+// events are not tags; keep such information in the card title/breakdown.
+export const TAG_VOCABULARY = [
+  '暧昧', '吃醋', '修罗场', '反差', '嘴硬心软', '边界感', '孤独', '童年创伤', '信任崩塌', '告白', '情敌', '女追男',
+  '信息差', '误会', '打脸', '反杀', '英雄救美', '身份反转', '权力反转', '反套路', '契约', '赌约', '同居', '假系统',
+  '日常细节', '伏笔', '章末钩子', '长线换挡', '轻喜剧', '爽点',
+]
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const LIBRARY_RELATIVE = '.dsh/novel-materials/library.json'
 export const SOURCES_RELATIVE = '.dsh/novel-materials/sources.json'
@@ -80,6 +89,19 @@ export function normalizeTags(value) {
     if (tags.length >= LIMITS.tags) break
   }
   return tags
+}
+
+export function normalizeStage(value) {
+  if (!Array.isArray(value)) return []
+  const stages = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const stage = item.trim()
+    if (!STAGES.includes(stage) || stages.includes(stage)) continue
+    if (stage === '通用') return ['通用']
+    stages.push(stage)
+  }
+  return stages
 }
 
 export function normalizeSource(value) {
@@ -168,6 +190,7 @@ export function normalizeEditable(value, fallbackStatus, fallbackMeta) {
     title,
     type: text(value.type, LIMITS.type),
     tags: normalizeTags(value.tags),
+    stage: normalizeStage(value.stage !== undefined ? value.stage : meta.stage),
     level: LEVELS.has(value.level) ? value.level : fallbackLevel,
     status: STATUSES.has(value.status) ? value.status : (STATUSES.has(fallbackStatus) ? fallbackStatus : 'ready'),
     sourceId: value.sourceId !== undefined ? text(value.sourceId, LIMITS.sourceId) : fallbackSourceId,

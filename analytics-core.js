@@ -2440,7 +2440,7 @@ const RULE_SPECS = [
     title: '高频套话与陈词表达',
     kind: 'style_signal',
     severity: 'low',
-    suggestion: '把套话换成具体的动作、物件、感官细节或只属于这个人物的说法；保留少数真正服务语境的即可。',
+        suggestion: '把套话换成具体的动作、物件、感官细节或只属于这个角色的说法；保留少数真正服务语境的即可。',
     threshold: { default: 4, min: 2, max: 40 },
     collect: layout => findLiteralToneHits(layout.text, TONE_CLICHE_PHRASES),
     finalize: ({ count, threshold, hits }) => {
@@ -2534,7 +2534,7 @@ const RULE_SPECS = [
     title: '公式化段落过渡',
     kind: 'style_signal',
     severity: 'low',
-    suggestion: '减少“与此同时/另一边/画面一转”等标签式过渡；用人物动作、时间线或场景内细节完成切换。',
+        suggestion: '减少“与此同时/另一边/画面一转”等标签式过渡；用角色动作、时间线或场景内细节完成切换。',
     threshold: { default: 3, min: 2, max: 20 },
     collect: layout => {
       const hits = []
@@ -2602,7 +2602,7 @@ const RULE_SPECS = [
     title: '对白过于工整（低置信提醒）',
     kind: 'advisory',
     severity: 'low',
-    suggestion: '这只是低置信线索：可让人物对白长短错落，偶尔打断、答非所问或用动作代替提示语；若此处正是刻意整饬的风格，请保留。',
+        suggestion: '这只是低置信线索：可让角色对白长短错落，偶尔打断、答非所问或用动作代替提示语；若此处正是刻意整饬的风格，请保留。',
     threshold: { default: 6, min: 4, max: 40 },
     collect: collectDialogueSegments,
     finalize: toneTidyDialogueFinalize,
