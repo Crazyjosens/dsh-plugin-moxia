@@ -314,7 +314,7 @@ test('writeMaterialDocument never overwrites a user-authored 小说素材.md', a
   })
 })
 
-test('library-tool CLI adds cards, replaces a source, records usage and marks done', async () => {
+test('library-tool CLI adds cards, previews/applies safe merges, records usage and marks done', async () => {
   await withTempDir(async dir => {
     const libFile = libraryPath(dir)
     const srcFile = sourcesPath(dir)
@@ -326,7 +326,7 @@ test('library-tool CLI adds cards, replaces a source, records usage and marks do
       { title: '关键场景', level: 'scene', status: 'used', rating: 5, source: { title: '测试书' } },
     ]), 'utf8')
 
-    const added = await runCli('library-tool.mjs', ['add-cards', dir, payloadFile, '--source', 'src-1', '--replace-source'])
+    const added = await runCli('library-tool.mjs', ['add-cards', dir, payloadFile, '--source', 'src-1'])
     assert.equal(added.ok, true)
     assert.equal(added.added, 2)
     assert.equal(added.totalCards, 2)
@@ -345,20 +345,32 @@ test('library-tool CLI adds cards, replaces a source, records usage and marks do
     assert.equal(sources[0].cardCount, 2)
     assert.match(await readFile(join(dir, '小说素材.md'), 'utf8'), /卷一套路/)
 
-    const replacementFile = join(dir, 'replacement.json')
-    await writeFile(replacementFile, JSON.stringify([{ title: '新场景卡', level: 'scene' }]), 'utf8')
-    const replaced = await runCli('library-tool.mjs', ['add-cards', dir, replacementFile, '--source', 'src-1', '--replace-source'])
-    assert.equal(replaced.added, 1)
-    assert.equal(replaced.removed, 2)
-    assert.equal(replaced.totalCards, 1)
-    cards = await readLibrary(libFile)
-    assert.equal(cards.length, 1)
-    assert.equal(cards[0].title, '新场景卡')
-    assert.equal(cards[0].status, 'draft')
-    sources = await readSources(srcFile)
-    assert.equal(sources[0].cardCount, 1)
+    // The old destructive replacement flag is retained only as a compatibility
+    // error that guides callers to the preview/apply merge flow.
+    await assert.rejects(
+      runCli('library-tool.mjs', ['add-cards', dir, payloadFile, '--source', 'src-1', '--replace-source']),
+      error => /replace-source-removed/.test(String(error.stderr || error.message)),
+    )
 
-    const cardId = cards[0].id
+    const replacementFile = join(dir, 'replacement.json')
+    await writeFile(replacementFile, JSON.stringify([{ title: '新场景卡', level: 'scene', originKey: 'new-scene' }]), 'utf8')
+    const preview = await runCli('library-tool.mjs', ['merge-cards', dir, replacementFile, '--source', 'src-1', '--preview'])
+    assert.equal(preview.summary.add, 1)
+    assert.equal(preview.summary.retained, 2)
+    const merged = await runCli('library-tool.mjs', ['merge-cards', dir, '--apply', preview.planId])
+    assert.equal(merged.added, 1)
+    assert.equal(merged.updated, 0)
+    assert.equal(merged.retained, 2)
+    assert.equal(merged.totalCards, 3)
+    cards = await readLibrary(libFile)
+    assert.equal(cards.length, 3)
+    assert.equal(cards[0].title, '卷一套路')
+    assert.equal(cards[2].title, '新场景卡')
+    assert.equal(cards[2].status, 'draft')
+    sources = await readSources(srcFile)
+    assert.equal(sources[0].cardCount, 3)
+
+    const cardId = merged.addedIds[0]
     const used = await runCli('library-tool.mjs', ['use', dir, '--cards', cardId, '--chapter', '第3章', '--note', '开篇', '--mark-used'])
     assert.equal(used.updated, 1)
     assert.equal(used.duplicateSkipped, 0)
@@ -366,11 +378,12 @@ test('library-tool CLI adds cards, replaces a source, records usage and marks do
     assert.equal(usedAgain.updated, 0)
     assert.equal(usedAgain.duplicateSkipped, 1)
     cards = await readLibrary(libFile)
-    assert.equal(cards[0].useCount, 1)
-    assert.equal(cards[0].status, 'used')
-    assert.equal(cards[0].usageLog.length, 1)
-    assert.equal(cards[0].usageLog[0].label, '第3章')
-    assert.equal(cards[0].usageLog[0].note, '开篇')
+    const usedCard = cards.find(card => card.id === cardId)
+    assert.equal(usedCard.useCount, 1)
+    assert.equal(usedCard.status, 'used')
+    assert.equal(usedCard.usageLog.length, 1)
+    assert.equal(usedCard.usageLog[0].label, '第3章')
+    assert.equal(usedCard.usageLog[0].note, '开篇')
 
     const marked = await runCli('library-tool.mjs', ['mark-source', dir, 'src-1', 'done'])
     assert.equal(marked.ok, true)

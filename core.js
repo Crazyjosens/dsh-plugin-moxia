@@ -5,10 +5,11 @@
  * atomic writes behave identically for UI actions and AI actions.
  */
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeMaterialDocument } from './doc.js'
+import { writeFileAtomic, writeJsonAtomic as writeJsonDurable } from './atomic-write.js'
 
 export const VERSION = 1
 export const STATUSES = new Set(['draft', 'ready', 'used'])
@@ -116,13 +117,17 @@ export function normalizeUsageLog(value) {
   for (const item of value) {
     if (typeof item === 'string') {
       const label = text(item, LIMITS.usageLabel)
-      if (label) out.push({ label, at: new Date().toISOString(), note: '' })
+      if (label) out.push({ label, at: '', note: '', legacyTimestamp: true })
       continue
     }
     if (!isRecord(item)) continue
     const label = text(item.label, LIMITS.usageLabel)
     if (!label) continue
-    out.push({ label, at: isoOrNow(item.at), note: text(item.note, LIMITS.usageNote) })
+    const validAt = typeof item.at === 'string' && item.at !== '' && !Number.isNaN(Date.parse(item.at))
+    const entry = { ...item, label, at: validAt ? item.at : '', note: text(item.note, LIMITS.usageNote) }
+    if (!validAt) entry.legacyTimestamp = true
+    else delete entry.legacyTimestamp
+    out.push(entry)
   }
   return out.slice(-LIMITS.usageLog)
 }
@@ -196,19 +201,7 @@ export function coerceStoredCard(value) {
 }
 
 export async function writeJsonAtomic(file, data) {
-  await mkdir(dirname(file), { recursive: true })
-  const content = JSON.stringify(data, null, 2) + '\n'
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
-  await writeFile(temporary, content, 'utf8')
-  try {
-    await rename(temporary, file)
-  } catch {
-    try {
-      await writeFile(file, content, 'utf8')
-    } finally {
-      await unlink(temporary).catch(() => undefined)
-    }
-  }
+  return writeJsonDurable(file, data)
 }
 
 export async function readLibrary(file) {
@@ -321,11 +314,15 @@ export function bumpUsage(current, options = {}) {
     }
   }
   if (prevCount <= 0) return { card: current, changed: false }
+  // The log is a bounded recent-history window; cumulative useCount may be
+  // larger than its length. Do not erase a retained recent entry merely
+  // because the cumulative counter was decremented.
+  const nextLog = prevCount <= prevLog.length ? prevLog.slice(0, -1) : prevLog
   return {
     card: {
       ...current,
       useCount: Math.max(0, prevCount - 1),
-      usageLog: prevLog.slice(0, -1),
+      usageLog: nextLog,
       updatedAt: now,
     },
     changed: true,

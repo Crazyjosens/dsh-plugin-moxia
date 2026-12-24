@@ -15,16 +15,22 @@
 - **组合抽卡**：一键并排抽出「冲突/桥段 + 人物/情绪 + 钩子/转折」三张卡，可单独「换这张」或「整组重抽」，并可复制含卡片 id 的组合指令。
 - **抽卡冷却**：勾选「避开最近用过」并选择 3 / 5 / 10 章后，单张随机与组合抽卡都会避开使用记录里最近 N 章用过的卡（按「第X章」解析；无章节号的手动记录按近 7 天计算）。
 - **标签整理**：勾选多个碎片标签合并成一个，或给单个标签改名，批量更新并自动去重。
-- **备份与合并导入**：导出完整卡片 JSON 备份；导入备份时按「标题 + 来源书名 + 章节位置」去重合并，不覆盖现有卡片上的修改。
+- **完整备份与恢复**：「完整备份」保存素材卡、来源、使用记录、文本、分析、创作文档与 Skill 等完整工作区数据；「恢复备份」先显示恢复预览，支持合并或替换模式，恢复前自动备份当前状态，失败自动回滚。旧的卡片 JSON 合并导入仍保留。
 - **导入 TXT**：选择 `.txt` 文件，确认书名 / 作者 / 来源备注，勾选生成「拆书素材卡」和 / 或「写作 skill」，确认有权使用后提交。导入只做保存与排队，不直接消耗模型 token。
 - **来源记录面板**：显示待拆解 / 已拆解状态、勾选目标、skill 调用名与原文件路径；「复制拆解指令」一键复制到剪贴板，粘贴到聊天框发送即可触发拆解；「移除记录」两步确认删除来源登记与内部阅读副本（保留根目录原 TXT 和已生成的素材卡）。
 - **自动同步**：面板打开时每 20 秒静默同步一次文件改动，正在编辑或导入时暂停同步，不覆盖表单。
+- **1A 数据安全**：UI 与 CLI 共用跨进程锁、事务日志与崩溃恢复；写入前有自动备份；v1 数据自动迁移到 v2；评分、人工变体、累计使用次数与历史时间戳不会被普通编辑或重新拆书覆盖。
+- **安全重拆**：`merge-cards --preview` 显示新增、AI 可安全更新字段、人工修改冲突与保留的旧卡；作者确认后用 `--apply <planId>` 应用，卡片 ID 保持稳定。
+- **素材整理**：卡片可归档、移入回收站并恢复；回收站中的卡片不会出现在抽卡与统计里。
+- **中文全文搜索**：使用本地 MiniSearch + Unicode 中文分词/单双字索引，支持字段权重、前缀、适度模糊匹配与相关度排序；原有筛选继续保留，基础检索不调用模型。
+- **拆书增强**：识别更多中文分卷和章节格式、过滤目录与空标题、给出置信度/警告、按正文口径统计字数；`chapters.manual.json` 可人工修正章节范围。
+- **任务与授权**：来源记录持久化使用权确认、文件哈希、阅读覆盖范围、任务阶段/进度/重试次数/检查点与取消请求；AI 在会话中分阶段回报，失败后可从检查点继续。
 
 ## 环境要求
 
 - **DSH**：在 Windows 上的 DSH `0.3.0-rc.5` 实测可用；`package.json` 声明 `engines.dsh: "^0.3.0-rc.5"`。其他版本尚未验证，升级 DSH 后如遇兼容问题请先提交 issue。
 - **Node.js**：AI 执行拆解时会调用自带的 `library-tool.mjs`、`analyze-text.mjs`，需要 `node` 命令在 PATH 中可用（实测 Node.js 24.12.0）。
-- 无第三方 npm 依赖，不需要构建，也无需 `npm install`。
+- 运行时依赖仅 `minisearch@7.3.0`（MIT，纯 JavaScript，无原生模块），安装或更新插件后需在正式仓库目录执行 `npm install --omit=dev`。无需构建步骤；搜索、锁、事务与备份均不访问网络。
 
 ## 安装
 
@@ -61,11 +67,31 @@
 
 ### 命令行辅助脚本
 
-三个脚本都只读写本地工作区文件，不访问网络：
+脚本都只读写本地工作区文件，不访问网络：
 
 ```bash
-# 把 AI 拆出的候选卡写入素材库（自动生成 UUID、强制待整理、重算来源卡数、刷新文档）
-node library-tool.mjs add-cards "<workspace>" "<cards.json>" --source "<sourceId>" --replace-source
+# 新增 AI 候选卡（自动生成 UUID、强制待整理、记录字段指纹）
+node library-tool.mjs add-cards "<workspace>" "<cards.json>" --source "<sourceId>"
+
+# 安全重拆：先预览差异（不修改正式数据），把返回的 planId 给用户确认后再应用
+node library-tool.mjs merge-cards "<workspace>" "<cards.json>" --source "<sourceId>" --preview
+node library-tool.mjs merge-cards "<workspace>" --apply "<planId>"
+# 旧 --replace-source 已停用：会返回 replace-source-removed 并提示使用安全合并
+
+# 持久化拆书任务：start | progress | cancel | finish | fail | reset
+node library-tool.mjs task "<workspace>" "<sourceId>" start
+node library-tool.mjs task "<workspace>" "<sourceId>" progress --phase reading --percent 35 --checkpoint "已读第1-20章"
+node library-tool.mjs task "<workspace>" "<sourceId>" finish --closely "第1-30章" --skimmed "第31-100章"
+
+# 归档 / 从归档恢复；移入回收站用 delete RPC，恢复用 restoreTrash RPC
+node library-tool.mjs archive "<workspace>" "<cardId>"
+node library-tool.mjs archive "<workspace>" "<cardId>" --restore
+
+# 完整本地备份、校验、恢复预览与应用（备份路径可传 ID 或目录）
+node backup-tool.mjs backup "<workspace>" --label "阶段性备份"
+node backup-tool.mjs list "<workspace>"
+node backup-tool.mjs preview "<workspace>" "<backupId>" --mode merge
+node backup-tool.mjs apply "<workspace>" "<planId>"
 
 # 更新来源拆解状态：pending | processing | done | failed
 node library-tool.mjs mark-source "<workspace>" "<sourceId>" done
@@ -78,6 +104,8 @@ node library-tool.mjs sync-doc "<workspace>"
 
 # 统计 TXT 章节结构（输出到 .dsh/novel-materials/analysis/<id>/）
 node analyze-text.mjs "<workspace>" "<sourceId>"
+# 先用确认后的章节范围文件覆盖自动切分（1-based，含首尾行）
+node analyze-text.mjs "<workspace>" "<sourceId>" --manual "<chapters.json>"
 ```
 
 ## 数据存放位置
@@ -93,6 +121,9 @@ node analyze-text.mjs "<workspace>" "<sourceId>"
 | 原始 TXT | 当前工作区根目录 |
 | 生成的写作 skill | `.dsh/skills/<skillSlug>/` |
 | 自动生成的阅读文档 | `小说素材.md`（勿手工编辑） |
+| 跨进程锁、事务与恢复计划 | `.dsh/novel-materials/.control/`（程序控制数据，勿手工修改） |
+| 自动/手动完整备份 | `.dsh/novel-materials/backups/`（默认保留最近 12 份自动备份） |
+| 数据架构版本 | `library.json` / `sources.json` 的 `version: 2` 与 `revision` |
 
 ## 数据与隐私
 
@@ -110,12 +141,15 @@ node analyze-text.mjs "<workspace>" "<sourceId>"
 
 ## 可靠性设计
 
-- 卡片和来源的所有增删改（UI 与 AI）共用 `core.js` 校验与原子写入；UI 编辑保留 `level`、`sourceId` 及未知扩展字段。
-- 自动修复非法 / 重复 / 字面量 `randomUUID` 的卡片 id；删除卡片时只删匹配的那一条。
-- AI 通过 `library-tool.mjs` 写入卡片和更新来源状态（自动生成真实 UUID、强制 `draft`、维护来源卡数、重新生成 `小说素材.md`），不手工拼 JSON。
-- 同一来源重拆使用 `--replace-source`，只替换该来源之前生成的卡，不重复堆叠。
+- 卡片和来源的 UI 与 CLI 写入共用 `workspace-lock.js` 的跨进程锁、`transaction-store.js` 的日志事务与 `schema.js` 的严格校验。进程内队列只用于排队，不作为并发保护。详见 [docs/data-safety.md](docs/data-safety.md)。
+- 事务状态显式区分 `preparing/prepared/committing/committed/rolling-back/rolled-back`：提交中崩溃幂等前滚，回滚中崩溃继续回滚。原子写只使用临时文件 + `fsync` + `rename`，绝不降级为直接覆盖。
+- 非法或未知版本的数据会被拒绝并保持磁盘原样，不会自动删除卡片、替换 ID、清空来源或截断字段。v1 → v2 迁移前强制创建完整备份。
+- 普通内容编辑只提交可编辑字段并带卡片 `revision`；过期编辑返回 `version-conflict`。评分、累计次数、使用历史和来源关联由独立操作维护。
+- 重拆先 `merge-cards --preview` 再 `--apply <planId>`；按稳定 `originKey` 与字段指纹识别 AI 可更新字段，人工修改进入冲突清单、默认保留；未匹配旧卡不删除。旧 `--replace-source` 参数已停用，仅返回迁移提示。
 - `skillSlug` 同时对磁盘已有 skill 目录和 `sources.json` 已预留的 slug 查重，避免同名书互相覆盖。
 - `小说素材.md` 只有在内容实际变化时才重写；若工作区已有同名非自动生成文件，则写到 `小说素材_自动生成.md`。
+- 完整备份逐文件校验 SHA-256；恢复先生成计划并校验 `revision`，应用前再次校验备份、版本和过期时间，自动创建 `pre-restore` 备份。详见 [docs/backup-restore.md](docs/backup-restore.md)。
+- 自动备份每日首次修改前触发一次；迁移、恢复、安全合并前也会自动备份。备份保存在本地，不上传、不进入模型提示。
 - RPC 通道仅允许工作区所有者（owner）调用。
 
 ## 已知限制
@@ -124,6 +158,10 @@ node analyze-text.mjs "<workspace>" "<sourceId>"
 - 仅支持 TXT，不支持 EPUB / DOCX / PDF / 扫描件 OCR。
 - 拆解质量取决于当前会话模型与阅读覆盖范围；插件会要求 AI 如实说明哪些章节细读、哪些略读，但不能保证分析一定准确。
 - 素材库为单用户本地工具设计，不含多人协作或云同步。
+- 本阶段只覆盖素材库及其拆书、备份和任务安全，不包含作品管理、人物世界观、大纲/伏笔、长期记忆、审稿编辑器；这些是后续阶段目标，现有 `Chuangzuo.md` 与 Skill 继续作为创作规则。
+- 章节自动切分仍是启发式；低置信度、目录或异常标题应在拆解前人工检查。手动修正通过 `chapters.manual.json` / `--manual` 完成。
+- 任务进度、检查点是 AI 通过脚本按实际阶段回报的协作式记录，不是后台自动运行模型的长任务队列。取消请求在 AI 下一次调用脚本时生效。
+- 跨进程锁只承诺本机本地磁盘；网络共享目录、多机同时编辑不支持。
 
 ## 目录结构
 
@@ -131,10 +169,21 @@ node analyze-text.mjs "<workspace>" "<sourceId>"
 .
 ├─ index.js               # DSH Host 插件：RPC 通道与系统提示词
 ├─ client.js              # 右侧边栏前端（window.__ModuleLoader__ 模块）
-├─ core.js                # 校验、原子写入、评分 / 使用计数、拼音 slug 等共享数据层
+├─ core.js                # 向后兼容的纯校验、评分 / 使用计数、拼音 slug 等共享函数
+├─ atomic-write.js        # fsync + rename 原子写，无覆盖回退
+├─ workspace-lock.js      # 跨进程锁、心跳、陈旧锁回收
+├─ transaction-store.js   # 双文件事务日志、前滚/回滚恢复、版本号
+├─ schema.js              # 严格字段校验与 v1 → v2 迁移
+├─ card-merge.js          # 安全重拆：稳定 ID、字段指纹、预览/应用
+├─ task-store.js          # 持久化拆书任务、检查点、覆盖记录
+├─ backup.js              # 完整备份、校验、预览、恢复与回滚
+├─ backup-tool.mjs        # 备份与恢复 CLI
+├─ search-core.js         # 本地 MiniSearch 中文检索
+├─ analyzer-core.js       # 章节切分与客观统计纯函数
 ├─ doc.js                 # 生成 小说素材.md
-├─ analyze-text.mjs       # TXT 章节切分与客观统计
-├─ library-tool.mjs       # AI 写入卡片 / 来源状态 / 使用记录的 CLI
+├─ analyze-text.mjs       # TXT 章节切分、人工修正与客观统计 CLI
+├─ library-tool.mjs       # AI 写入卡片 / 安全合并 / 任务 / 使用记录的 CLI
+├─ docs/                  # 数据安全与备份恢复指南
 ├─ sync-doc.mjs           # 仅刷新 小说素材.md
 ├─ pinyin-data.json       # 由 Unicode Unihan kMandarin 生成的拼音表（见 THIRD_PARTY_NOTICES.md）
 ├─ scripts/
@@ -152,10 +201,13 @@ node analyze-text.mjs "<workspace>" "<sourceId>"
 
 ## 开发与测试
 
-需要 Node.js 20 及以上（CI 在 Node 20 与 24 上运行）：
+需要 Node.js 20 及以上（CI 在 Node 20 与 24 上运行）。安装运行时依赖后运行测试：
 
 ```bash
-# 运行全部测试（使用 Node 内置测试运行器，无第三方依赖）
+# 首次安装依赖（仅 MiniSearch；无原生模块）
+npm install --ignore-scripts
+
+# 运行全部测试（Node 内置测试运行器）
 npm test
 
 # 或
@@ -174,4 +226,4 @@ node scripts/build-pinyin-data.mjs <path-to-Unihan_Readings.txt>
 
 ## 许可证
 
-本项目代码与文档采用 [MIT License](LICENSE)。第三方数据（Unicode Unihan）按其自身许可证授权，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目代码与文档采用 [MIT License](LICENSE)。第三方依赖 MiniSearch（MIT）与第三方数据 Unicode Unihan 按其自身许可证授权，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

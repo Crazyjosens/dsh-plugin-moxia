@@ -219,6 +219,40 @@ window.__ModuleLoader__.load({
       'backup.importError': '导入备份失败：{message}',
       'stats.scoreLine': '平均评分 {avg}（已评 {rated} 张）· 未用过 {unused} 张',
       'stats.levelLine': '全书大纲 {book} · 卷级套路 {arc} · 场景 {scene}',
+      'sort.relevance': '相关度优先',
+      'form.protectedHint': '评分与使用记录请在卡片上操作；保存内容不会重置评分、累计次数或历史时间。',
+      'card.archive': '归档',
+      'card.unarchive': '恢复到在库',
+      'card.restoreTrash': '从回收站恢复',
+      'card.trash': '移到回收站',
+      'view.active': '在库',
+      'view.archived': '归档',
+      'view.trash': '回收站',
+      'header.fullBackup': '完整备份',
+      'header.restorePanel': '恢复备份',
+      'backup.fullDone': '已创建完整备份：{id}（{files} 个文件）',
+      'backup.fullError': '完整备份失败：{message}',
+      'restore.title': '完整备份与恢复',
+      'restore.choose': '选择备份',
+      'restore.mode': '恢复模式',
+      'restore.merge': '合并导入（保留现有数据，冲突不覆盖）',
+      'restore.replace': '替换恢复（用备份替换素材库与冲突文件）',
+      'restore.preview': '生成恢复预览',
+      'restore.apply': '确认应用此恢复',
+      'restore.close': '返回',
+      'restore.empty': '还没有备份。先点「完整备份」。',
+      'restore.hint': '恢复前会自动备份当前数据；先预览再应用。备份仅保存在本机。',
+      'restore.summary': '文件：新建 {create} · 相同 {same} · 覆盖 {overwrite} · 冲突保留 {conflict}；卡片恢复 {cardsRestore}，保留现状 {cardsKeepCurrent}，来源恢复 {sourcesRestore}。',
+      'restore.applied': '恢复完成，共 {cards} 张卡、{sources} 个来源。',
+      'restore.planExpired': '预览已过期或数据已变化，请重新生成预览。',
+      'task.progress': '进度 {percent}% · {phase}',
+      'task.cancel': '取消拆解',
+      'task.retry': '重置为待拆解',
+      'task.coverage': '阅读范围：{summary}',
+      'task.error': '失败原因：{message}',
+      'source.rightsOk': '已记录使用权确认',
+      'form.saveConflict': '保存冲突：这张卡已被其他窗口或 AI 修改，请刷新后重试。',
+      'notice.searchRelevance': '正在按相关度检索…',
     }
 
     const EN = {
@@ -429,6 +463,40 @@ window.__ModuleLoader__.load({
       'backup.importError': 'Backup import failed: {message}',
       'stats.scoreLine': 'Average rating {avg} ({rated} rated) · Unused {unused}',
       'stats.levelLine': 'Book outline {book} · Arc {arc} · Scene {scene}',
+      'sort.relevance': 'Relevance first',
+      'form.protectedHint': 'Ratings and usage are managed from the card; saving content never resets ratings, cumulative counts or historical timestamps.',
+      'card.archive': 'Archive',
+      'card.unarchive': 'Restore to library',
+      'card.restoreTrash': 'Restore from trash',
+      'card.trash': 'Move to trash',
+      'view.active': 'Library',
+      'view.archived': 'Archived',
+      'view.trash': 'Trash',
+      'header.fullBackup': 'Full backup',
+      'header.restorePanel': 'Restore',
+      'backup.fullDone': 'Full backup created: {id} ({files} files)',
+      'backup.fullError': 'Full backup failed: {message}',
+      'restore.title': 'Full backup & restore',
+      'restore.choose': 'Choose a backup',
+      'restore.mode': 'Restore mode',
+      'restore.merge': 'Merge (keep current data; conflicts are not overwritten)',
+      'restore.replace': 'Replace (restore canonical data and conflicting files)',
+      'restore.preview': 'Preview restore',
+      'restore.apply': 'Apply this restore',
+      'restore.close': 'Back',
+      'restore.empty': 'No backups yet. Create a full backup first.',
+      'restore.hint': 'Current data is backed up automatically before restore. Preview first; backups stay local.',
+      'restore.summary': 'Files: create {create} · same {same} · overwrite {overwrite} · conflict {conflict}; cards restored {cardsRestore}, kept {cardsKeepCurrent}, sources restored {sourcesRestore}.',
+      'restore.applied': 'Restore completed: {cards} cards, {sources} sources.',
+      'restore.planExpired': 'Preview expired or data changed; please preview again.',
+      'task.progress': '{percent}% · {phase}',
+      'task.cancel': 'Cancel analysis',
+      'task.retry': 'Reset to pending',
+      'task.coverage': 'Reading coverage: {summary}',
+      'task.error': 'Error: {message}',
+      'source.rightsOk': 'Usage confirmation recorded',
+      'form.saveConflict': 'Save conflict: this card was changed in another window or by AI. Refresh and retry.',
+      'notice.searchRelevance': 'Searching by relevance…',
     }
 
     const CSS = `
@@ -610,6 +678,10 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
         },
         variation: stringValue(value.variation),
         excerpt: stringValue(value.excerpt),
+        originKey: stringValue(value.originKey),
+        revision: Number.isFinite(Number(value.revision)) ? Math.max(0, Math.round(Number(value.revision))) : 0,
+        archivedAt: stringValue(value.archivedAt),
+        deletedAt: stringValue(value.deletedAt),
         createdAt: stringValue(value.createdAt),
         updatedAt: stringValue(value.updatedAt),
       }
@@ -789,6 +861,24 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
         skillSlug: stringValue(value.skillSlug),
         skillPath: stringValue(value.skillPath),
         cardCount: typeof value.cardCount === 'number' ? value.cardCount : 0,
+        fileHash: stringValue(value.fileHash),
+        processedAt: stringValue(value.processedAt),
+        error: stringValue(value.error),
+        rights: isRecord(value.rights) ? {
+          confirmed: value.rights.confirmed === true,
+          confirmedAt: stringValue(value.rights.confirmedAt),
+          basis: stringValue(value.rights.basis),
+        } : null,
+        task: isRecord(value.task) ? {
+          phase: stringValue(value.task.phase) || 'queued',
+          percent: Number.isFinite(Number(value.task.percent)) ? Math.max(0, Math.min(100, Number(value.task.percent))) : 0,
+          attempts: Number.isFinite(Number(value.task.attempts)) ? Math.max(0, Number(value.task.attempts)) : 0,
+          cancelRequested: value.task.cancelRequested === true,
+          checkpoint: stringValue(value.task.checkpoint),
+          error: stringValue(value.task.error),
+          coverage: isRecord(value.task.coverage) ? value.task.coverage : null,
+        } : null,
+        readingCoverage: isRecord(value.readingCoverage) ? value.readingCoverage : null,
       }
     }
 
@@ -862,6 +952,12 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           note: note.trim(),
           contentBase64,
           options: { cards: wantCards, skill: wantSkill },
+          rightsConfirmed: confirmed,
+          rights: {
+            confirmed,
+            basis: '用户通过导入表单确认有权使用该文本',
+            note,
+          },
         })
       }
 
@@ -916,7 +1012,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
       )
     }
 
-    function SourcesPanel({ t, sources, busy, confirmingId, copiedId, onCopy, onRequestRemove, onConfirmRemove, onCancelRemove }) {
+    function SourcesPanel({ t, sources, busy, confirmingId, copiedId, onCopy, onRequestRemove, onConfirmRemove, onCancelRemove, onTask }) {
       if (sources.length === 0) return null
       return h('details', { className: 'nml-sources' },
         h('summary', null,
@@ -926,16 +1022,30 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
         h('div', { className: 'nml-sources-body' },
           sources.map(source => {
             const targets = [source.generateCards ? t('source.cards') : '', source.generateSkill ? t('source.skill') : ''].filter(Boolean).join(' + ')
+            const task = source.task
+            const coverage = source.readingCoverage && source.readingCoverage.summary ? source.readingCoverage : (task && task.coverage ? task.coverage : null)
             return h('div', { key: source.id, className: 'nml-source-item' },
               h('div', { className: 'nml-source-head' },
                 h('span', { className: 'nml-source-name' }, source.title || source.fileName || t('source.title')),
                 h('span', { className: 'nml-badge' }, t('source.' + (source.status || 'pending')))
               ),
               h('span', { className: 'nml-source-meta' }, targets + (source.cardCount > 0 ? ' · ' + t('source.cardCount', { count: source.cardCount }) : '')),
+              task && source.status === 'processing'
+                ? h('span', { className: 'nml-source-meta' }, t('task.progress', { percent: task.percent || 0, phase: task.phase }))
+                : null,
+              source.error ? h('span', { className: 'nml-hint' }, t('task.error', { message: source.error })) : null,
+              coverage && coverage.summary ? h('span', { className: 'nml-source-meta' }, t('task.coverage', { summary: coverage.summary })) : null,
+              source.rights && source.rights.confirmed ? h('span', { className: 'nml-source-meta' }, '✓ ' + t('source.rightsOk')) : null,
               source.generateSkill && source.skillSlug ? h('span', { className: 'nml-source-meta' }, t('source.skillSlug', { slug: source.skillSlug })) : null,
               h('span', { className: 'nml-source-meta' }, source.originalPath || ''),
               h('div', { className: 'nml-card-actions' },
                 h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => onCopy(source) }, t('source.copyPrompt')),
+                source.status === 'processing' && task && !task.cancelRequested
+                  ? h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => onTask(source.id, 'cancel') }, t('task.cancel'))
+                  : null,
+                task && (source.status === 'failed' || task.phase === 'cancelled' || task.cancelRequested)
+                  ? h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => onTask(source.id, 'reset') }, t('task.retry'))
+                  : null,
                 confirmingId === source.id
                   ? h(Fragment, null,
                       h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-danger', disabled: busy, onClick: () => onConfirmRemove(source.id) }, t('source.confirmRemove')),
@@ -1016,16 +1126,9 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
     }
 
     function buildDraft(form) {
-      const usageLog = String(form.usageText || '')
-        .split(/\r?\n/)
-        .map(line => line.trim())
-        .filter(Boolean)
-        .map(line => {
-          const parts = line.split(/[｜|]/)
-          return { label: parts[0].trim().slice(0, 80), at: new Date().toISOString(), note: parts.slice(1).join('｜').trim().slice(0, 300) }
-        })
-        .filter(entry => entry.label !== '')
-        .slice(-50)
+      // Content-only payload: ratings, cumulative useCount and usage history
+      // are protected fields managed by their dedicated operations. Saving a
+      // content edit must never rewrite historical timestamps or counts.
       return {
         title: form.title.trim(),
         type: form.type.trim(),
@@ -1033,9 +1136,6 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
         tags: parseTags(form.tags),
         status: STATUSES.includes(form.status) ? form.status : 'ready',
         scope: form.scope.trim(),
-        rating: Number(form.rating) || 0,
-        usageLog,
-        useCount: usageLog.length,
         source: {
           title: form.sourceTitle.trim(),
           author: form.sourceAuthor.trim(),
@@ -1197,7 +1297,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
       )
     }
 
-    function CardItem({ card, t, busy, confirming, onEdit, onRequestDelete, onConfirmDelete, onCancelDelete, onTypeClick, onTagClick, onScopeClick, onRate, onUseCount, onQuickStatus }) {
+    function CardItem({ card, t, busy, confirming, onEdit, onRequestDelete, onConfirmDelete, onCancelDelete, onTypeClick, onTagClick, onScopeClick, onRate, onUseCount, onQuickStatus, onArchive, onRestoreTrash }) {
       const [open, setOpen] = useState(false)
       const status = STATUSES.includes(card.status) ? card.status : 'ready'
       const level = LEVELS.includes(card.level) ? card.level : 'scene'
@@ -1250,8 +1350,14 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   status !== 'ready'
                     ? h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => onQuickStatus(card.id, 'ready') }, t('card.markReady'))
                     : null,
-                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => onEdit(card) }, t('card.edit')),
-                  h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-danger', disabled: busy, onClick: () => onRequestDelete(card.id) }, t('card.delete')))
+                  card.deletedAt
+                    ? h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-primary', disabled: busy, onClick: () => onRestoreTrash(card.id) }, t('card.restoreTrash'))
+                    : h(Fragment, null,
+                        h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => onEdit(card) }, t('card.edit')),
+                        h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => onArchive(card.id, !card.archivedAt) }, card.archivedAt ? t('card.unarchive') : t('card.archive'))),
+                  card.deletedAt
+                    ? null
+                    : h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-danger', disabled: busy, onClick: () => onRequestDelete(card.id) }, t('card.delete')))
           )
         )
       )
@@ -1502,11 +1608,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             ? h('datalist', { id: 'nml-type-options' }, typeOptions.map(option => h('option', { key: option, value: option })))
             : null,
           field(t('form.tags'), textInput('tags', '', 600), { hint: t('form.tagsHint') }),
-          h('div', { className: 'nml-form-grid' },
-            field(t('form.rating'), h('select', { className: 'nml-select', value: form.rating, onChange: setField('rating') },
-              [0, 1, 2, 3, 4, 5].map(n => h('option', { key: n, value: String(n) },
-                n === 0 ? t('form.ratingNone') : '★'.repeat(n) + '（' + n + ' 星）')))),
-            field(t('form.scope'), h('input', {
+          field(t('form.scope'), h('input', {
               className: 'nml-input',
               type: 'text',
               value: form.scope,
@@ -1514,13 +1616,12 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               maxLength: 40,
               list: 'nml-scope-options',
               onChange: setField('scope'),
-            }), { hint: t('form.scopeHint') })
-          ),
+            }), { hint: t('form.scopeHint') }),
           scopeOptions && scopeOptions.length > 0
             ? h('datalist', { id: 'nml-scope-options' },
                 scopeOptions.filter(s => s !== '').map(s => h('option', { key: 'scope-opt:' + s, value: s })))
             : null,
-          field(t('form.usageLog'), textArea('usageText', 2, 6000, '第12章｜当众翻盘'), { hint: t('form.usageLogHint') }),
+          h('p', { className: 'nml-hint' }, t('form.protectedHint')),
           h('h3', { className: 'nml-section-title' }, t('form.sourceSection')),
           field(t('form.sourceTitle'), textInput('sourceTitle', '', 200)),
           h('div', { className: 'nml-form-grid' },
@@ -1574,7 +1675,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
         }
 
         function Body({ sessionId, t }) {
-          const [cards, setCards] = useState([])
+          const [rawCards, setRawCards] = useState([])
           const [workspace, setWorkspace] = useState(null)
           const [file, setFile] = useState('')
           const [docFile, setDocFile] = useState('')
@@ -1607,13 +1708,22 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           const [copiedSourceId, setCopiedSourceId] = useState(null)
           const [busy, setBusy] = useState(false)
           const [actionError, setActionError] = useState(null)
+          const [viewMode, setViewMode] = useState('active')
+          const [relevance, setRelevance] = useState(null)
+          const [revision, setRevision] = useState(0)
+          const [backupPanel, setBackupPanel] = useState(null)
           const scrollRef = useRef(null)
           const backupInputRef = useRef(null)
           const quietGuardRef = useRef({})
           quietGuardRef.current = { editing, importOpen, busy: busy || importing, loading }
+          const cards = useMemo(() => rawCards.filter(card => {
+            if (viewMode === 'trash') return Boolean(card.deletedAt)
+            if (viewMode === 'archived') return !card.deletedAt && Boolean(card.archivedAt)
+            return !card.deletedAt && !card.archivedAt
+          }), [rawCards, viewMode])
 
           useEffect(() => {
-            setCards([])
+            setRawCards([])
             setWorkspace(null)
             setFile('')
             setDocFile('')
@@ -1644,7 +1754,35 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             setConfirmingId(null)
             setBusy(false)
             setActionError(null)
+            setViewMode('active')
+            setRelevance(null)
+            setRevision(0)
+            setBackupPanel(null)
           }, [sessionId])
+
+          // Relevance search is local-only on the Host (MiniSearch, no model
+          // calls). Keep the old exact filtering as fallback while it loads.
+          useEffect(() => {
+            const q = query.trim()
+            if (q === '' || typeof sessionId !== 'string' || sessionId === '') {
+              setRelevance(null)
+              return undefined
+            }
+            let alive = true
+            const controller = new AbortController()
+            const timer = setTimeout(() => {
+              call('search', { sessionId, query: q }, controller.signal).then(result => {
+                if (!alive || !result.ok) return
+                const hits = isRecord(result.value) && Array.isArray(result.value.hits) ? result.value.hits : []
+                setRelevance(hits.map(hit => ({ id: stringValue(hit.id), score: Number(hit.score) || 0 })))
+              }).catch(() => undefined)
+            }, 160)
+            return () => {
+              alive = false
+              clearTimeout(timer)
+              controller.abort()
+            }
+          }, [sessionId, query, revision, rawCards])
 
           useEffect(() => {
             let alive = true
@@ -1660,11 +1798,12 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               if (!alive) return
               if (result.ok) {
                 const value = isRecord(result.value) ? result.value : {}
-                setCards(Array.isArray(value.cards) ? value.cards.map(normalizeCard).filter(card => card.id !== '') : [])
+                setRawCards(Array.isArray(value.cards) ? value.cards.map(normalizeCard).filter(card => card.id !== '') : [])
                 setWorkspace(isRecord(value.workspace) ? value.workspace : null)
                 setFile(typeof value.file === 'string' ? value.file : '')
                 setDocFile(typeof value.docFile === 'string' ? value.docFile : '')
                 setSources(Array.isArray(value.sources) ? value.sources.map(normalizeSourceRecord) : [])
+                if (typeof value.revision === 'number') setRevision(value.revision)
                 setLoadError(null)
               } else {
                 setLoadError(t('error.load', { message: errorText(result.error, t('error.unknown')) }))
@@ -1689,8 +1828,9 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               call('load', { sessionId }).then(result => {
                 if (!result.ok) return
                 const value = isRecord(result.value) ? result.value : {}
-                setCards(Array.isArray(value.cards) ? value.cards.map(normalizeCard).filter(card => card.id !== '') : [])
+                setRawCards(Array.isArray(value.cards) ? value.cards.map(normalizeCard).filter(card => card.id !== '') : [])
                 setSources(Array.isArray(value.sources) ? value.sources.map(normalizeSourceRecord) : [])
+                if (typeof value.revision === 'number') setRevision(value.revision)
                 if (typeof value.docFile === 'string') setDocFile(value.docFile)
               }).catch(() => undefined)
             }, 20000)
@@ -1735,6 +1875,11 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           const activeFilters = query.trim() !== '' || typeFilter !== '' || tagFilter !== '' || statusFilter !== '' || levelFilter !== ''
             || scopeFilter !== '' || useFilter !== '' || ratingFilter !== ''
           const selectedTag = tagFilter.startsWith('g:') ? tagFilter.slice(2) : ''
+          const searchRank = useMemo(() => {
+            const map = new Map()
+            if (Array.isArray(relevance)) relevance.forEach((hit, index) => map.set(hit.id, index))
+            return map
+          }, [relevance])
 
           const filteredSorted = useMemo(() => {
             const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
@@ -1750,6 +1895,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               if (ratingFilter === 'unrated' && card.rating !== 0) return false
               if (ratingFilter !== '' && ratingFilter !== 'unrated' && card.rating < Number(ratingFilter)) return false
               if (terms.length === 0) return true
+              if (relevance !== null) return searchRank.has(card.id)
               const haystack = cardSearchText(card, t)
               return terms.every(term => haystack.includes(term))
             })
@@ -1758,8 +1904,11 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             }
             if (sortBy === 'useDesc') return list.slice().sort((a, b) => (b.useCount || 0) - (a.useCount || 0))
             if (sortBy === 'useAsc') return list.slice().sort((a, b) => (a.useCount || 0) - (b.useCount || 0))
+            if (query.trim() !== '' && relevance !== null && (sortBy === 'relevance' || sortBy === 'updated')) {
+              return list.slice().sort((a, b) => (searchRank.get(a.id) ?? 1e9) - (searchRank.get(b.id) ?? 1e9))
+            }
             return list
-          }, [sortedAll, query, typeFilter, selectedTag, statusFilter, levelFilter, scopeFilter, useFilter, ratingFilter, sortBy, t])
+          }, [sortedAll, query, typeFilter, selectedTag, statusFilter, levelFilter, scopeFilter, useFilter, ratingFilter, sortBy, t, relevance, searchRank])
 
           const inspiration = useMemo(() => {
             if (inspirationId === null) return null
@@ -1777,7 +1926,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             if (!avoidRecent) return pool
             return pool.filter(card => !isCardInCooling(card, maxUsedChapter, coolChapters))
           }, [pool, avoidRecent, maxUsedChapter, coolChapters])
-          const randomDisabled = pool.length === 0 || busy
+          const randomDisabled = pool.length === 0 || busy || viewMode !== 'active'
           const initialBlocked = cards.length === 0 && (loading || loadError !== null)
 
           const clearFilters = () => {
@@ -1866,11 +2015,12 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             if (busy) return
             const mode = editing !== null && editing.mode === 'edit' ? 'edit' : 'create'
             const editingId = mode === 'edit' && editing !== null && editing.card !== null ? editing.card.id : ''
+            const baseRevision = mode === 'edit' && editing !== null && editing.card !== null ? editing.card.revision : undefined
             setBusy(true)
             setActionError(null)
             try {
               const result = mode === 'edit'
-                ? await call('update', { sessionId, id: editingId, card: draft })
+                ? await call('update', { sessionId, id: editingId, card: draft, baseRevision })
                 : await call('create', { sessionId, card: draft })
               if (result.ok) {
                 const saved = normalizeCard(isRecord(result.value) ? result.value.card : {})
@@ -1878,7 +2028,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   setActionError(t('error.save', { message: t('error.unknown') }))
                   return
                 }
-                setCards(previous => {
+                setRawCards(previous => {
                   const index = previous.findIndex(card => card.id === saved.id)
                   if (index === -1) return previous.concat([saved])
                   const next = previous.slice()
@@ -1887,7 +2037,15 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 })
                 setEditing(null)
                 setConfirmingId(null)
+                if (typeof result.value.revision === 'number') setRevision(result.value.revision)
               } else {
+                if (result.error && String(result.error.code || '').includes('version-conflict')) {
+                  const currentCard = result.error.details && result.error.details.currentCard
+                  if (isRecord(currentCard)) replaceCardInState(currentCard)
+                  setEditing(null)
+                  setActionError(t('form.saveConflict') + ' ' + errorText(result.error, ''))
+                  return
+                }
                 setActionError(t('error.save', { message: errorText(result.error, t('error.unknown')) }))
               }
             } catch (error) {
@@ -1903,7 +2061,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             try {
               const result = await call('delete', { sessionId, id })
               if (result.ok) {
-                setCards(previous => previous.filter(card => card.id !== id))
+                setRawCards(previous => previous.map(card => card.id === id ? { ...card, deletedAt: new Date().toISOString() } : card))
                 setInspirationId(previous => previous === id ? null : previous)
                 setConfirmingId(null)
               } else {
@@ -1911,6 +2069,58 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               }
             } catch (error) {
               setActionError(t('error.delete', { message: errorText(error, t('error.unknown')) }))
+            } finally {
+              setBusy(false)
+            }
+          }
+          const handleArchive = async (id, archived) => {
+            if (busy) return
+            setBusy(true)
+            setActionError(null)
+            try {
+              const result = await call('archive', { sessionId, id, archived })
+              if (result.ok && isRecord(result.value)) {
+                replaceCardInState(result.value.card)
+                if (typeof result.value.revision === 'number') setRevision(result.value.revision)
+                setConfirmingId(null)
+              } else setActionError(errorText(result.error, t('error.unknown')))
+            } catch (error) {
+              setActionError(errorText(error, t('error.unknown')))
+            } finally {
+              setBusy(false)
+            }
+          }
+          const handleRestoreTrash = async id => {
+            if (busy) return
+            setBusy(true)
+            setActionError(null)
+            try {
+              const result = await call('restoreTrash', { sessionId, id })
+              if (result.ok && isRecord(result.value)) {
+                replaceCardInState(result.value.card)
+                if (typeof result.value.revision === 'number') setRevision(result.value.revision)
+                setConfirmingId(null)
+              } else setActionError(errorText(result.error, t('error.unknown')))
+            } catch (error) {
+              setActionError(errorText(error, t('error.unknown')))
+            } finally {
+              setBusy(false)
+            }
+          }
+          const handleTaskAction = async (id, action) => {
+            if (busy) return
+            setBusy(true)
+            setActionError(null)
+            try {
+              const result = await call('task', { sessionId, id, action })
+              if (result.ok && isRecord(result.value) && isRecord(result.value.source)) {
+                const updated = normalizeSourceRecord(result.value.source)
+                setSources(previous => previous.map(source => source.id === id ? updated : source))
+                if (typeof result.value.revision === 'number') setRevision(result.value.revision)
+                setNotice(action === 'cancel' ? '已请求取消；AI 会在下一步停止，未完成的结果不会记为完成。' : '任务已重置为待拆解，可复制拆解指令从检查点继续。')
+              } else setActionError(errorText(result.error, t('error.unknown')))
+            } catch (error) {
+              setActionError(errorText(error, t('error.unknown')))
             } finally {
               setBusy(false)
             }
@@ -2007,7 +2217,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           const replaceCardInState = savedRaw => {
             const saved = normalizeCard(savedRaw)
             if (saved.id !== '') {
-              setCards(previous => previous.map(card => card.id === saved.id ? saved : card))
+              setRawCards(previous => previous.map(card => card.id === saved.id ? saved : card))
             }
           }
 
@@ -2064,7 +2274,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               const result = await call('mergeTags', { sessionId, from, to })
               if (result.ok && isRecord(result.value)) {
                 const value = result.value
-                if (Array.isArray(value.cards)) setCards(value.cards.map(normalizeCard).filter(card => card.id !== ''))
+                if (Array.isArray(value.cards)) setRawCards(value.cards.map(normalizeCard).filter(card => card.id !== ''))
                 setTagMergeOpen(false)
                 setNotice(t('tagMerge.done', { count: typeof value.changedCount === 'number' ? value.changedCount : 0 }))
               } else {
@@ -2077,6 +2287,84 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             }
           }
 
+          const handleCreateFullBackup = async () => {
+            if (busy) return
+            setBusy(true)
+            setActionError(null)
+            try {
+              const result = await call('createBackup', { sessionId })
+              if (result.ok && isRecord(result.value) && isRecord(result.value.backup)) {
+                const backup = result.value.backup
+                setNotice(t('backup.fullDone', { id: backup.id, files: backup.fileCount || 0 }))
+              } else setNotice(t('backup.fullError', { message: errorText(result.error, t('error.unknown')) }))
+            } catch (error) {
+              setNotice(t('backup.fullError', { message: errorText(error, t('error.unknown')) }))
+            } finally {
+              setBusy(false)
+            }
+          }
+          const handleOpenRestore = async () => {
+            if (busy) return
+            setBusy(true)
+            setActionError(null)
+            try {
+              const result = await call('listBackups', { sessionId })
+              if (result.ok && isRecord(result.value) && Array.isArray(result.value.backups)) {
+                const backups = result.value.backups
+                setBackupPanel({ backups, selectedId: backups.length > 0 ? backups[0].id : '', mode: 'merge', plan: null, error: null, applying: false })
+              } else setActionError(errorText(result.error, t('error.unknown')))
+            } catch (error) {
+              setActionError(errorText(error, t('error.unknown')))
+            } finally {
+              setBusy(false)
+            }
+          }
+          const handlePreviewRestore = async () => {
+            if (busy || backupPanel === null || backupPanel.selectedId === '') return
+            setBusy(true)
+            setBackupPanel(previous => previous === null ? null : { ...previous, plan: null, error: null })
+            try {
+              const result = await call('previewRestore', { sessionId, backupId: backupPanel.selectedId, mode: backupPanel.mode })
+              if (result.ok && isRecord(result.value)) {
+                setBackupPanel(previous => previous === null ? null : { ...previous, plan: result.value.plan, error: null })
+              } else {
+                const message = errorText(result.error, t('error.unknown'))
+                setBackupPanel(previous => previous === null ? null : { ...previous, plan: null, error: message })
+              }
+            } catch (error) {
+              const message = errorText(error, t('error.unknown'))
+              setBackupPanel(previous => previous === null ? null : { ...previous, plan: null, error: message })
+            } finally {
+              setBusy(false)
+            }
+          }
+          const handleApplyRestore = async () => {
+            if (busy || backupPanel === null || !isRecord(backupPanel.plan)) return
+            setBusy(true)
+            setBackupPanel(previous => previous === null ? null : { ...previous, applying: true, error: null })
+            try {
+              const result = await call('applyRestore', { sessionId, planId: backupPanel.plan.id })
+              if (result.ok && isRecord(result.value)) {
+                setBackupPanel(null)
+                setEditing(null)
+                setImportOpen(false)
+                setTagMergeOpen(false)
+                setInspirationId(null)
+                setComboIds(null)
+                setReloadToken(value => value + 1)
+                const summary = isRecord(result.value.summary) ? result.value.summary : {}
+                setNotice(t('restore.applied', { cards: summary.cards || 0, sources: summary.sources || 0 }))
+              } else {
+                const message = errorText(result.error, t('error.unknown'))
+                setBackupPanel(previous => previous === null ? null : { ...previous, applying: false, error: message })
+              }
+            } catch (error) {
+              const message = errorText(error, t('error.unknown'))
+              setBackupPanel(previous => previous === null ? null : { ...previous, applying: false, error: message })
+            } finally {
+              setBusy(false)
+            }
+          }
           const handleExportBackup = async () => {
             if (busy) return
             setBusy(true)
@@ -2168,6 +2456,65 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             setNotice(okCopy ? t('inspiration.copiedPrompt') : promptText)
           }
 
+          if (backupPanel !== null) {
+            const plan = backupPanel.plan
+            return h('div', { className: 'nml-root' },
+              h('style', null, CSS),
+              h('div', { className: 'nml-editor' },
+                h('div', { className: 'nml-editor-head' },
+                  h('button', { type: 'button', className: 'nml-icon-btn', disabled: busy, onClick: () => setBackupPanel(null) }, '←'),
+                  h('h2', { className: 'nml-editor-title' }, t('restore.title'))
+                ),
+                h('div', { className: 'nml-editor-scroll' },
+                  backupPanel.error !== null ? h('div', { className: 'nml-error', role: 'alert' }, backupPanel.error) : null,
+                  h('p', { className: 'nml-hint' }, t('restore.hint')),
+                  backupPanel.backups.length === 0
+                    ? h('p', { className: 'nml-hint' }, t('restore.empty'))
+                    : h(Fragment, null,
+                        h('label', { className: 'nml-field' },
+                          h('span', { className: 'nml-label' }, t('restore.choose')),
+                          h('select', { className: 'nml-select', value: backupPanel.selectedId, disabled: busy, onChange: event => setBackupPanel(previous => ({ ...previous, selectedId: event.target.value, plan: null, error: null })) },
+                            backupPanel.backups.map(backup => h('option', { key: backup.id, value: backup.id },
+                              (backup.kind || 'manual') + ' · ' + (backup.createdAt || '') + ' · ' + backup.id))
+                          )
+                        ),
+                        h('label', { className: 'nml-field' },
+                          h('span', { className: 'nml-label' }, t('restore.mode')),
+                          h('select', { className: 'nml-select', value: backupPanel.mode, disabled: busy, onChange: event => setBackupPanel(previous => ({ ...previous, mode: event.target.value, plan: null, error: null })) },
+                            h('option', { value: 'merge' }, t('restore.merge')),
+                            h('option', { value: 'replace' }, t('restore.replace'))
+                          )
+                        ),
+                        h('div', { className: 'nml-card-actions' },
+                          h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || backupPanel.selectedId === '', onClick: handlePreviewRestore }, t('restore.preview'))
+                        ),
+                        plan !== null && isRecord(plan)
+                          ? h(Fragment, null,
+                              h('div', { className: 'nml-notice' },
+                                t('restore.summary', {
+                                  create: (plan.summary.files && plan.summary.files.create) || 0,
+                                  same: (plan.summary.files && plan.summary.files.same) || 0,
+                                  overwrite: (plan.summary.files && plan.summary.files.overwrite) || 0,
+                                  conflict: (plan.summary.files && plan.summary.files.conflict) || 0,
+                                  cardsRestore: plan.summary.cardsRestore || 0,
+                                  cardsKeepCurrent: plan.summary.cardsKeepCurrent || 0,
+                                  sourcesRestore: plan.summary.sourcesRestore || 0,
+                                })
+                              ),
+                              h('div', { className: 'nml-card-actions', style: { marginTop: '10px' } },
+                                h('button', { type: 'button', className: 'nml-btn nml-btn-danger', disabled: busy || backupPanel.applying, onClick: handleApplyRestore }, backupPanel.applying ? t('loading') : t('restore.apply'))
+                              ),
+                              h('p', { className: 'nml-hint' }, '备份：' + plan.backupId + ' · 模式：' + plan.mode + ' · 过期时间：' + plan.expiresAt)
+                            )
+                          : null
+                      )
+                ),
+                h('div', { className: 'nml-editor-footer' },
+                  h('button', { type: 'button', className: 'nml-btn', disabled: busy, onClick: () => setBackupPanel(null) }, t('restore.close'))
+                )
+              )
+            )
+          }
           if (tagMergeOpen) {
             return h('div', { className: 'nml-root' },
               h('style', null, CSS),
@@ -2232,9 +2579,21 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               h('button', { type: 'button', className: 'nml-btn', disabled: randomDisabled, title: t('combo.title'), onClick: drawCombo }, t('header.combo'))
             ),
             h('div', { className: 'nml-tools-row' },
+              ['active', 'archived', 'trash'].map(mode => h('button', {
+                key: 'view:' + mode,
+                type: 'button',
+                className: 'nml-btn nml-btn-small' + (viewMode === mode ? ' nml-btn-primary' : ''),
+                'aria-pressed': viewMode === mode,
+                disabled: busy,
+                onClick: () => { setViewMode(mode); setConfirmingId(null); setInspirationId(null); setComboIds(null) },
+              }, t('view.' + mode)))
+            ),
+            h('div', { className: 'nml-tools-row' },
               h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || cards.length === 0, onClick: () => { setTagMergeError(null); setActionError(null); setTagMergeOpen(true) } }, t('header.tagMerge')),
               h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || cards.length === 0, onClick: handleExportBackup }, t('header.backup')),
               h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => { if (backupInputRef.current) backupInputRef.current.click() } }, t('header.restore')),
+              h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || loading, onClick: handleCreateFullBackup }, t('header.fullBackup')),
+              h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || loading, onClick: handleOpenRestore }, t('header.restorePanel')),
               h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: loading || busy, onClick: refresh }, t('header.refresh')),
               h('input', { ref: backupInputRef, type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: handleRestoreFile }),
               h('label', { className: 'nml-cool', title: t('header.coolingHint') },
@@ -2293,6 +2652,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               h('span', { className: 'nml-hint' }, t('filter.sort') || '排序'),
               h('select', { className: 'nml-select', style: { flex: '1 1 auto', width: 'auto' }, value: sortBy, onChange: event => setSortBy(event.target.value), 'aria-label': '排序' },
                 h('option', { value: 'updated' }, t('sort.updated')),
+                h('option', { value: 'relevance' }, t('sort.relevance')),
                 h('option', { value: 'rating' }, t('sort.rating')),
                 h('option', { value: 'useDesc' }, t('sort.useDesc')),
                 h('option', { value: 'useAsc' }, t('sort.useAsc'))
@@ -2348,6 +2708,8 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 onRate: handleRate,
                 onUseCount: handleUseCount,
                 onQuickStatus: handleQuickStatus,
+                onArchive: handleArchive,
+                onRestoreTrash: handleRestoreTrash,
               }))
             )
           }
@@ -2411,6 +2773,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 onRequestRemove: id => { setActionError(null); setConfirmingSourceId(id) },
                 onConfirmRemove: handleRemoveSource,
                 onCancelRemove: () => setConfirmingSourceId(null),
+                onTask: handleTaskAction,
               }),
               content,
               file !== '' ? h('p', { className: 'nml-file-hint' }, t('header.fileHint', { file })) : null,

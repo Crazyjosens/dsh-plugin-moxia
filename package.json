@@ -35,21 +35,33 @@
     "index.js",
     "client.js",
     "core.js",
+    "atomic-write.js",
+    "workspace-lock.js",
+    "schema.js",
+    "transaction-store.js",
+    "card-merge.js",
+    "task-store.js",
+    "backup.js",
+    "search-core.js",
+    "analyzer-core.js",
     "doc.js",
     "sync-doc.mjs",
     "analyze-text.mjs",
     "library-tool.mjs",
+    "backup-tool.mjs",
     "pinyin-data.json",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
     "README.md",
+    "docs/*.md",
     "CHANGELOG.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "test": "node --test",
+    "test:safety": "node --test test/safety.test.mjs",
     "build:pinyin": "node scripts/build-pinyin-data.mjs"
   },
   "dsh": {
@@ -65,5 +77,8 @@
         "@deepseek-ai/dsh-client-locale"
       ]
     }
+  },
+  "dependencies": {
+    "minisearch": "7.3.0"
   }
 }

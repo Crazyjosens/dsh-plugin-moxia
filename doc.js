@@ -1,5 +1,6 @@
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { writeFileAtomic } from './atomic-write.js'
 
 export const MATERIAL_DOC_NAME = '小说素材.md'
 export const MATERIAL_DOC_MARKER = '<!-- generated-by: novel-materials -->'
@@ -167,6 +168,6 @@ export async function writeMaterialDocument(workspacePath, cards, sources) {
   } catch (error) {
     if (!error || error.code !== 'ENOENT') throw error
   }
-  await writeFile(target, content, 'utf8')
+  await writeFileAtomic(target, content, 'utf8')
   return target
 }
