@@ -37,7 +37,10 @@ export const CHARACTER_STATE_HEADERS = ['character', '姓名', '位置', '状态
 export const HISTORY_HEADERS = [...CHARACTER_STATE_HEADERS, 'recorded_at']
 export const TIMELINE_HEADERS = ['id', '故事时间', '叙述顺序', '章节', '故事线', '标题', '描述', '人物', '状态']
 export const SCENE_HEADERS = ['id', '章节', '顺序', '标题', '地点', '人物', '目标', '冲突', '转折', '备注']
-export const PROGRESS_HEADERS = ['id', 'status', 'actual_words', 'current_version', 'updated_at', 'finalized_version', 'finalized_at', 'accepted_version', 'accepted_at']
+// acceptance_mode / skipped_gates / acceptance_reason are blank for ordinary
+// drafts. They preserve how an accepted chapter passed (or was explicitly
+// exempted from) the author acceptance gate, even when it is later revised.
+export const PROGRESS_HEADERS = ['id', 'status', 'actual_words', 'current_version', 'updated_at', 'finalized_version', 'finalized_at', 'accepted_version', 'accepted_at', 'acceptance_mode', 'skipped_gates', 'acceptance_reason']
 export const VOLUME_SUMMARY_HEADERS = ['volume', 'title', 'summary', 'key_events', 'open_conflicts', 'updated_at']
 export const CHAPTER_SUMMARY_HEADERS = ['chapter', 'title', 'summary', 'characters', 'events', 'open_conflicts', 'version', 'updated_at']
 export const ITEM_HEADERS = ['id', 'item', 'owner', 'location', 'status', 'chapter', 'notes']

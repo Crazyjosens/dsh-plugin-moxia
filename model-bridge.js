@@ -88,7 +88,7 @@ export function createModelInvoker(ctx, sessionId) {
           finish = chunk.reason || null
           if (finish?.kind === 'error') throw new Error(finish.failure?.message || finish.failure?.code || '模型调用失败')
           if (finish?.kind === 'aborted') throw new Error('模型调用被取消或中断')
-          if (finish?.kind === 'max-tokens' && !(text || blockText)) throw new Error('模型输出达到 token 限制但没有返回正文')
+          if (finish?.kind === 'max-tokens') throw new Error('模型输出达到 token 限制并被截断，未保存不完整内容；请提高 maxTokens 或缩短输出')
         }
       }
     } catch (error) {

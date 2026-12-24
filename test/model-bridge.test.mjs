@@ -29,6 +29,11 @@ function fakeContext(overrides = {}) {
         yield { type: 'finish', reason: { kind: 'stop' } }
         return
       }
+      if (overrides.truncated) {
+        yield { type: 'text-delta', text: '这是被截断的半章' }
+        yield { type: 'finish', reason: { kind: 'max-tokens' } }
+        return
+      }
       yield { type: 'text-delta', text: '你是' }
       yield { type: 'text-delta', text: '测试正文' }
       yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 20 } }
@@ -84,6 +89,8 @@ test('model bridge accepts block-end text, reports empty/error outputs and missi
   await assert.rejects(createModelInvoker(empty.ctx, 's1')({ role: 'writer', system: 'S', user: 'U' }), error => error instanceof LibraryError && error.code === 'model-empty-output')
   const failure = fakeContext({ finishError: true })
   await assert.rejects(createModelInvoker(failure.ctx, 's1')({ role: 'writer', system: 'S', user: 'U' }), error => error instanceof LibraryError && error.code === 'model-call-failed' && /upstream failure/.test(error.message))
+  const truncated = fakeContext({ truncated: true })
+  await assert.rejects(createModelInvoker(truncated.ctx, 's1')({ role: 'writer', system: 'S', user: 'U' }), error => error instanceof LibraryError && error.code === 'model-call-failed' && /截断/.test(error.message))
   const none = fakeContext({ noLlm: true })
   await assert.rejects(createModelInvoker(none.ctx, 's1')({ role: 'writer', system: 'S', user: 'U' }), error => error instanceof LibraryError && error.code === 'model-unavailable')
   const missingAgent = fakeContext()

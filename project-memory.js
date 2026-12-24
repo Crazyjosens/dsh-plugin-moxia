@@ -531,9 +531,22 @@ export async function proposeChapterMemory(workspace, projectRef, input = {}) {
     status: 'pending',
     payload,
   }
+  if (typeof input.sourceVersion === 'string' && input.sourceVersion.trim() !== '') proposal.sourceVersion = input.sourceVersion.trim().slice(0, 20)
+  if (typeof input.sourceRunId === 'string' && input.sourceRunId.trim() !== '') proposal.sourceRunId = input.sourceRunId.trim().slice(0, 100)
+  if (isRecord(input.model)) proposal.model = { provider: String(input.model.provider || '').slice(0, 120), model: String(input.model.model || '').slice(0, 160) }
+  if (Array.isArray(input.warnings)) proposal.warnings = input.warnings.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim().slice(0, 500)).slice(0, 30)
   assertProposalPayload(proposal, chapter)
   return withProjectTransaction(workspace, projectRef, async session => {
     if ((await session.read(`03_outline/${chapter}.md`)) === null) throw new LibraryError('chapter-not-found', `找不到章节：${chapter}`)
+    // Auto-generation runs only after acceptance. Manual/session proposals keep
+    // the old contract (no sourceVersion) and are checked at apply time.
+    if (input.sourceVersion) {
+      const progress = csvRows((await session.read('04_state/chapter_progress.csv')) || '', PROGRESS_HEADERS)
+      const row = progress.find(item => item.id === chapter)
+      if (!row || row.status !== '已定稿' || row.accepted_version !== String(input.sourceVersion)) {
+        throw new LibraryError('chapter-not-accepted', '候选记忆只能基于当前作者验收定稿的最终正文生成。')
+      }
+    }
     const fileName = `.novel/proposals/memory-${chapter}-${proposal.id}.json`
     await session.write(fileName, JSON.stringify(proposal, null, 2) + '\n')
     return { ...proposal, fileName }
@@ -547,21 +560,29 @@ export async function applyMemoryProposal(workspace, projectRef, input = {}) {
   return withProjectTransaction(workspace, projectRef, async session => {
     let fileName = ''
     let proposal = null
+    const proposals = []
     for (const entry of await session.list('.novel/proposals')) {
       if (!entry.isFile || !entry.name.endsWith('.json')) continue
       try {
         const value = JSON.parse((await session.read(`.novel/proposals/${entry.name}`)) || '{}')
-        if (value && value.id === proposalId) { fileName = `.novel/proposals/${entry.name}`; proposal = value; break }
+        if (value && value.id) proposals.push({ fileName: `.novel/proposals/${entry.name}`, value })
+        if (value && value.id === proposalId) { fileName = `.novel/proposals/${entry.name}`; proposal = value }
       } catch {}
     }
     if (!proposal) throw new LibraryError('proposal-not-found', '找不到候选记忆。')
     if (proposal.status === 'applied') throw new LibraryError('proposal-applied', '这份候选记忆已经应用过。')
     if (proposal.status === 'rejected') throw new LibraryError('proposal-rejected', '这份候选记忆已被驳回。')
+    if (proposal.sourceRunId && proposals.some(item => item.value.id !== proposalId && item.value.sourceRunId === proposal.sourceRunId && item.value.status === 'applied')) {
+      throw new LibraryError('proposal-run-already-applied', '这次验收运行产生的另一份候选记忆已经应用过；同一份最终正文只允许应用一次，避免重复写入新时间线/物品。')
+    }
     const chapter = proposal.chapter
     assertProposalPayload(proposal, chapter)
     const progress = csvRows((await session.read('04_state/chapter_progress.csv')) || '', PROGRESS_HEADERS)
     const progressRow = progress.find(row => row.id === chapter)
     if (!progressRow || progressRow.status !== '已定稿') throw new LibraryError('chapter-not-finalized', '只有作者确认定稿的章节才能更新正式剧情记忆。请先确认定稿本章正文。')
+    if (proposal.sourceVersion && progressRow.accepted_version !== proposal.sourceVersion) {
+      throw new LibraryError('proposal-stale', `这份候选记忆基于 ${proposal.sourceVersion} 生成，但当前正式验收版本是 ${progressRow.accepted_version || '（无）'}；不能用旧正文的候选覆盖新定稿的账本，请基于最新验收正文重新生成。`)
+    }
     const cache = new Map()
     await ensureCacheDefaults(session, cache)
     const payload = proposal.payload

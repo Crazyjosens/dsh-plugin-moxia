@@ -195,8 +195,12 @@ export function computeQualityGate({ text, review, chapterPlan = {}, memory = {}
   const score = structural === null || editorialScore === null ? null : GATE_WEIGHTS.hard * hard.score + GATE_WEIGHTS.structural * structural + GATE_WEIGHTS.editorial * editorialScore
   const reviewBlockers = (review.issues || []).filter(issue => issue.severity === 'blocker')
   const blockers = [...hard.blockers.map(check => ({ severity: 'blocker', dimension: '硬规则', quote: '', problem: check.detail, suggestion: '修复硬规则问题后重新审稿。' })), ...reviewBlockers]
+  // "high" issues are must-fix defects (continuity, logic, factual errors),
+  // not optional polish. A numerically high score cannot turn a chapter with
+  // unresolved high issues into a quality-gate pass.
+  const highIssues = (review.issues || []).filter(issue => issue.severity === 'high')
   const valid = score !== null
-  const pass = valid && score >= GATE_THRESHOLD && blockers.length === 0
+  const pass = valid && score >= GATE_THRESHOLD && blockers.length === 0 && highIssues.length === 0
   const verdict = !valid ? 'needs_author' : (pass ? 'pass' : 'revise')
   const severityRank = { blocker: 0, high: 1, medium: 2, low: 3 }
   const mustFix = [...blockers, ...(review.issues || []).filter(issue => issue.severity !== 'blocker').sort((a, b) => severityRank[a.severity] - severityRank[b.severity])].slice(0, 3)
@@ -208,7 +212,7 @@ export function computeQualityGate({ text, review, chapterPlan = {}, memory = {}
     editorialScore: editorialScore === null ? null : Math.round(editorialScore * 1000) / 1000,
     preferencesScore: review.preferencesScore,
     hard, structural, editorial, editorialScoreRaw: editorialScore, blockers, mustFix,
-    note: pass ? '达到质量门阈值，可进入校对；仍需作者最终验收。' : '未达到质量门：低于 0.75 或存在阻断问题，应修改后重新审稿；每章最多两轮自动修改，超过交作者裁决。',
+    note: pass ? '达到质量门阈值且无阻断/高严重度必改问题，可进入校对；仍需作者最终验收。' : '未达到质量门：低于 0.75 或存在阻断/高严重度必改问题，应修改后重新审稿；每章最多两轮自动修改，超过交作者裁决。',
   }
 }
 

@@ -81,6 +81,9 @@ function progressFromText(textValue) {
     finalized_at: String(row.finalized_at || ''),
     accepted_version: String(row.accepted_version || '').trim(),
     accepted_at: String(row.accepted_at || ''),
+    acceptance_mode: String(row.acceptance_mode || '').trim(),
+    skipped_gates: String(row.skipped_gates || '').trim(),
+    acceptance_reason: String(row.acceptance_reason || ''),
   })).filter(row => row.id !== '')
 }
 
@@ -95,6 +98,9 @@ function renderProgress(rows) {
     finalized_at: row.finalized_at || '',
     accepted_version: row.accepted_version || '',
     accepted_at: row.accepted_at || '',
+    acceptance_mode: row.acceptance_mode || '',
+    skipped_gates: row.skipped_gates || '',
+    acceptance_reason: row.acceptance_reason || '',
   })))
 }
 
@@ -187,7 +193,7 @@ async function chaptersInSession(session) {
     const versions = await draftVersionFiles(session, id)
     const latest = versions.length > 0 ? versions[versions.length - 1] : null
     const content = latest ? await session.read(`05_drafts/${id}/${latest.file}`) : null
-    const row = { id, status: latest ? '草稿' : '待写作', actual_words: content ? nonSpaceLength(content) : 0, current_version: latest ? latest.name : '', updated_at: '', finalized_version: '', finalized_at: '', accepted_version: '', accepted_at: '' }
+    const row = { id, status: latest ? '草稿' : '待写作', actual_words: content ? nonSpaceLength(content) : 0, current_version: latest ? latest.name : '', updated_at: '', finalized_version: '', finalized_at: '', accepted_version: '', accepted_at: '', acceptance_mode: '', skipped_gates: '', acceptance_reason: '' }
     rows.push(row)
     rowMap.set(id, row)
   }
@@ -220,6 +226,9 @@ function publicChapter(row) {
     finalized_at: row.finalized_at || '',
     accepted_version: row.accepted_version || '',
     accepted_at: row.accepted_at || '',
+    acceptance_mode: row.acceptance_mode || '',
+    skipped_gates: row.skipped_gates || '',
+    acceptance_reason: row.acceptance_reason || '',
     versions: row.versions || [],
     outlineExists: row.outlineExists !== false,
     plan: row.plan,
@@ -229,7 +238,7 @@ function publicChapter(row) {
 function ensureProgress(rows, id, now) {
   let row = rows.find(item => item.id === id)
   if (!row) {
-    row = { id, status: '待写作', actual_words: 0, current_version: '', updated_at: now, finalized_version: '', finalized_at: '', accepted_version: '', accepted_at: '' }
+    row = { id, status: '待写作', actual_words: 0, current_version: '', updated_at: now, finalized_version: '', finalized_at: '', accepted_version: '', accepted_at: '', acceptance_mode: '', skipped_gates: '', acceptance_reason: '' }
     rows.push(row)
   }
   return row
@@ -331,7 +340,7 @@ export async function saveChapterPlan(workspace, projectRef, input = {}) {
     await session.write(`03_outline/${id}.md`, renderChapterOutline(chapter))
     if (input.status === '已定稿') throw new LibraryError('use-finalize', '请通过“确认定稿/验收”操作设置已定稿，并保留验收版本记录。')
     if (!rows.some(row => row.id === id)) {
-      rows.push({ id, status: input.status && CHAPTER_STATUSES.includes(input.status) ? input.status : '待写作', actual_words: 0, current_version: '', updated_at: now, finalized_version: '', finalized_at: '', accepted_version: '', accepted_at: '' })
+      rows.push({ id, status: input.status && CHAPTER_STATUSES.includes(input.status) ? input.status : '待写作', actual_words: 0, current_version: '', updated_at: now, finalized_version: '', finalized_at: '', accepted_version: '', accepted_at: '', acceptance_mode: '', skipped_gates: '', acceptance_reason: '' })
     } else if (input.status && CHAPTER_STATUSES.includes(input.status)) {
       rows.find(row => row.id === id).status = input.status
       rows.find(row => row.id === id).updated_at = now
@@ -564,6 +573,13 @@ function lineDiff(left, right) {
 
 export async function finalizeChapter(workspace, projectRef, input = {}) {
   if (input.confirmed !== true) throw new LibraryError('confirmation-required', '正文定稿必须由作者明确确认。')
+  // The draft editor has no quality-gate / proofreading evidence. It is an
+  // explicit author override, never the normal workbench acceptance path.
+  if (input.skipGate !== true) {
+    throw new LibraryError('author-gate-required', '手动定稿不经过工作台质量门与校对，不能按正常验收通过。请先在创作工作台完成审稿、校对与验收；如确需作者特批跳过，必须显式确认并填写特批原因。')
+  }
+  const skipReason = clean(input.skipReason, 2000)
+  if (skipReason.length < 2) throw new LibraryError('skip-reason-required', '作者特批跳过质量门/校对时必须填写特批原因（至少 2 个字符），系统会写入章节验收台账。')
   return withProjectTransaction(workspace, projectRef, async session => {
     const id = String(input.chapter || input.id || '')
     if (!/^ch_\d+$/.test(id)) throw new LibraryError('invalid-chapter-id', '章节 ID 无效。')
@@ -584,8 +600,14 @@ export async function finalizeChapter(workspace, projectRef, input = {}) {
     row.finalized_at = now
     row.accepted_version = selected.name
     row.accepted_at = now
+    row.acceptance_mode = 'author-override'
+    row.skipped_gates = 'workbench-quality-gate,workbench-proofread'
+    row.acceptance_reason = skipReason
     await session.write('04_state/chapter_progress.csv', renderProgress(rows))
-    return { chapter: id, status: '已定稿', version: selected.name, words: row.actual_words, finalizedAt: now }
+    return {
+      chapter: id, status: '已定稿', version: selected.name, words: row.actual_words, finalizedAt: now,
+      acceptance: { mode: 'author-override', skippedGates: ['workbench-quality-gate', 'workbench-proofread'], reason: skipReason },
+    }
   }, { kind: 'finalize-chapter' })
 }
 
@@ -597,6 +619,13 @@ export async function finalizeChapter(workspace, projectRef, input = {}) {
  */
 export async function acceptChapterDraft(workspace, projectRef, input = {}) {
   if (input.confirmed !== true) throw new LibraryError('confirmation-required', '作者验收/定稿必须明确确认。')
+  const gate = isRecord(input.acceptance) ? input.acceptance : {}
+  const mode = gate.mode === 'author-override' ? 'author-override' : 'normal'
+  const skippedGates = mode === 'author-override' && Array.isArray(gate.skippedGates)
+    ? [...new Set(gate.skippedGates.map(item => String(item || '').trim()).filter(Boolean))]
+    : []
+  const overrideReason = mode === 'author-override' ? clean(gate.reason, 2000) : ''
+  if (mode === 'author-override' && overrideReason === '') throw new LibraryError('skip-reason-required', '作者特批跳过质量门/校对时必须填写特批原因。')
   return withProjectTransaction(workspace, projectRef, async session => {
     const id = String(input.chapter || input.id || '')
     if (!/^ch_\d+$/.test(id)) throw new LibraryError('invalid-chapter-id', '章节 ID 无效。')
@@ -627,8 +656,15 @@ export async function acceptChapterDraft(workspace, projectRef, input = {}) {
     row.finalized_at = now
     row.accepted_version = selected.name
     row.accepted_at = now
+    row.acceptance_mode = mode
+    row.skipped_gates = mode === 'author-override' ? skippedGates.join(',') : ''
+    row.acceptance_reason = overrideReason
     await session.write('04_state/chapter_progress.csv', renderProgress(rows))
-    return { chapter: id, status: '已定稿', version: selected.name, created, words: row.actual_words, acceptedAt: now, note: input.note ? String(input.note).slice(0, 2000) : '' }
+    return {
+      chapter: id, status: '已定稿', version: selected.name, created, words: row.actual_words, acceptedAt: now,
+      note: input.note ? String(input.note).slice(0, 2000) : '',
+      acceptance: { mode, skippedGates, reason: overrideReason, gateVerdict: String(gate.gateVerdict || ''), gateScore: gate.gateScore ?? null, proofreadFile: String(gate.proofreadFile || ''), runId: String(gate.runId || '') },
+    }
   }, { kind: 'accept-chapter' })
 }
 

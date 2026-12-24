@@ -100,7 +100,7 @@ import {
 import { deleteTechnique, listTechniques, saveTechnique } from './techniques-store.js'
 import { checkSkillConflicts, getSkillContent, listSkills, setProjectSkills } from './skill-store.js'
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
-import { acceptWorkbench, getWorkbenchState, runPlanner, runWorkbenchRole, startWorkbench } from './workbench-core.js'
+import { acceptWorkbench, generateWorkbenchMemory, getWorkbenchState, runPlanner, runWorkbenchRole, startWorkbench } from './workbench-core.js'
 import { createModelInvoker } from './model-bridge.js'
 import {
   getAuditStatus,
@@ -194,7 +194,7 @@ const PROMPT = [
   '- Use the project tool for reading and context: `' + PROJECT_TOOL + ' list "<workspace>"`; `' + PROJECT_TOOL + ' context "<workspace>" "<projectId>" --chapter ch_001 --max-chars 12000`; `' + PROJECT_TOOL + ' recommend "<workspace>" "<projectId>" --chapter ch_001 --query "需求"`; `' + PROJECT_TOOL + ' skills "<workspace>"`; `' + PROJECT_TOOL + ' techniques "<workspace>" --query "反转"`. The tool is read-only/proposal-only and does not call a model.',
   '- Canonical settings, characters, outlines, drafts, statuses and formal long-term memory are edited only by the author through the right-sidebar "作品管理" UI. Never hand-write or use shell redirection to modify those files; never mark a chapter finalized or apply memory on the author\'s behalf.',
   '- Human gates: 故事内核、章纲、每10章审计、成稿验收由作者确认；世界观的“硬性规则”等 locked 核心设定不可擅自变更；人物卡必须保留“语言习惯”和“绝不会做的事”。正文版本 `05_drafts/ch_001/vN.md` 不可变，新修改只生成新版本；`characters_state.md`/`timeline.md`/`foreshadowing.csv` 是状态权威，写手和审稿只能提议，不能直接改 canon。',
-  '- Long-term memory candidates: after reading a draft, write a payload JSON with chapter summary/characters/events/openConflicts plus optional `characterStates`, `timeline`, `foreshadowing`, `items` and run `' + PROJECT_TOOL + ' propose-memory "<workspace>" "<projectId>" ch_001 --file "<payload.json>"`. This only saves a pending candidate under `.novel/proposals/`; it must never claim memory was updated. Formal chapter summary/state/timeline/foreshadowing/items change only after the author confirms chapter finalization and applies the proposal in the UI. Never include unread events in memory proposals.',
+  '- Long-term memory candidates: the workbench automatically generates a pending candidate from the immutable author-accepted final text after acceptance, using the current session model; candidates can also be proposed with a payload JSON (summary/characters/events/openConflicts plus optional `characterStates`, `timeline`, `foreshadowing`, `items`) via `' + PROJECT_TOOL + ' propose-memory "<workspace>" "<projectId>" ch_001 --file "<payload.json>"`. This only saves a pending candidate under `.novel/proposals/`; it must never claim memory was updated. Formal chapter summary/state/timeline/foreshadowing/items change only after the author confirms chapter finalization and applies the proposal in the UI. Never include unread events in memory proposals.',
   '- Project context: prefer only task-relevant sources assembled by `context` (default preferences + bound special Skills + world hard rules + involved characters/state + book/volume/chapter outline + previous summary/ending + foreshadowing/timeline/items + recommended cards + limits). Do not paste whole books. Keep the default `novel-creation-preferences` active; never disable it. Special Skills are active only when the user names them or the project binds them; conflicts must be surfaced to the author, not silently resolved.',
   '- Material use for a project: after author approval, record usage with `--project "<projectId>" --chapter-id "ch_001"` plus `--chapter "第1章"` so per-project cooldown and repetition tracking work. Materials are shared across works; bound usage records are not.',
   '- AI may propose plot/setting changes as text; the author applies them in the UI. Do not use `project-tool` to write canonical files. Respect existing `novel-creation-preferences`, `Chuangzuo.md`, and any user-defined special Skills.',
@@ -748,7 +748,7 @@ export function apply(ctx) {
       if (endpoint === 'draftSave') return await serialize(async () => ({ ok: true, value: await saveChapterDraft(ws, projectId(), { chapter: request.chapter, content: request.content, status: request.status }) }))
       if (endpoint === 'draftRollback') return await serialize(async () => ({ ok: true, value: await rollbackChapterDraft(ws, projectId(), { chapter: request.chapter, version: request.version }) }))
       if (endpoint === 'draftDiff') return await serialize(async () => ({ ok: true, value: await diffChapterDrafts(ws, projectId(), { chapter: request.chapter, a: request.a, b: request.b }) }))
-      if (endpoint === 'chapterFinalize') return await serialize(async () => ({ ok: true, value: await finalizeChapter(ws, projectId(), { chapter: request.chapter, version: request.version, confirmed: request.confirmed === true }) }))
+      if (endpoint === 'chapterFinalize') return await serialize(async () => ({ ok: true, value: await finalizeChapter(ws, projectId(), { chapter: request.chapter, version: request.version, confirmed: request.confirmed === true, skipGate: request.skipGate === true, skipReason: request.skipReason }) }))
       if (endpoint === 'memoryGet') return await serialize(async () => ({ ok: true, value: await getMemory(ws, projectId()) }))
       if (endpoint === 'characterStateSave') return await serialize(async () => ({ ok: true, value: { state: await updateCharacterState(ws, projectId(), isRecord(request.state) ? request.state : request) } }))
       if (endpoint === 'timelineSave') return await serialize(async () => ({ ok: true, value: { event: await upsertTimelineEvent(ws, projectId(), isRecord(request.event) ? request.event : {}) } }))
@@ -795,7 +795,17 @@ export function apply(ctx) {
       }))
       if (endpoint === 'workbenchAccept') return await serialize(async () => ({
         ok: true,
-        value: await acceptWorkbench(ws, projectId(), { runId: request.runId, finalText: request.finalText, confirmed: request.confirmed === true }),
+        value: await acceptWorkbench(ws, projectId(), {
+          runId: request.runId, finalText: request.finalText, confirmed: request.confirmed === true,
+          skipGate: request.skipGate === true, skipReason: request.skipReason,
+          autoMemory: request.autoMemory !== false, invoke: createModelInvoker(ctx, sessionId), signal,
+        }),
+      }))
+      if (endpoint === 'workbenchGenerateMemory') return await serialize(async () => ({
+        ok: true,
+        value: await generateWorkbenchMemory(ws, projectId(), {
+          runId: request.runId, invoke: createModelInvoker(ctx, sessionId), signal,
+        }),
       }))
       if (endpoint === 'reviewRun') return await serialize(async () => ({
         ok: true,

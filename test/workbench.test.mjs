@@ -13,14 +13,14 @@ import {
   acceptChapterDraft, assertChapterAcceptedForUsage, getChapterDraft, getOutline, saveChapterDraft, saveChapterPlan, saveVolume,
 } from '../project-outline.js'
 import {
-  getMemory, saveMemorySummary, upsertForeshadowing, upsertItem, upsertTimelineEvent,
+  applyMemoryProposal, getMemory, proposeChapterMemory, saveMemorySummary, upsertForeshadowing, upsertItem, upsertTimelineEvent,
 } from '../project-memory.js'
 import { assembleWritingContext, recommendCards } from '../recommend-core.js'
 import {
   computeQualityGate, parseReviewerOutput, runHardRuleChecks, renderReviewMarkdown,
 } from '../review-core.js'
 import {
-  acceptWorkbench, getWorkbenchState, runPlanner, runWorkbenchRole, startWorkbench,
+  acceptWorkbench, acceptanceReadiness, buildMemoryUserPrompt, generateWorkbenchMemory, getWorkbenchState, normalizeMemoryPayload, runPlanner, runWorkbenchRole, startWorkbench,
 } from '../workbench-core.js'
 import {
   getAuditStatus, listReviewReports, runChapterReview, runContinuityAudit, runEndingForeshadowCheck, runVolumeReconciliation,
@@ -64,6 +64,26 @@ function reviewerJson(overrides = {}) {
     issues: overrides.issues || [issue],
     strengths: ['短句适合手机阅读。'],
     summary: overrides.summary || '结构完整，仍需按必改项打磨。',
+  })
+}
+
+function memoryPayloadJson(charId) {
+  return JSON.stringify({
+    summary: '林晚在雨夜的书院门前捡到一封带朱砂印记的匿名信，信上约她子时去藏书阁。她刚读完，门外就传来逼近的脚步声。',
+    characters: [charId],
+    events: ['林晚捡到带朱砂印记的匿名信', '信中约她子时到藏书阁见面', '门外脚步声逼近'],
+    openConflicts: ['寄信人身份不明', '子时之约是真是假', '门外来人是谁'],
+    characterStates: [{
+      character: charId, location: '书院门前', condition: '紧张但清醒，手中拿着信', known: '匿名信上有朱砂印记，约她今夜子时去藏书阁',
+      unknown: '寄信人身份与真实目的', relationships: '与寄信人尚未正面接触', possessions: '一封带朱砂印记的匿名信', reason: '捡到并拆读了匿名信，发现门外有人靠近',
+    }],
+    timeline: [{
+      storyTime: '发现来信的雨夜', narrativeOrder: '1', line: '主线', title: '雨夜匿名信', description: '林晚在书院门前捡到带朱砂印记的匿名信，读信后听见门外脚步逼近。', characters: '林晚', status: '已发生',
+    }],
+    foreshadowing: [{
+      id: 'fs_letter', title: '朱砂印记', content: '来信上的朱砂印记代表旧皇室', 埋设章: 'ch_001', 计划回收章: 'ch_005', 重要程度: '高', 状态: '已埋设', 推进记录: '匿名信首次出现，约林晚子时藏书阁见面。', 更新说明: '朱砂印记已在正文中实际埋设',
+    }],
+    items: [{ item: '带朱砂印记的匿名信', owner: '林晚', location: '林晚手中', status: '已拆阅持有', chapter: 'ch_001', notes: '信中约她今夜子时到藏书阁' }],
   })
 }
 
@@ -147,6 +167,10 @@ test('review rubric validation, hard-rule script checks and quality gate refuse 
   const blockingGate = computeQualityGate({ text: goodDraft.replace('her curiosity grew.', '她的好奇心增长了一些。'), review: blockingReview, chapterPlan: { ...plan, planned_words: 80 }, memory, styleGuide: '' })
   assert.equal(blockingGate.verdict, 'revise')
   assert.ok(blockingGate.mustFix.length > 0)
+  const highReview = parseReviewerOutput(reviewerJson({ score: 5, issue: { severity: 'high', dimension: '连续性/时间', quote: '他看表：21:47。', problem: '倒计时算错', suggestion: '改为十三分钟。' } }))
+  const highGate = computeQualityGate({ text: goodDraft.replace('her curiosity grew.', '她的好奇心增长了一些。'), review: highReview, chapterPlan: { ...plan, planned_words: 80 }, memory, styleGuide: '' })
+  assert.ok(highGate.score >= highGate.threshold, 'numeric score alone would pass')
+  assert.equal(highGate.verdict, 'revise', 'unresolved high-severity issue must still force revision')
   assert.match(renderReviewMarkdown(valid, null), /审稿报告/)
 })
 
@@ -157,7 +181,7 @@ test('single-model workbench runs write→review→revise→review→proofread�
     const draftText = goodDraft.replace('her curiosity grew.', '她的好奇心增长了一些。')
     let reviewCount = 0
     const invoke = fakeInvoke(async request => {
-      if (request.role === 'writer') return request.user.includes('修改稿') ? `${draftText}\n她把信折好，藏进袖中。` : draftText
+      if (request.role === 'writer') return request.user.includes('修改稿') ? `${draftText}\n她把信折好，藏进袖中。` : `本次使用小说 skill：novel-creation-preferences（默认）。\n\n---\n\n${draftText}`
       if (request.role === 'reviewer') {
         reviewCount += 1
         return reviewCount === 1 ? reviewerJson({ score: 2, preferencesScore: 2, issue: { severity: 'high', dimension: '文风', quote: '雨下了一夜。', problem: '开头信息密度低，缺少即时威胁。', suggestion: '在第一段加入门外脚步逼近的威胁。' } }) : reviewerJson({ score: 5, issue: { severity: 'low', dimension: '节奏', quote: '门外忽然传来脚步声。', problem: '收尾已达标。', suggestion: '保持。' } })
@@ -209,6 +233,13 @@ test('single-model workbench runs write→review→revise→review→proofread�
     assert.equal(accepted.accepted.status, '已定稿')
     assert.equal(accepted.accepted.created, true)
     assert.equal(accepted.accepted.version, 'v1')
+    assert.equal(accepted.run.acceptance.mode, 'normal')
+    assert.equal(accepted.run.acceptance.gates.qualityGatePassed, true)
+    assert.equal(accepted.run.acceptance.gates.proofreadCompleted, true)
+    assert.equal(accepted.run.acceptance.skipReason, '')
+    const normalOutline = await getOutline(dir, pid)
+    assert.equal(normalOutline.chapters[0].acceptance_mode, 'normal')
+    assert.equal(normalOutline.chapters[0].skipped_gates, '')
     assert.equal(accepted.usage.recorded.length, 2)
     assert.equal(accepted.usage.duplicates.length, 0)
     assert.equal(accepted.usage.failed.length, 0)
@@ -235,6 +266,265 @@ test('single-model workbench runs write→review→revise→review→proofread�
     // Model call audit trail records role metadata, not credentials.
     assert.equal(stateAfter.run.modelCalls.length, 5)
     assert.deepEqual(stateAfter.run.modelCalls.map(call => call.role), ['writer', 'reviewer', 'writer', 'reviewer', 'proofreader'])
+  })
+})
+
+test('author acceptance requires passing gate and proofread, or records an explicit override reason', async () => {
+  await withTempDir(async dir => {
+    const { project, pid, chapter } = await setupProject(dir, { title: '验收门禁测试' })
+    for (const id of ['aaaaaaaa-1111-4111-8111-111111111111', 'bbbbbbbb-2222-4222-8222-222222222222']) await addCard(dir, id)
+    const draftText = goodDraft.replace('her curiosity grew.', '她的好奇心增长了一些。')
+    const invoke = fakeInvoke(async request => {
+      if (request.role === 'writer') return draftText
+      if (request.role === 'reviewer') return reviewerJson({ score: 5, issue: { severity: 'low', dimension: '节奏', quote: '门外忽然传来脚步声。', problem: '收尾已达标。', suggestion: '保持。' } })
+      if (request.role === 'proofreader') return draftText
+      throw new Error('unexpected role ' + request.role)
+    })
+    const started = await startWorkbench(dir, pid, { chapter: chapter.id })
+    const runId = started.run.id
+    await runWorkbenchRole(dir, pid, { runId, action: 'write', invoke })
+    await runWorkbenchRole(dir, pid, { runId, action: 'review', invoke })
+    let state = await getWorkbenchState(dir, pid, { chapterId: chapter.id })
+    assert.equal(state.run.gate.verdict, 'pass')
+    assert.equal(state.run.acceptanceReadiness.ready, false)
+    assert.equal(state.run.acceptanceReadiness.qualityGatePassed, true)
+    assert.equal(state.run.acceptanceReadiness.proofreadCompleted, false)
+
+    // A passing gate alone is not acceptance-ready: proofreading is still missing.
+    await assert.rejects(acceptWorkbench(dir, pid, { runId, finalText: draftText, confirmed: true }), error => error instanceof LibraryError && /author-gate-required/.test(error.code) && /尚未完成校对/.test(error.message))
+    // "Skipping" without a written reason is never recorded as a valid override.
+    await assert.rejects(acceptWorkbench(dir, pid, { runId, finalText: draftText, confirmed: true, skipGate: true, skipReason: '   ' }), error => error instanceof LibraryError && /skip-reason-required/.test(error.code))
+    let outline = await getOutline(dir, pid)
+    assert.notEqual(outline.chapters[0].status, '已定稿')
+    assert.ok((await readStoreSnapshot(dir)).library.cards.every(card => card.useCount === 0))
+
+    const accepted = await acceptWorkbench(dir, pid, {
+      runId, finalText: draftText, confirmed: true, skipGate: true, skipReason: '作者急着内部试读，自愿跳过校对环节',
+    })
+    assert.equal(accepted.accepted.status, '已定稿')
+    assert.equal(accepted.accepted.acceptance.mode, 'author-override')
+    assert.equal(accepted.run.acceptance.mode, 'author-override')
+    assert.deepEqual(accepted.run.acceptance.skippedGates, ['proofread'])
+    assert.equal(accepted.run.acceptance.skipReason, '作者急着内部试读，自愿跳过校对环节')
+    assert.equal(accepted.run.acceptance.gates.qualityGatePassed, true)
+    assert.equal(accepted.run.acceptance.gates.proofreadCompleted, false)
+    outline = await getOutline(dir, pid)
+    assert.equal(outline.chapters[0].acceptance_mode, 'author-override')
+    assert.equal(outline.chapters[0].skipped_gates, 'proofread')
+    assert.equal(outline.chapters[0].acceptance_reason, '作者急着内部试读，自愿跳过校对环节')
+    const progressRaw = await readFile(join(dir, project.directory, '04_state', 'chapter_progress.csv'), 'utf8')
+    assert.match(progressRaw, /author-override/)
+    assert.match(progressRaw, /作者急着内部试读，自愿跳过校对环节/)
+    assert.equal(accepted.usage.recorded.length, 2)
+    state = await getWorkbenchState(dir, pid, { chapterId: chapter.id })
+    assert.equal(state.run.stage, 'accepted')
+    assert.equal(state.run.acceptance.skipReason, '作者急着内部试读，自愿跳过校对环节')
+  })
+})
+
+test('normal author acceptance auto-generates a pending memory proposal from final text, and only author apply updates canon', async () => {
+  await withTempDir(async dir => {
+    const { project, pid, chapter, char, vol } = await setupProject(dir, { title: '验收后记忆测试' })
+    const draftText = goodDraft.replace('her curiosity grew.', '她的好奇心增长了一些。')
+    let memoryCalls = 0
+    const invoke = fakeInvoke(async request => {
+      if (request.role === 'writer') return draftText
+      if (request.role === 'reviewer') return reviewerJson({ score: 5, issue: { severity: 'low', dimension: '节奏', quote: '门外忽然传来脚步声。', problem: '收尾已达标。', suggestion: '保持。' } })
+      if (request.role === 'proofreader') return draftText
+      if (request.role === 'memory') {
+        memoryCalls += 1
+        assert.ok(request.user.includes('最终验收正文'))
+        assert.ok(request.user.includes('林晚在书院门前捡到一封没有署名的信'))
+        assert.ok(request.user.includes(char.id))
+        return memoryPayloadJson(char.id)
+      }
+      throw new Error('unexpected role ' + request.role)
+    })
+    const started = await startWorkbench(dir, pid, { chapter: chapter.id })
+    const runId = started.run.id
+    await runWorkbenchRole(dir, pid, { runId, action: 'write', invoke })
+    await runWorkbenchRole(dir, pid, { runId, action: 'review', invoke })
+    await runWorkbenchRole(dir, pid, { runId, action: 'proofread', invoke })
+    let state = await getWorkbenchState(dir, pid, { chapterId: chapter.id })
+    assert.equal(state.run.acceptanceReadiness.ready, true)
+    const before = await getMemory(dir, pid)
+    assert.equal(before.pendingProposals.length, 0)
+
+    const accepted = await acceptWorkbench(dir, pid, { runId, finalText: state.proofread, confirmed: true, invoke })
+    assert.equal(accepted.accepted.status, '已定稿')
+    assert.equal(accepted.run.acceptance.mode, 'normal')
+    assert.equal(accepted.memory.status, 'generated')
+    assert.equal(memoryCalls, 1)
+    assert.match(accepted.memory.proposalId, /^mem_/)
+    assert.deepEqual(accepted.memory.warnings, [])
+    assert.equal(accepted.run.memoryGeneration.status, 'generated')
+    assert.equal(accepted.run.memoryGeneration.sourceVersion, 'v1')
+    assert.equal(accepted.run.modelCalls.at(-1).role, 'memory')
+    assert.equal(accepted.run.modelCalls.at(-1).model, 'fake-model')
+
+    // Acceptance itself must not silently update canonical memory.
+    let memory = await getMemory(dir, pid)
+    assert.equal(memory.pendingProposals.length, 1)
+    assert.equal(memory.chapterSummaries.length, 0)
+    assert.equal(memory.characterStates.length, 0)
+    assert.equal(memory.timeline.length, 0)
+    assert.equal(memory.items.length, 0)
+    assert.equal(memory.foreshadowing.find(row => row.id === 'fs_letter')['状态'], '待埋设')
+    const proposal = memory.pendingProposals[0]
+    assert.equal(proposal.status, 'pending')
+    assert.equal(proposal.createdBy, 'workbench')
+    assert.equal(proposal.sourceRunId, runId)
+    assert.equal(proposal.sourceVersion, 'v1')
+    assert.deepEqual(proposal.model, { provider: 'fake', model: 'fake-model' })
+    assert.equal(proposal.payload.characterStates[0].character, char.id)
+    // Re-reading/retrying generation returns the existing pending candidate, never a duplicate.
+    const duplicate = await generateWorkbenchMemory(dir, pid, { runId, invoke })
+    assert.equal(duplicate.existing, true)
+    assert.equal(duplicate.proposal.id, proposal.id)
+    assert.equal(memoryCalls, 1)
+
+    await assert.rejects(applyMemoryProposal(dir, pid, { proposalId: proposal.id, confirmed: false }), error => error instanceof LibraryError && /confirmation-required/.test(error.code))
+    const applied = await applyMemoryProposal(dir, pid, { proposalId: proposal.id, confirmed: true })
+    assert.equal(applied.applied, true)
+    assert.deepEqual(applied.counts, { characterStates: 1, timeline: 1, foreshadowing: 1, items: 1, summary: 1 })
+    memory = await getMemory(dir, pid)
+    assert.equal(memory.chapterSummaries.length, 1)
+    assert.equal(memory.chapterSummaries[0].chapter, 'ch_001')
+    assert.equal(memory.chapterSummaries[0].version, 'v1')
+    assert.match(memory.chapterSummaries[0].summary, /朱砂印记/)
+    assert.equal(memory.chapterSummaries[0].characters, char.id)
+    assert.equal(memory.characterStates[0].character, char.id)
+    assert.equal(memory.characterStates[0]['位置'], '书院门前')
+    assert.match(memory.characterStates[0]['状态'], /紧张但清醒/)
+    assert.equal(memory.characterStates[0]['持有物'], '一封带朱砂印记的匿名信')
+    assert.equal(memory.characterStates[0]['更新章节'], 'ch_001')
+    assert.equal(memory.stateHistory.length, 1)
+    assert.match(memory.stateHistory[0].recorded_at, /^\d{4}-\d{2}-\d{2}T/)
+    assert.equal(memory.timeline.length, 1)
+    assert.equal(memory.timeline[0]['标题'], '雨夜匿名信')
+    assert.equal(memory.timeline[0]['章节'], 'ch_001')
+    assert.equal(memory.foreshadowing.find(row => row.id === 'fs_letter')['状态'], '已埋设')
+    assert.match(memory.foreshadowing.find(row => row.id === 'fs_letter')['推进记录'], /匿名信首次出现/)
+    assert.equal(memory.items.length, 1)
+    assert.equal(memory.items[0].item, '带朱砂印记的匿名信')
+    assert.equal(memory.items[0].owner, '林晚')
+    const charText = await readFile(join(dir, project.directory, '02_characters', `${char.id}.md`), 'utf8')
+    assert.match(charText, /书院门前/)
+    assert.match(charText, /最近出现章节[\s\S]*ch_001/)
+    state = await getWorkbenchState(dir, pid, { chapterId: chapter.id })
+    assert.equal(state.run.memoryGeneration.proposalStatus, 'applied')
+    await assert.rejects(applyMemoryProposal(dir, pid, { proposalId: proposal.id, confirmed: true }), error => error instanceof LibraryError && /proposal-applied/.test(error.code))
+
+    // The formal chapter summary and final accepted text feed next-chapter context.
+    const ch2 = (await saveChapterPlan(dir, pid, { title: '次日查信', volume: vol.id, planned_words: 150, goal: '顺着朱砂印记追查', pov: '林晚' })).chapter
+    const context = await assembleWritingContext(dir, pid, { chapter: ch2.id, maxChars: 15000, writeLog: false })
+    assert.match(context.text, /林晚.*捡到一封.*匿名信/)
+    assert.ok(context.text.includes('她的好奇心增长了一些'))
+  })
+})
+
+test('memory generation failure never rolls back author acceptance; retry creates the pending candidate', async () => {
+  await withTempDir(async dir => {
+    const { pid, chapter, char } = await setupProject(dir, { title: '记忆失败重试测试' })
+    const draftText = goodDraft.replace('her curiosity grew.', '她的好奇心增长了一些。')
+    const baseInvoke = fakeInvoke(async request => {
+      if (request.role === 'writer' || request.role === 'proofreader') return draftText
+      if (request.role === 'reviewer') return reviewerJson({ score: 5, issue: { severity: 'low', dimension: '节奏', quote: '门外忽然传来脚步声。', problem: '收尾已达标。', suggestion: '保持。' } })
+      throw new Error('unexpected role ' + request.role)
+    })
+    const started = await startWorkbench(dir, pid, { chapter: chapter.id })
+    const runId = started.run.id
+    await runWorkbenchRole(dir, pid, { runId, action: 'write', invoke: baseInvoke })
+    await runWorkbenchRole(dir, pid, { runId, action: 'review', invoke: baseInvoke })
+    await runWorkbenchRole(dir, pid, { runId, action: 'proofread', invoke: baseInvoke })
+    const badMemoryInvoke = fakeInvoke(async request => {
+      if (request.role === 'memory') return '抱歉，我只能给一段自由文本，这不是 JSON。'
+      throw new Error('unexpected role ' + request.role)
+    })
+    const accepted = await acceptWorkbench(dir, pid, { runId, finalText: draftText, confirmed: true, invoke: badMemoryInvoke })
+    assert.equal(accepted.accepted.status, '已定稿')
+    assert.equal(accepted.memory.status, 'failed')
+    assert.match(accepted.memory.error, /记忆整理模型没有返回合法的 JSON/)
+    assert.equal(accepted.run.stage, 'accepted')
+    assert.equal(accepted.run.memoryGeneration.status, 'failed')
+    assert.equal((await getOutline(dir, pid)).chapters[0].status, '已定稿')
+    assert.equal((await getMemory(dir, pid)).pendingProposals.length, 0)
+    const retryInvoke = fakeInvoke(async request => {
+      if (request.role === 'memory') return `\`\`\`json\n${memoryPayloadJson(char.id)}\n\`\`\``
+      throw new Error('unexpected role ' + request.role)
+    })
+    const retry = await generateWorkbenchMemory(dir, pid, { runId, invoke: retryInvoke })
+    assert.equal(retry.status, 'generated')
+    assert.equal(retry.existing, undefined)
+    assert.equal((await getMemory(dir, pid)).pendingProposals.length, 1)
+    assert.equal(retry.run.memoryGeneration.status, 'generated')
+    assert.equal(retry.run.modelCalls.at(-1).role, 'memory')
+  })
+})
+
+test('memory payload normalization converts name aliases and rejects unusable model data', () => {
+  const characters = [{ id: 'char_ab12cd34', name: '林晚', fields: { aliases: '晚晚、阿晚' } }]
+  const memory = {
+    timeline: [{ '叙述顺序': '3' }],
+    foreshadowing: [{ id: 'fs_old', '标题': '旧线索', '状态': '已埋设', '埋设章': 'ch_001' }],
+    items: [{ id: 'item_old', item: '旧钥匙', owner: '林晚', location: '抽屉', status: '在存', chapter: 'ch_001', notes: '' }],
+  }
+  const normalized = normalizeMemoryPayload({
+    summary: '林晚收到信。', characters: ['林晚'], events: ['收信'], openConflicts: ['谁寄的'],
+    characterStates: [{ character: '晚晚', location: '门口', reason: '拆信', unknown: '尚未确认寄信人' }, { character: '不存在', location: '别处' }],
+    timeline: [{ storyTime: '夜', narrativeOrder: '4', title: '夜信', description: '收到匿名信', characters: ['林晚'] }, { storyTime: '夜', title: '第二件事', description: '拆开信' }],
+    foreshadowing: [{ title: '新线索', content: '信纸无字', status: 'bad' }, { id: 'fs_old', '推进记录': '被林晚拆开' }, { id: 'fs_typo', status: '已回收' }],
+    items: [{ name: '匿名信', owner: '林晚', location: '门口' }, { id: 'item_old', status: '已遗失' }],
+  }, { characters, memory, chapter: 'ch_002' })
+  assert.equal(normalized.payload.characters[0], 'char_ab12cd34')
+  assert.equal(normalized.payload.characterStates[0].character, 'char_ab12cd34')
+  assert.equal(normalized.payload.characterStates[0].unknown, '尚未确认寄信人')
+  assert.equal(normalized.payload.characterStates.length, 1)
+  assert.equal(normalized.payload.timeline[0].narrativeOrder, '4')
+  assert.equal(normalized.payload.timeline[1].narrativeOrder, '5', 'auto order must skip an explicitly used order')
+  assert.equal(normalized.payload.timeline[0].characters, '林晚')
+  assert.equal(normalized.payload.foreshadowing.length, 1)
+  assert.equal(normalized.payload.foreshadowing[0].id, 'fs_old')
+  assert.equal(normalized.payload.foreshadowing[0]['推进记录'], '被林晚拆开')
+  assert.equal(normalized.payload.items[0].chapter, 'ch_002')
+  assert.equal(normalized.payload.items[1].id, 'item_old')
+  assert.equal(normalized.payload.items[1].item, '旧钥匙', 'existing item can be partially updated by id')
+  assert.equal(normalized.payload.items[1].status, '已遗失')
+  assert.ok(normalized.warnings.some(item => item.includes('不存在的人物')))
+  assert.ok(normalized.warnings.some(item => item.includes('状态「bad」无效')))
+  assert.ok(normalized.warnings.some(item => item.includes('未知伏笔「fs_typo」')))
+  assert.throws(() => normalizeMemoryPayload({ events: ['没有摘要'] }, { characters, memory, chapter: 'ch_002' }), error => error instanceof LibraryError && /invalid-memory-output/.test(error.code))
+  const prompt = buildMemoryUserPrompt({
+    project: { title: '测试' }, chapter: { id: 'ch_002', title: '第二章' }, characters, finalText: '正文', finalVersion: 'v1',
+    memory: { chapterSummaries: [{ chapter: 'ch_001', summary: '上一章正式摘要' }, { chapter: 'ch_002', summary: '当前章旧摘要不应进入前情' }, { chapter: 'ch_003', summary: '未来章摘要不应进入前情' }], timeline: [], foreshadowing: [], items: [], characterStates: [] },
+  })
+  assert.ok(prompt.includes('上一章正式摘要'))
+  assert.equal(prompt.includes('当前章旧摘要不应进入前情'), false)
+  assert.equal(prompt.includes('未来章摘要不应进入前情'), false)
+})
+
+test('memory proposals are rejected when based on a stale accepted version or a second candidate from the same run', async () => {
+  await withTempDir(async dir => {
+    const { pid, chapter } = await setupProject(dir, { title: '候选记忆版本门禁测试' })
+    const payload = { summary: '候选摘要', characters: ['char_missing'], events: ['事件'], openConflicts: [] }
+    // v1 accepted, then candidate generated from v1.
+    await acceptChapterDraft(dir, pid, { chapter: chapter.id, content: '第一版验收正文。', confirmed: true })
+    const stale = await proposeChapterMemory(dir, pid, { chapter: chapter.id, payload, createdBy: 'workbench', sourceRunId: 'wb_test_stale', sourceVersion: 'v1' })
+    // v2 accepted -> the v1 candidate must not overwrite the newer ledger.
+    const v2 = await acceptChapterDraft(dir, pid, { chapter: chapter.id, content: '第二版验收正文。', confirmed: true })
+    assert.equal(v2.version, 'v2')
+    await assert.rejects(applyMemoryProposal(dir, pid, { proposalId: stale.id, confirmed: true }), error => error instanceof LibraryError && /proposal-stale/.test(error.code))
+    assert.equal((await getMemory(dir, pid)).chapterSummaries.length, 0)
+
+    // Two pending candidates from the same run can exist only if generation raced; applying both is refused.
+    const first = await proposeChapterMemory(dir, pid, { chapter: chapter.id, payload: { ...payload, summary: '同run候选一' }, createdBy: 'workbench', sourceRunId: 'wb_test_dup', sourceVersion: 'v2' })
+    const second = await proposeChapterMemory(dir, pid, { chapter: chapter.id, payload: { ...payload, summary: '同run候选二' }, createdBy: 'workbench', sourceRunId: 'wb_test_dup', sourceVersion: 'v2' })
+    const applied = await applyMemoryProposal(dir, pid, { proposalId: first.id, confirmed: true })
+    assert.equal(applied.applied, true)
+    await assert.rejects(applyMemoryProposal(dir, pid, { proposalId: second.id, confirmed: true }), error => error instanceof LibraryError && /proposal-run-already-applied/.test(error.code))
+    const memory = await getMemory(dir, pid)
+    assert.equal(memory.chapterSummaries.length, 1)
+    assert.equal(memory.chapterSummaries[0].summary, '同run候选一')
   })
 })
 

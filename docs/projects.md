@@ -5,7 +5,7 @@
 - 作品是当前工作区内的独立目录，遵循 `Chuangzuo.md` 的 `00_premise.md`、`01_world.md`、`02_characters/`、`03_outline/`、`04_state/`、`05_drafts/`、`06_review/`、`tasks/` 布局。
 - 正式故事数据只保存在作品目录的 Markdown / CSV 文件中，不建立独立剧情/记忆数据库。`.dsh/novel-projects/registry.json` 只是可重建索引；`.novel/project.json` 只存项目 ID、书名、题材、偏好和绑定的专项 Skill 名称。
 - 所有写入沿用第一阶段的跨进程锁、事务日志、原子写与每日备份；草稿版本文件只创建、不覆盖。
-- AI 不直接改正式数据：`project-tool.mjs` 只读或写候选；界面 RPC 仅允许工作区所有者（作者）调用。定稿、核心规则修改、候选记忆应用均需作者明确确认。
+- AI 不直接改正式数据：`project-tool.mjs` 只读或写候选；界面 RPC 仅允许工作区所有者（作者）调用。定稿、核心规则修改、候选记忆应用均需作者明确确认；正常验收要求当前稿通过质量门并完成校对，未满足时须作者显式特批并记录原因。
 - 默认 `novel-creation-preferences` 始终生效、不可停用/替换。专项 Skill 按作品绑定，冲突只提示、不自动裁决。
 
 ## 目录与文件
@@ -19,7 +19,7 @@
 | `03_outline/vol_NN.md` | 卷纲：本卷目标、阻力升级、关键转折、新伏笔、情绪曲线、卷末钩子、备注 |
 | `03_outline/ch_NNN.md` | 章纲：章节目标、主视角人物、核心冲突、情节推进、人物关系变化、情绪节拍、信息揭露、伏笔安排、章末钩子、关联素材；元数据 bullets 含 id、volume、title、planned_words |
 | `03_outline/scenes.csv` | 场景：id,章节,顺序,标题,地点,人物,目标,冲突,转折,备注 |
-| `04_state/chapter_progress.csv` | 章节状态：id,status,actual_words,current_version,updated_at；合法状态：待规划、待写作、草稿、待审稿、修改中、已定稿 |
+| `04_state/chapter_progress.csv` | 章节进度：id,status,actual_words,current_version,updated_at,finalized_version,finalized_at,accepted_version,accepted_at,acceptance_mode,skipped_gates,acceptance_reason；合法状态：待规划、待写作、草稿、待审稿、修改中、已定稿。后三列记录最近一次验收方式、被特批跳过的门禁与特批原因：正常验收 `acceptance_mode=normal` 且跳过项与原因为空；特批验收为 `author-override` |
 | `04_state/characters_state.md` | 人物当前状态权威表：character,姓名,位置,状态,已知信息,未知信息,关系,持有物,更新章节,更新原因 |
 | `04_state/character_state_history.csv` | 状态变化历史：上述列 + recorded_at；每次更新追加一行 |
 | `04_state/timeline.md` | 时间线表：id,故事时间,叙述顺序,章节,故事线,标题,描述,人物,状态。倒叙/插叙通过“故事时间”和“叙述顺序”分离表达；故事线可为主线/支线/人物线/情感线/悬念线 |
@@ -32,7 +32,7 @@
 | `05_drafts/ch_NNN/vN.md` | 正文不可变版本；每次保存不同内容追加最大版本号 +1；回滚也生成新版本并置为修改中 |
 | `tasks/board.md` | 任务板 |
 | `.novel/project.json` | 项目元数据（非剧情数据） |
-| `.novel/proposals/` | AI 候选记忆 JSON；非正式数据 |
+| `.novel/proposals/` | AI 候选记忆 JSON；非正式数据。工作台验收后自动生成的候选带 `createdBy`、`sourceRunId`、`sourceVersion`、`model`、`warnings` |
 | `.novel/context-logs/` | 上下文组装来源/截断日志；派生记录 |
 
 ## 接管已有 Chuangzuo 作品
@@ -44,8 +44,9 @@
 ## 章节状态与定稿门禁
 
 1. 创建章纲 → 状态为待写作；保存新正文版本 → 草稿或修改中；可手动设为待审稿/修改中。
-2. 只有点击「确认定稿」并在确认框确认，状态才变为已定稿；`chapterFinalize` 要求 `confirmed: true`。
-3. 定稿后仍可保存新版本：自动变为修改中，旧版本与定稿文件不被改写。正式章节摘要和候选记忆只有在当前状态为已定稿时才能应用。
+2. 正常定稿/验收走「创作工作台」：当前稿通过质量门且基于同一稿完成校对后，由作者确认验收（详见 [workbench.md](workbench.md)）。
+3. 正文版本页的“特批定稿（需填原因）”是作者显式特批路径，不经过质量门与校对。`chapterFinalize` 必须传 `confirmed: true`、`skipGate: true` 并填写原因（界面与服务端均要求去除首尾空白后至少 2 个字符、不超过 2000 字符，否则返回 `skip-reason-required` / `field-too-long`），由服务端记录 `acceptance_mode=author-override`、`skipped_gates=workbench-quality-gate,workbench-proofread` 和 `acceptance_reason`；不带 `skipGate: true` 的手动定稿会被拒绝（`author-gate-required`）。工作台特批验收同样把 `acceptance_mode=author-override`、`skipped_gates`（未满足的 `quality_gate`/`proofread`，多个以逗号分隔）和 `acceptance_reason` 写入 `chapter_progress.csv`，并把原因记入 `run.json` 的 `run.acceptance.skipReason`。
+4. 定稿后仍可保存新版本：自动变为修改中，旧版本与定稿文件不被改写；`acceptance_mode` 等验收记录保留在该行，直到下一次验收覆盖。正式章节摘要和候选记忆只有在当前状态为已定稿时才能应用。
 
 ## 候选记忆格式
 
@@ -70,7 +71,11 @@ payload 示例：
 }
 ```
 
-`propose-memory` 只写 `.novel/proposals/memory-ch_012-*.json`，不会改任何正式文件。作者在「作品管理 → 记忆与伏笔」查看候选并点击「确认应用到正式记忆」后，系统在一个事务中更新正式摘要 CSV、人物状态表+历史、角色卡摘要、时间线 MD、伏笔 CSV、物品 CSV。若本章未定稿或未确认，应用被拒绝，候选保持原状。驳回后的候选不能应用。
+`propose-memory` 只写 `.novel/proposals/memory-ch_012-*.json`，不会改任何正式文件。
+
+**工作台验收后自动候选**：工作台验收成功后，会用当前会话模型基于本次已验收的不可变最终正文自动提取候选，写入同一目录，状态 `pending`，带 `createdBy: "workbench"`、`sourceRunId`（来源运行）、`sourceVersion`（生成时依据的验收版本）、`model: {provider, model}` 与 `warnings`（被忽略条目等整理提醒）。生成只写候选，不直接改正式账本；失败不撤销验收，可在工作台重试；同一运行已有未驳回（待处理或已应用）候选时不会重复生成。候选卡片可展开“查看完整候选内容（应用前请审阅）”后再决定是否应用。生成、去重与重试细节见 [workbench.md](workbench.md)。
+
+作者在「作品管理 → 记忆与伏笔」查看候选并点击「确认应用到正式记忆」（`confirmed: true`）后，系统在一个事务中更新正式摘要 CSV、人物状态表+历史、角色卡摘要、时间线 MD、伏笔 CSV、物品 CSV，并把候选标为 `applied`（已应用候选不能重复应用）。若本章未定稿或未确认，应用被拒绝，候选保持原状；若候选带 `sourceVersion`，还要求它等于 `chapter_progress.csv` 当前的 `accepted_version`，否则返回 `proposal-stale`，防止旧正文候选覆盖新定稿的账本。点击「驳回（不写入）」只把候选标为 `rejected`，不写任何正式文件；驳回后的候选不能应用。
 
 ## 技巧库与 Skill
 

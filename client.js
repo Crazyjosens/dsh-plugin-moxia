@@ -3102,7 +3102,8 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 h('div', { className: 'nml-source-head' },
                   h('strong', null, `${chapter.id} ${chapter.title}`),
                   h('span', { className: 'nml-badge' }, chapter.status),
-                  chapter.current_version ? h('span', { className: 'nml-badge' }, chapter.current_version) : null
+                  chapter.current_version ? h('span', { className: 'nml-badge' }, chapter.current_version) : null,
+                  chapter.acceptance_mode === 'author-override' ? h('span', { className: 'nml-badge', title: `特批原因：${chapter.acceptance_reason || ''}` }, `特批验收（${chapter.acceptance_reason || '已记录原因'}）`) : null
                 ),
                 h('span', { className: 'nml-source-meta' }, `计划 ${chapter.planned_words || 0} 字 · 实际 ${chapter.actual_words || 0} 字${chapter.volume ? ' · ' + chapter.volume : ''}`),
                 h('div', { className: 'nml-card-actions' },
@@ -3137,7 +3138,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !String(editor.content || '').trim(), onClick: async () => { const res = await mutate('draftSave', { chapter: editor.chapter, content: editor.content }, '已保存为新版本（旧版本保持不变）'); if (res) { try { const value = await callChecked('draftGet', { projectId, chapter: editor.chapter, version: res.version }); setEditor(previous => ({ ...previous, loadedVersion: value.version, version: value.version, versions: value.versions || [], words: value.words || 0, content: value.content, diff: null })) } catch {} } } }, '保存为新版本'),
                   h('button', { type: 'button', className: 'nml-btn', disabled: busy || !editor.loadedVersion || editor.loadedVersion === (editor.versions || []).slice(-1)[0], onClick: () => { if (!window.confirm(`把 ${editor.loadedVersion} 的内容恢复为一个新版本吗？不会删除任何已有版本。`)) return; mutate('draftRollback', { chapter: editor.chapter, version: editor.loadedVersion }, '已恢复为新版本，状态设为修改中').then(res => { if (res) loadDraft(editor.chapter) }) } }, '回滚为新版本'),
                   h('button', { type: 'button', className: 'nml-btn', disabled: busy || !editor.loadedVersion, onClick: async () => { const next = window.prompt('要设置的章节状态：待规划 / 待写作 / 草稿 / 待审稿 / 修改中（定稿请用右侧按钮）', '待审稿'); if (!next) return; mutate('chapterStatus', { id: editor.chapter, status: next }, `章节状态已设为：${next}`) } }, '设置状态'),
-                  h('button', { type: 'button', className: 'nml-btn nml-btn-danger', disabled: busy || !editor.loadedVersion, onClick: async () => { if (!window.confirm(`确认将 ${editor.chapter} 的 ${editor.loadedVersion} 定为正式定稿吗？定稿后才可以写入正式章节记忆。`)) return; const res = await mutate('chapterFinalize', { chapter: editor.chapter, version: editor.loadedVersion, confirmed: true }, '正文已由作者确认定稿'); if (res) setNotice('已定稿。可到「记忆与伏笔」应用候选记忆或填写正式摘要。') } }, '确认定稿')
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-danger', disabled: busy || !editor.loadedVersion, title: '手动定稿不经过工作台质量门与校对，属于作者特批跳过；必须填写特批原因', onClick: async () => { const reason = window.prompt('警告：手动定稿不经过创作工作台的质量门与校对，属于作者主动特批跳过。正常流程请先到「创作工作台」完成审稿、质量门、校对与作者验收。\n\n如仍要特批定稿，请填写特批原因（至少 2 个字符，将记录到运行/章节验收台账）：', ''); if (reason === null) return; if (reason.trim().length < 2) { setError('作者特批跳过质量门/校对必须填写特批原因（至少 2 个字符），未提交定稿。'); return } if (!window.confirm(`确认特批定稿 ${editor.chapter} ${editor.loadedVersion}？将跳过工作台质量门与校对，并把原因“${reason.trim()}”记入章节验收台账。`)) return; const res = await mutate('chapterFinalize', { chapter: editor.chapter, version: editor.loadedVersion, confirmed: true, skipGate: true, skipReason: reason.trim() }, '正文已由作者特批定稿（已记录特批原因；尚未经过工作台质量门与校对）'); if (res) setNotice('已特批定稿并记录特批原因。可在「记忆与伏笔」查看候选或填写正式摘要。') } }, '特批定稿（需填原因）')
                 ),
                 editor.diff ? h('div', { className: 'nml-notice' },
                   h('strong', null, `差异：${editor.diff.a} → ${editor.diff.b}（+${editor.diff.added} 行 / -${editor.diff.removed} 行）`),
@@ -3149,14 +3150,26 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               (memory.foreshadowingWarnings || []).length > 0 ? h('div', { className: 'nml-notice', role: 'alert' }, h('strong', null, '伏笔提醒：'), memory.foreshadowingWarnings.map(warning => h('div', { key: warning.code + warning.id + warning.message }, '• ' + warning.message))) : null,
               (memory.pendingProposals || []).length > 0 ? h('div', null,
                 h('h3', { className: 'nml-section-title' }, `候选记忆（${memory.pendingProposals.length} 份，未写入正式数据）`),
-                memory.pendingProposals.map(proposal => h('div', { key: proposal.id, className: 'nml-source-item' },
-                  h('strong', null, `${proposal.chapter} · 候选 ${proposal.id}`),
-                  h('span', { className: 'nml-source-meta' }, `摘要：${proposal.payload?.summary || '（无）'}`),
-                  h('div', { className: 'nml-card-actions' },
-                    h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-primary', disabled: busy, onClick: () => { if (!window.confirm('应用这份候选记忆会更新正式章节摘要、人物状态、时间线、伏笔与物品台账（仅当本章已定稿）。确认应用吗？')) return; mutate('memoryProposalApply', { proposalId: proposal.id, confirmed: true }, '候选记忆已应用') } }, '确认应用到正式记忆'),
-                    h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => mutate('memoryProposalReject', { proposalId: proposal.id }, '已驳回候选记忆') }, '驳回')
+                h('p', { className: 'nml-hint' }, '章节验收后，工作台已用当前会话模型基于最终正文自动生成候选。候选只是建议：请先展开审阅，只有点击“确认应用到正式记忆”并确认后，才会一次性更新正式摘要、人物状态与历史、时间线、伏笔和物品台账。'),
+                memory.pendingProposals.map(proposal => {
+                  const p = proposal.payload || {}
+                  const counts = [`事件 ${(p.events || []).length}`, `人物状态 ${(p.characterStates || []).length}`, `时间线 ${(p.timeline || []).length}`, `伏笔 ${(p.foreshadowing || []).length}`, `物品 ${(p.items || []).length}`].join(' · ')
+                  return h('div', { key: proposal.id, className: 'nml-source-item' },
+                    h('strong', null, `${proposal.chapter} · 候选 ${proposal.id}`),
+                    h('span', { className: 'nml-source-meta' }, `来源：${proposal.createdBy === 'workbench' ? '验收后自动生成' : (proposal.createdBy || 'AI 候选')} · 依据版本：${proposal.sourceVersion || '未记录（旧候选）'}${proposal.model?.model ? ' · 模型：' + proposal.model.model : ''}`),
+                    h('span', { className: 'nml-source-meta' }, `摘要：${p.summary || '（无）'}`),
+                    h('span', { className: 'nml-source-meta' }, `增量：${counts} · 正式账本尚未改变`),
+                    (proposal.warnings || []).length > 0 ? h('div', { className: 'nml-notice', role: 'alert' }, h('strong', null, '整理提醒：'), (proposal.warnings || []).map((warning, index) => h('div', { key: 'mem-warn-' + index }, '• ' + warning))) : null,
+                    h('details', null,
+                      h('summary', null, '查看完整候选内容（应用前请审阅）'),
+                      h('pre', { style: { whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '12px', maxHeight: '320px', overflow: 'auto', border: '1px solid var(--nml-border)', borderRadius: '8px', padding: '8px' } }, JSON.stringify(p, null, 2))
+                    ),
+                    h('div', { className: 'nml-card-actions' },
+                      h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-primary', disabled: busy, onClick: async () => { if (!window.confirm(`确认将这份候选记忆（依据 ${proposal.sourceVersion || '当前定稿'}）应用到正式账本吗？将更新章节摘要、人物状态与历史、时间线、伏笔和物品，且仅当本章当前验收版本与候选依据一致。`)) return; const result = await mutate('memoryProposalApply', { proposalId: proposal.id, confirmed: true }, ''); if (result) { const c = result.counts || {}; setNotice(`候选记忆已应用：摘要 ${c.summary || 0}、人物状态 ${c.characterStates || 0}、时间线 ${c.timeline || 0}、伏笔 ${c.foreshadowing || 0}、物品 ${c.items || 0}。正式状态账本已更新。`) } } }, '确认应用到正式记忆'),
+                      h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => mutate('memoryProposalReject', { proposalId: proposal.id }, '已驳回候选记忆；正式账本未改变') }, '驳回（不写入）')
+                    )
                   )
-                ))
+                })
               ) : null,
               h('h3', { className: 'nml-section-title' }, '长期摘要（06 之后的正式记忆以 MD/CSV 保存）'),
               h('div', { className: 'nml-form-grid' },
@@ -3331,6 +3344,10 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
             const renderWorkbench = () => {
               const wb = workbench
               const run = wb && wb.run
+              const readiness = run ? (run.acceptanceReadiness || { ready: false, qualityGatePassed: false, proofreadCompleted: false, blockers: [] }) : null
+              const readinessText = readiness ? (readiness.blockers || []).map(item => item.message).join('；') : ''
+              const memoryGeneration = run && run.memoryGeneration ? run.memoryGeneration : null
+              const memoryNeedsRetry = Boolean(run && run.stage === 'accepted' && (!memoryGeneration || memoryGeneration.status === 'failed' || (memoryGeneration.status === 'generated' && memoryGeneration.proposalStatus === 'rejected')))
               const chapterChoices = (outline.chapters || []).map(ch => [ch.id, `${ch.id} ${ch.title} · ${ch.status}`])
               const statusLabels = { context_ready: '上下文已准备，等待写手初稿', draft_ready: '有初稿，等待审稿', reviewed: '已审稿/质量门已判定', review_invalid: '审稿输出格式无效，需重审', revised: '已修改，需重新审稿', proofread_ready: '已校对，等待作者验收', accepted: '作者已验收' }
               const runAction = async action => {
@@ -3341,6 +3358,41 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   await loadWbFor(run.chapterId, run.id)
                   setNotice(action === 'write' ? '写手已生成候选初稿（尚未保存为正式草稿）' : action === 'review' ? (value.gate && value.gate.verdict === 'pass' ? '审稿完成，质量门通过；仍需校对与作者验收。' : value.gate && value.gate.verdict === 'revise' ? '审稿完成，质量门要求修改；可生成本轮修改稿（最多两轮）。' : '审稿输出无效，质量门不能通过，请重审。') : action === 'revise' ? '修改稿已生成，请重新审稿。' : '校对完成，请作者审阅并确认验收。')
                 } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
+              }
+              const acceptText = async ({ skipGate = false, skipReason = '' } = {}) => {
+                if (busy || !run) return
+                if (!skipGate && !readiness?.ready) { setError('作者验收门禁尚未满足：' + readinessText + '。正常流程需先通过质量门并完成校对；如作者主动特批跳过，请使用“特批跳过门禁验收（需填原因）”。'); return }
+                const warning = skipGate
+                  ? `警告：当前稿尚未满足正常验收门禁（${readinessText}）。确认以作者特批跳过上述环节并验收吗？特批原因将记录到运行记录与章节验收台账：${skipReason}`
+                  : `确认验收 ${run.chapterId} 的正文吗？本次已通过质量门并完成校对，将保存为正式定稿版本；验收成功后会记录素材使用，并尝试用当前会话模型基于最终正文自动生成候选记忆（仅候选，需作者另行确认才写入正式账本）。`
+                if (!window.confirm(warning)) return
+                setBusy(true); setError(''); setNotice('')
+                try {
+                  const value = await callChecked('workbenchAccept', { projectId, runId: run.id, finalText: wbFinalText, confirmed: true, skipGate, skipReason })
+                  const usage = value.usage || {}
+                  const memory = value.memory || {}
+                  const memoryText = memory.status === 'generated'
+                    ? `候选记忆已自动生成（${memory.proposalId}，仅候选，正式账本尚未改变）；请到「记忆与伏笔」审阅并确认应用。`
+                    : memory.status === 'applied'
+                      ? `本次运行的候选记忆已由作者应用（${memory.proposalId}）。`
+                      : memory.status === 'failed'
+                        ? `候选记忆自动生成失败：${memory.error}。章节验收结果已保留，可稍后在下方重试生成。`
+                        : '本次未自动生成候选记忆。'
+                  const modeText = value.accepted?.acceptance?.mode === 'author-override'
+                    ? `作者特批验收：跳过 ${(value.accepted.acceptance.skippedGates || []).join('、') || '未通过门禁'}；特批原因已记录。`
+                    : '作者已验收：质量门与校对均已通过。'
+                  setNotice(`${modeText}版本 ${value.accepted.version}；素材正式使用记录 ${usage.recorded?.length || 0} 次，重复跳过 ${usage.duplicates?.length || 0} 次${(usage.failed || []).length ? '；失败：' + usage.failed.map(item => item.reason).join('；') : ''}。${memoryText}`)
+                  await loadAll(projectId)
+                  await loadWbFor(run.chapterId, run.id)
+                } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
+              }
+              const overrideAccept = async () => {
+                if (busy || !run) return
+                const blockers = readinessText || '当前稿未满足正常验收条件'
+                const reason = window.prompt(`警告：当前稿尚未通过正常验收门禁：${blockers}。\n\n特批验收将跳过质量门/校对等未完成环节，并把特批原因永久记录到运行记录与章节验收台账。正常流程不推荐这样做。\n\n请填写特批原因（至少 2 个字符，必填）：`, '')
+                if (reason === null) return
+                if (reason.trim().length < 2) { setError('作者特批跳过门禁必须填写特批原因（至少 2 个字符），未提交验收。'); return }
+                await acceptText({ skipGate: true, skipReason: reason.trim() })
               }
               const rubricEntries = wb && wb.review && wb.review.review && wb.review.review.rubric ? Object.entries(wb.review.review.rubric) : []
               return h(Fragment, null,
@@ -3382,9 +3434,33 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   run.currentDraftFile ? h('div', null,
                     h('h3', { className: 'nml-section-title' }, `候选正文（${run.currentDraftFile}，尚未写入正式草稿版本）`),
                     h('pre', { style: { whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '13px', maxHeight: '240px', overflow: 'auto', border: '1px solid var(--nml-border)', borderRadius: '8px', padding: '8px' } }, wb.draft || ''),
-                    run.stage === 'accepted' ? h('p', { className: 'nml-hint' }, `已验收为正式版本 ${run.acceptedVersion}；正式素材使用记录结果在验收时写入。`) : h(Fragment, null,
+                    run.stage === 'accepted' ? h('div', null,
+                      h('p', { className: 'nml-hint' }, `已验收为正式版本 ${run.acceptedVersion}；正式素材使用记录结果在验收时写入。`),
+                      run.acceptance ? h('div', { className: 'nml-notice' },
+                        h('div', null, run.acceptance.mode === 'author-override'
+                          ? `验收方式：作者特批跳过门禁（未通过/未完成：${(run.acceptance.skippedGates || []).join('、') || '见原因'}；质量门 ${run.acceptance.gateVerdict || '未判定'}，${run.acceptance.gateScore ?? '—'} 分；校对 ${run.acceptance.proofreadFile || '未完成'}）`
+                          : run.acceptance.mode === 'normal'
+                            ? `验收方式：正常验收（质量门通过 + 校对完成，校对稿 ${run.acceptance.proofreadFile || '已记录'}）`
+                            : '验收方式：历史验收（当时未记录门禁信息；不可据此认定为已通过质量门及校对）'),
+                        run.acceptance.mode === 'author-override' ? h('div', null, `特批原因（已记入运行与章节验收台账）：${run.acceptance.skipReason || '（无）'}`) : null,
+                        memoryGeneration ? h('div', null, memoryGeneration.status === 'failed'
+                          ? `候选记忆自动生成失败：${memoryGeneration.error || '未知错误'}。章节验收结果仍然有效。`
+                          : memoryGeneration.status === 'generated'
+                            ? `候选记忆：${memoryGeneration.proposalId} · ${memoryGeneration.proposalStatus === 'applied' ? '作者已确认应用，正式账本已更新。' : memoryGeneration.proposalStatus === 'rejected' ? '作者已驳回，本候选不会写入正式账本。' : '等待作者在「记忆与伏笔」审阅并确认应用（未确认前正式账本不变）。'}`
+                            : `候选记忆状态：${memoryGeneration.status || '未生成'}`) : h('div', null, '候选记忆：本次未记录自动生成结果。'),
+                        memoryNeedsRetry ? h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: async () => { const res = await mutate('workbenchGenerateMemory', { runId: run.id }, ''); if (res) { setNotice(`候选记忆已重新生成（${res.proposal?.id || ''}），等待作者到「记忆与伏笔」审阅并确认；正式账本尚未改变。`); await loadWbFor(run.chapterId, run.id) } } }, '生成 / 重新生成候选记忆')) : null
+                      ) : null
+                    ) : h(Fragment, null,
+                      readiness && !readiness.ready ? h('div', { className: 'nml-notice', role: 'alert' },
+                        h('strong', null, '作者验收门禁尚未满足：'),
+                        h('div', null, readinessText),
+                        h('div', { className: 'nml-hint' }, '正常流程必须先通过质量门并完成校对。若作者主动选择跳过，请点击下方“特批跳过门禁验收（需填原因）”；系统会再次警告，并把未完成环节和特批原因写入运行记录与章节验收台账。')
+                      ) : h('div', { className: 'nml-notice' }, '作者验收门禁已满足：当前稿已通过质量门，且已基于同一版本完成校对。验收后可自动生成候选记忆，但仍需作者确认才会写入正式账本。'),
                       field('作者验收正文（校对稿可在此人工修改；验收时会追加为不可变版本并设为已定稿）', textArea(wbFinalText, value => setWbFinalText(value), 14, 4000000)),
-                      h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-danger', disabled: busy || run.stage === 'accepted' || !String(wbFinalText || '').trim(), onClick: async () => { if (!window.confirm(`确认验收 ${run.chapterId} 的正文吗？将保存为正式定稿版本；只有验收成功后才会记录本章采用的素材使用。`)) return; const value = await mutate('workbenchAccept', { runId: run.id, finalText: wbFinalText, confirmed: true }, ''); if (value) { const usage = value.usage || {}; setNotice(`作者已验收：版本 ${value.accepted.version}；素材正式使用记录 ${usage.recorded?.length || 0} 次，重复跳过 ${usage.duplicates?.length || 0} 次${(usage.failed || []).length ? '；失败：' + usage.failed.map(item => item.reason).join('；') : ''}`); await loadWbFor(run.chapterId, run.id) } } }, '⑤ 作者确认验收 / 定稿'))
+                      h('div', { className: 'nml-card-actions' },
+                        h('button', { type: 'button', className: 'nml-btn nml-btn-danger', disabled: busy || !readiness?.ready || !String(wbFinalText || '').trim(), title: readiness?.ready ? '质量门与校对均已通过' : '需先通过质量门并完成校对；如确要跳过请使用右侧“特批”按钮', onClick: () => acceptText() }, '⑤ 作者确认验收 / 定稿'),
+                        readiness && !readiness.ready ? h('button', { type: 'button', className: 'nml-btn', disabled: busy || !String(wbFinalText || '').trim(), onClick: overrideAccept }, '特批跳过门禁验收（需填原因）') : null
+                      )
                     )
                   ) : h('p', { className: 'nml-hint' }, '点击“写手生成候选正文”开始。模型调用由 DSH 当前会话所选模型路由执行；不新建对话框。'),
                   h('details', null, h('summary', null, '查看本次写作上下文与来源'), h('pre', { style: { whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '12px', maxHeight: '320px', overflow: 'auto' } }, wb.contextText || ''))

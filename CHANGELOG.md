@@ -8,9 +8,9 @@
 
 ### 新增
 
-- 单模型五角色创作工作台：策划提案（不写正典）、章纲门禁、写手初稿、审稿+质量门、最多两轮写手修改、复核、校对、作者验收；模型经 `model-bridge.js` 复用 DSH 当前会话模型路由与 `ctx.llm.stream`，不自建聊天系统。
+- 单模型五角色创作工作台：策划提案（不写正典）、章纲门禁、写手初稿、审稿+质量门、最多两轮写手修改、复核、校对、作者验收（验收后另有 `memory` 记忆整理角色生成候选记忆）；模型经 `model-bridge.js` 复用 DSH 当前会话模型路由与 `ctx.llm.stream`，不自建聊天系统。
 - 智能审稿中心：独立审稿任意已保存版本，严格 JSON Rubric（6 项 1–5 分）、原文引用校验、个人偏好符合度与问题证据；报告写入 `06_review/ch_NNN/`，不改正文或状态。
-- 确定性质量门：硬规则通过率 0.2 + 结构 Rubric 0.3 + 编辑/偏好 0.5，阈值 0.75；无效审稿不能通过，阻断问题必改，最多两轮自动修改后交作者。
+- 确定性质量门：硬规则通过率 0.2 + 结构 Rubric 0.3 + 编辑/偏好 0.5，阈值 0.75；无效审稿不能通过，阻断问题与 `high` 严重度问题必改（数值分达到阈值也判 `revise`），最多两轮自动修改后交作者。
 - 每十章连续性审计（仅最近至多 10 个已验收版本 + 状态/时间线/伏笔/世界观）、卷末对账表、结局前伏笔检查（确定性清单 + 可选 AI 回收建议）。
 - 可视化看板：SVG 人物关系图（只识别已知人物姓名）、叙述顺序/故事时间双列对照、伏笔看板、章节/卷进度与摘要覆盖率。
 - 文本质量客观分析：段长/句长分位、对话占比、中文词频、重复句/短语、过长句段、半角标点等；版本对比沿用不可变版本系统。
@@ -25,9 +25,20 @@
 - 素材正式使用记录在章节验收后才允许写入：带项目/章节的 `useCard` 校验 `accepted_version`/状态，未验收返回 `chapter-not-accepted`；工作台验收成功后才记录选用素材。
 - 接管已有自定义格式作品时保留人工内容：Markdown 前言/未知节保留；自定义 `characters_state.md`/`timeline.md` 原文保留并在管理区块追加插件表格；`foreshadowing.csv` 保留自定义列和值。
 
+### 规则修正（本轮 UAT 修复：验收门禁、验收后记忆与工程修复）
+
+- 作者验收门禁：工作台正常验收要求当前稿的质量门通过结论与当前候选稿一致，且校对基于同一稿完成；未满足返回 `author-gate-required`。作者显式特批（`skipGate: true`）须填写 `skipReason`（去除首尾空白后至少 2 个字符），未满足的门禁代码、特批原因与门禁快照记录到 `run.acceptance`（`mode`、`skippedGates`、`skipReason`、`gates` 等）和 `04_state/chapter_progress.csv` 新增列 `acceptance_mode`、`skipped_gates`、`acceptance_reason`；章节列表显示特批标记。
+- 手动定稿改为特批路径：`chapterFinalize` 必须显式传 `skipGate: true` 并填写原因（界面与服务端均要求去除首尾空白后至少 2 个字符、不超过 2000 字符，否则返回 `skip-reason-required` / `field-too-long`），按钮改为“特批定稿（需填原因）”；记录 `author-override` 及跳过的 `workbench-quality-gate,workbench-proofread`，原因写入上述 CSV 列。
+- 验收后自动候选记忆：工作台验收成功后，用当前会话模型（新增 `memory` 记忆整理角色）基于已验收不可变最终正文生成 `pending` 候选，保存在 `.novel/proposals/`，记录 `sourceRunId`、`sourceVersion`、`model`、`warnings` 并写入 `run.memoryGeneration`；不直接修改正式账本。模型结果会规范化：人物姓名/别名映射为人物卡 ID，不存在的角色、无效伏笔状态或缺少必要字段等条目忽略并记入 `warnings`，缺少摘要则生成失败。
+- 候选记忆应用约束：作者在「记忆与伏笔」展开审阅完整候选并确认应用后，才在一个事务中更新正式摘要、人物状态与历史（含角色卡摘要）、时间线、伏笔与物品；驳回只标记 `rejected`，不写入。候选 `sourceVersion` 与当前 `accepted_version` 不一致时拒绝应用（`proposal-stale`）；同一 run 已有待处理或已应用（未驳回）候选时去重，不重复生成；生成失败不撤销验收，可在工作台重试，验收响应 `memory.status` 区分 `generated` / `applied` / `failed` / `not-run`。
+- 质量门：`high` 严重度审稿问题按必改处理——即使数值分达到阈值 0.75 且没有 `blocker`，只要存在 `high` 问题也强制 `verdict: revise`；审稿有效、达到阈值且无 `blocker`/`high` 才 `pass` 并允许进入校对。
+- 真实 UAT 修复：推理型角色（策划/审稿/连续性审计）`maxTokens` 由 3500/4000 提高到 16000，避免只消耗隐藏思考预算、未产出正文即达到上限；写手与校对由 6000 提高到 16000，避免完整章节或带必改项的修订被截断；记忆整理角色为 12000。`model-bridge.js` 对任何 `finish.kind === 'max-tokens'` 一律报错（`model-call-failed`），即使已收到部分文本也不返回、不保存截断稿件。
+- 写手输出与修订：提示词禁止标题、作者按、章节号、创作说明及“本次使用小说 skill…”等元说明，`cleanOutput` 剥离输出开头该类元说明前导；有 `planned_words` 时提示按约 85%–115%（不超过 120%）控制篇幅并写到章末钩子即止；修订提示保留最多 3 条必改项，并附带最多 3 条未进入必改列表的非 `low` 审稿问题作为补充建议，要求先落实必改项、再尽量处理补充建议。
+
 ### 测试
 
-- 新增 `test/workbench.test.mjs`（五角色/质量门/审计/预算/版本/验收门禁/自定义格式保留等 8 项）、`test/export.test.mjs`（11 项）、`test/analytics.test.mjs`（16 项）；更新原测试以匹配验收后使用记录与默认推荐数量。
+- 新增 `test/workbench.test.mjs`（五角色/质量门/审计/预算/版本/验收门禁/自定义格式保留等 12 项，含 `high` 问题强制 `revise`、写手元说明清洗、验收门禁与特批记录、验收后自动候选记忆生成/去重/失败重试与规范化）、`test/export.test.mjs`（11 项）、`test/analytics.test.mjs`（16 项）；更新原测试以匹配验收后使用记录、默认推荐数量与特批定稿参数。
+- `test/model-bridge.test.mjs` 增加“已返回部分文本但 `finish.kind=max-tokens` 仍报错拒绝”的回归断言。
 - 期间完成一次隔离原创测试项目的真实 DSH 界面创作流程验收（见验收记录/报告）。
 
 ### 尚未包含
