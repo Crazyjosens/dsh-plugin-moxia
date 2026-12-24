@@ -92,7 +92,7 @@ function fakeInvoke(handler) {
   const invoke = async request => {
     calls.push(request)
     const result = await handler(request, calls.length)
-    if (typeof result === 'string') return { text: result, meta: { provider: 'fake', model: 'fake-model', reasoningEffort: request.reasoning } }
+    if (typeof result === 'string') return { text: result, meta: { provider: 'fake', model: 'fake-model', reasoningEffort: request.reasoning, usage: { inputTokens: 10, outputTokens: 20 }, finish: { kind: 'stop' } } }
     return result
   }
   invoke.calls = calls
@@ -237,6 +237,8 @@ test('single-model workbench runs write→review→revise→review→proofread�
     assert.equal(accepted.run.acceptance.gates.qualityGatePassed, true)
     assert.equal(accepted.run.acceptance.gates.proofreadCompleted, true)
     assert.equal(accepted.run.acceptance.skipReason, '')
+    assert.match(accepted.run.acceptance.createdAt, /^\d{4}-\d{2}-\d{2}T/)
+    assert.equal(accepted.run.acceptance.versionCreated, true)
     const normalOutline = await getOutline(dir, pid)
     assert.equal(normalOutline.chapters[0].acceptance_mode, 'normal')
     assert.equal(normalOutline.chapters[0].skipped_gates, '')
@@ -266,6 +268,8 @@ test('single-model workbench runs write→review→revise→review→proofread�
     // Model call audit trail records role metadata, not credentials.
     assert.equal(stateAfter.run.modelCalls.length, 5)
     assert.deepEqual(stateAfter.run.modelCalls.map(call => call.role), ['writer', 'reviewer', 'writer', 'reviewer', 'proofreader'])
+    assert.deepEqual(stateAfter.run.modelCalls[0].usage, { inputTokens: 10, outputTokens: 20 })
+    assert.deepEqual(stateAfter.run.modelCalls[0].finish, { kind: 'stop' })
   })
 })
 

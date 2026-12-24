@@ -34,6 +34,7 @@
 - 质量门：`high` 严重度审稿问题按必改处理——即使数值分达到阈值 0.75 且没有 `blocker`，只要存在 `high` 问题也强制 `verdict: revise`；审稿有效、达到阈值且无 `blocker`/`high` 才 `pass` 并允许进入校对。
 - 真实 UAT 修复：推理型角色（策划/审稿/连续性审计）`maxTokens` 由 3500/4000 提高到 16000，避免只消耗隐藏思考预算、未产出正文即达到上限；写手与校对由 6000 提高到 16000，避免完整章节或带必改项的修订被截断；记忆整理角色为 12000。`model-bridge.js` 对任何 `finish.kind === 'max-tokens'` 一律报错（`model-call-failed`），即使已收到部分文本也不返回、不保存截断稿件。
 - 写手输出与修订：提示词禁止标题、作者按、章节号、创作说明及“本次使用小说 skill…”等元说明，`cleanOutput` 剥离输出开头该类元说明前导；有 `planned_words` 时提示按约 85%–115%（不超过 120%）控制篇幅并写到章末钩子即止；修订提示保留最多 3 条必改项，并附带最多 3 条未进入必改列表的非 `low` 审稿问题作为补充建议，要求先落实必改项、再尽量处理补充建议。
+- 审计元数据修复（后续真实 UAT 发现）：`run.acceptance.createdAt` 原先误存 `accepted.created` 布尔值，现写实际验收时间 ISO 字符串，版本是否新建另存 `versionCreated`；`model-bridge.js` 同时返回顶层 `usage`/`finish`，工作台 `run.modelCalls` 与记忆整理调用记录改用真实 token 用量并保存 `finish`，不再丢失为 `null`/缺失（旧历史工件不回写）。
 
 ### 测试
 

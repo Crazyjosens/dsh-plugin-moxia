@@ -58,6 +58,8 @@ test('model bridge reuses the current session provider/model and forwards role c
   assert.equal(result.text, '你是测试正文')
   assert.equal(result.provider, 'provider-a')
   assert.equal(result.model, 'model-a')
+  assert.deepEqual(result.usage, { inputTokens: 10, outputTokens: 20 })
+  assert.deepEqual(result.finish, { kind: 'stop' })
   assert.deepEqual(result.meta.usage, { inputTokens: 10, outputTokens: 20 })
   const streamCall = calls.find(([name]) => name === 'stream')[1]
   assert.equal(streamCall.system, 'SYS')

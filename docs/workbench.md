@@ -38,7 +38,7 @@
 8. **校对**：仅当当前稿已通过质量门且审稿针对同一稿时允许；校对角色只改错别字/标点/明显字词错误，不改风格句式与情节，输出 `proofread.md`。
 9. **作者验收**：界面显示校对稿并允许作者最后修改；正常验收要求当前稿通过质量门且基于同一稿完成校对（未满足时须作者显式特批，见下节）。点击“⑤ 作者确认验收 / 定稿”并二次确认后，`acceptWorkbench` 原子执行：如正文与正式最新版本不同则追加不可变新版本，并设 `已定稿`、记录 `finalized_version`/`accepted_version`。**只有验收成功后**才把本次运行选用的素材写入正式使用记录（`projectId/volumeId/chapterId` 关联，`useCount +1`、状态 used，验收前草稿不计数）。随后自动尝试基于已验收最终正文生成待审候选记忆（不直接改正式账本，见“验收后自动候选记忆”）。若素材记录或记忆生成失败，验收结果仍保留；素材失败项会报告且不重复计数。
 
-工作台产物在 `.novel/workbench/<runId>/`：`run.json`、`context.md/json`、`draft-vN.md`、`review-N.json/md`、`proofread.md`、`final.md`。运行模型调用记录（角色、路由、参数、用时、用量、输入输出字符数）保存在 `run.json.modelCalls`（含验收后的 `memory` 角色调用）。已验收的运行不可再次验收。
+工作台产物在 `.novel/workbench/<runId>/`：`run.json`、`context.md/json`、`draft-vN.md`、`review-N.json/md`、`proofread.md`、`final.md`。运行模型调用记录（角色、路由、参数、用时、用量 `usage`、结束原因 `finish`、输入输出字符数）保存在 `run.json.modelCalls`（含验收后的 `memory` 角色调用）。已验收的运行不可再次验收。
 
 ## 作者验收门禁与特批记录
 

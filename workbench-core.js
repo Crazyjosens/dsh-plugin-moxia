@@ -155,7 +155,12 @@ function normalizeInvokeResult(result, role) {
   if (!isRecord(result) || typeof result.text !== 'string' || result.text.trim() === '') {
     throw new LibraryError('model-empty-output', `模型角色「${role}」未返回可用文本。`)
   }
-  return { text: result.text, meta: isRecord(result.meta) ? result.meta : {}, usage: result.usage || null, model: result.model || result.meta?.model || '', provider: result.provider || result.meta?.provider || '' }
+  return {
+    text: result.text, meta: isRecord(result.meta) ? result.meta : {},
+    usage: result.usage || result.meta?.usage || null,
+    finish: result.finish || result.meta?.finish || null,
+    model: result.model || result.meta?.model || '', provider: result.provider || result.meta?.provider || '',
+  }
 }
 
 async function invokeModel(invoke, config, options) {
@@ -631,7 +636,8 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
     const modelMeta = {
       at: now, action, role, provider: modelResult.provider || '', model: modelResult.model || '',
       temperature: config.temperature, reasoningMode: config.reasoning, durationMs: modelResult.durationMs,
-      usage: modelResult.usage || null, promptChars: user.length, outputChars: text.length,
+      usage: modelResult.usage || modelResult.meta?.usage || null, finish: modelResult.finish || modelResult.meta?.finish || null,
+      promptChars: user.length, outputChars: text.length,
     }
     current.updatedAt = now
     current.modelCalls = [...(current.modelCalls || []), modelMeta].slice(-30)
@@ -819,7 +825,8 @@ async function generateWorkbenchMemoryInner(workspace, projectRef, input = {}) {
     const modelCall = {
       at: new Date().toISOString(), action: 'memory', role: 'memory', provider: model.provider, model: model.model,
       temperature: ROLE_CONFIGS.memory.temperature, reasoningMode: ROLE_CONFIGS.memory.reasoning, durationMs: modelResult.durationMs,
-      usage: modelResult.usage || null, promptChars: user.length, outputChars: modelResult.text.length,
+      usage: modelResult.usage || modelResult.meta?.usage || null, finish: modelResult.finish || modelResult.meta?.finish || null,
+      promptChars: user.length, outputChars: modelResult.text.length,
     }
     const proposal = await proposeChapterMemory(workspace, projectRef, {
       chapter: context.run.chapterId,
@@ -951,7 +958,7 @@ export async function acceptWorkbench(workspace, projectRef, input = {}) {
     current.acceptance = {
       confirmed: true, mode: gateInfo.mode, skippedGates: gateInfo.skippedGates, skipReason: gateInfo.reason,
       gates: readiness, gateVerdict: gateInfo.gateVerdict, gateScore: gateInfo.gateScore, proofreadFile: gateInfo.proofreadFile,
-      version: accepted.version, words: accepted.words, createdAt: accepted.created, acceptedAt: now, usage,
+      version: accepted.version, words: accepted.words, createdAt: now, versionCreated: accepted.created, acceptedAt: now, usage,
     }
     current.artifacts = [...(current.artifacts || []), { type: 'final', file: 'final.md', at: now }]
     await session.write(`${dir}/run.json`, JSON.stringify(current, null, 2) + '\n')

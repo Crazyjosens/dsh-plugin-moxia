@@ -101,6 +101,8 @@ export function createModelInvoker(ctx, sessionId) {
       text: resultText,
       model: config.model || route.model,
       provider: config.provider || route.provider,
+      usage,
+      finish,
       meta: { provider: config.provider || route.provider, model: config.model || route.model, reasoningEffort: config.reasoningEffort || '', temperature: config.temperature ?? null, maxTokens: config.maxTokens ?? null, usage, finish },
     }
   }
