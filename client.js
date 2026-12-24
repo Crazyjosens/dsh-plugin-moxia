@@ -3199,6 +3199,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               )),
               editor.kind === 'foreshadow' ? h('div', { style: { border: '1px solid var(--nml-border)', borderRadius: '8px', padding: '8px', marginTop: '8px' } },
                 h('div', { className: 'nml-form-grid' },
+                  field('伏笔 ID（可选；章纲可引用，创建后不可改）', h('input', { className: 'nml-input', type: 'text', value: editor.id || '', disabled: Boolean(editor.id), placeholder: '例如 fs_letter', maxLength: 60, onChange: event => setEditor(previous => ({ ...previous, id: event.target.value.trim() })) })),
                   field('标题', textInput(editor['标题'] || '', value => setEditor(previous => ({ ...previous, '标题': value })))),
                   field('状态', select(editor['状态'] || '待埋设', value => setEditor(previous => ({ ...previous, '状态': value })), ['待埋设', '已埋设', '推进中', '待回收', '已回收', '已废弃'].map(value => [value, value])))
                 ),
