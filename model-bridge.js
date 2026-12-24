@@ -36,25 +36,44 @@ function errorMessage(error) {
   return String(error)
 }
 
+const EFFORT_ORDER = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh']
+
+function pickSupportedEffort(available, wanted) {
+  const ids = Array.isArray(available) ? available.map(id => String(id).toLowerCase()) : []
+  if (ids.length === 0) return wanted
+  const wantedId = String(wanted || '').toLowerCase()
+  if (ids.includes(wantedId)) return wantedId
+  const target = EFFORT_ORDER.includes(wantedId) ? EFFORT_ORDER.indexOf(wantedId) : EFFORT_ORDER.indexOf('medium')
+  // Never silently escalate a role above its requested budget. Pick the
+  // closest supported effort at or below the request, otherwise the lowest.
+  for (let index = target; index >= 0; index -= 1) {
+    if (ids.includes(EFFORT_ORDER[index])) return EFFORT_ORDER[index]
+  }
+  return ids[0]
+}
+
 /**
  * Build the invoke(request) function consumed by workbench/audit modules.
- * request: {role, system, user, temperature, reasoning, maxTokens, signal}
- * returns {text, meta:{provider,model,reasoningEffort,temperature,usage,finish}}
+ * request: {role, system, user, temperature, reasoning, reasoningEffort, maxTokens, signal}
+ * returns {text, meta:{provider,model,reasoningEffort,temperature,usage,finish,attempts}}
  */
 export function createModelInvoker(ctx, sessionId) {
   return async request => {
     const llm = typeof ctx.get === 'function' ? ctx.get('llm') : ctx.llm
     if (!llm || typeof llm.stream !== 'function') throw new LibraryError('model-unavailable', '当前 DSH 未提供 llm 模型调用服务。')
     const route = resolveSessionModel(ctx, sessionId)
-    let reasoningEffort = request.reasoning === 'off' ? undefined : route.reasoningEffort
+    let reasoningEffort
+    let availableEfforts = []
+    try {
+      const info = await llm.resolveModelInfo?.(route.provider, route.model, request.signal)
+      availableEfforts = info?.reasoning?.efforts?.map(effort => effort.id) || []
+    } catch { availableEfforts = [] }
     if (request.reasoning === 'off') {
-      try {
-        const info = await llm.resolveModelInfo?.(route.provider, route.model, request.signal)
-        const efforts = info?.reasoning?.efforts?.map(effort => effort.id) || []
-        reasoningEffort = efforts.find(id => /^(off|none|minimal|low)$/i.test(String(id)))
-      } catch { reasoningEffort = undefined }
+      reasoningEffort = pickSupportedEffort(availableEfforts, 'low')
+      if (reasoningEffort && !/^(off|none|minimal|low)$/i.test(String(reasoningEffort))) reasoningEffort = undefined
     } else if (request.reasoning === 'on') {
-      reasoningEffort = route.reasoningEffort || undefined
+      const requested = request.reasoningEffort || route.reasoningEffort || 'medium'
+      reasoningEffort = availableEfforts.length ? pickSupportedEffort(availableEfforts, requested) : requested
     }
     const base = { provider: route.provider, model: route.model }
     const withControls = { ...base, ...(Number.isFinite(request.temperature) ? { temperature: request.temperature } : {}), ...(Number.isFinite(request.maxTokens) ? { maxTokens: request.maxTokens } : {}), ...(reasoningEffort ? { reasoningEffort } : {}) }
@@ -68,42 +87,76 @@ export function createModelInvoker(ctx, sessionId) {
       config = typeof llm.resolveCallConfig === 'function' ? await llm.resolveCallConfig(minimal, request.signal).catch(() => minimal) : minimal
       reasoningEffort = undefined
     }
-    let text = ''
-    let blockText = ''
-    let usage = null
-    let finish = null
-    try {
-      const stream = llm.stream({
-        ...config,
-        messages: [{ role: 'user', content: [{ type: 'text', text: String(request.user || '') }] }],
-        system: String(request.system || ''),
-        signal: request.signal,
-      })
-      for await (const chunk of stream) {
-        if (!isRecord(chunk)) continue
-        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
-        else if (chunk.type === 'block-end' && chunk.block?.type === 'text' && typeof chunk.block.text === 'string') blockText += chunk.block.text
-        else if (chunk.type === 'usage' && isRecord(chunk.usage)) usage = chunk.usage
-        else if (chunk.type === 'finish') {
-          finish = chunk.reason || null
-          if (finish?.kind === 'error') throw new Error(finish.failure?.message || finish.failure?.code || '模型调用失败')
-          if (finish?.kind === 'aborted') throw new Error('模型调用被取消或中断')
-          if (finish?.kind === 'max-tokens') throw new Error('模型输出达到 token 限制并被截断，未保存不完整内容；请提高 maxTokens 或缩短输出')
+    const startedAt = new Date().toISOString()
+    const started = Date.now()
+    const attempts = []
+    // Empty output and max-token truncation are transient at the transport
+    // level. Retry once with the exact same route/request; never loop
+    // unboundedly and never save a partial chapter.
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      let text = ''
+      let blockText = ''
+      let usage = null
+      let finish = null
+      let retryable = false
+      try {
+        const stream = llm.stream({
+          ...config,
+          messages: [{ role: 'user', content: [{ type: 'text', text: String(request.user || '') }] }],
+          system: String(request.system || ''),
+          signal: request.signal,
+        })
+        for await (const chunk of stream) {
+          if (!isRecord(chunk)) continue
+          if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
+          else if (chunk.type === 'block-end' && chunk.block?.type === 'text' && typeof chunk.block.text === 'string') blockText += chunk.block.text
+          else if (chunk.type === 'usage' && isRecord(chunk.usage)) usage = chunk.usage
+          else if (chunk.type === 'finish') {
+            finish = chunk.reason || null
+            if (finish?.kind === 'error') throw new Error(finish.failure?.message || finish.failure?.code || '模型调用失败')
+            if (finish?.kind === 'aborted') throw new Error('模型调用被取消或中断')
+            if (finish?.kind === 'max-tokens') {
+              const error = new Error('模型输出达到 token 限制并被截断，未保存不完整内容；请提高 maxTokens 或缩短输出')
+              error.retryable = true
+              throw error
+            }
+          }
         }
+        const resultText = (text || blockText).trim()
+        if (!resultText) {
+          const error = new Error('模型未返回文本内容。')
+          error.empty = true
+          error.retryable = true
+          throw error
+        }
+        attempts.push({ attempt, at: new Date().toISOString(), durationMs: Date.now() - started, usage, finish, ok: true })
+        return {
+          text: resultText,
+          model: config.model || route.model,
+          provider: config.provider || route.provider,
+          usage,
+          finish,
+          meta: {
+            provider: config.provider || route.provider, model: config.model || route.model,
+            reasoningEffort: config.reasoningEffort || '', temperature: config.temperature ?? null,
+            maxTokens: config.maxTokens ?? null, usage, finish, attempts,
+            startedAt, finishedAt: new Date().toISOString(), durationMs: Date.now() - started,
+          },
+        }
+      } catch (error) {
+        if (request.signal?.aborted) throw new LibraryError('cancelled', '模型调用已取消。')
+        retryable = error?.retryable === true || error?.empty === true
+        attempts.push({ attempt, at: new Date().toISOString(), durationMs: Date.now() - started, usage, finish, ok: false, error: errorMessage(error), retryable })
+        if (retryable && attempt < 2) continue
+        if (error?.empty === true) {
+          const wrapped = new LibraryError('model-empty-output', '模型未返回文本内容。')
+          wrapped.details = { attempts }
+          throw wrapped
+        }
+        const wrapped = new LibraryError('model-call-failed', `模型调用失败（${route.provider}/${route.model}）：${errorMessage(error)}`)
+        wrapped.details = { attempts }
+        throw wrapped
       }
-    } catch (error) {
-      if (request.signal?.aborted) throw new LibraryError('cancelled', '模型调用已取消。')
-      throw new LibraryError('model-call-failed', `模型调用失败（${route.provider}/${route.model}）：${errorMessage(error)}`)
-    }
-    const resultText = (text || blockText).trim()
-    if (!resultText) throw new LibraryError('model-empty-output', '模型未返回文本内容。')
-    return {
-      text: resultText,
-      model: config.model || route.model,
-      provider: config.provider || route.provider,
-      usage,
-      finish,
-      meta: { provider: config.provider || route.provider, model: config.model || route.model, reasoningEffort: config.reasoningEffort || '', temperature: config.temperature ?? null, maxTokens: config.maxTokens ?? null, usage, finish },
     }
   }
 }

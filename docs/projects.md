@@ -32,7 +32,8 @@
 | `05_drafts/ch_NNN/vN.md` | 正文不可变版本；每次保存不同内容追加最大版本号 +1；回滚也生成新版本并置为修改中 |
 | `tasks/board.md` | 任务板 |
 | `.novel/project.json` | 项目元数据（非剧情数据） |
-| `.novel/proposals/` | AI 候选记忆 JSON；非正式数据。工作台验收后自动生成的候选带 `createdBy`、`sourceRunId`、`sourceVersion`、`model`、`warnings` |
+| `.novel/proposals/` | AI 候选记忆 JSON；非正式数据。工作台验收后在后台生成并待作者确认的候选带 `createdBy`、`sourceRunId`、`sourceVersion`、`model`、`warnings` |
+| `.novel/memory-jobs/` | 验收后候选记忆后台任务；`queued/running/generated/failed/superseded`，记录来源版本、正文哈希、尝试次数与失败原因。只持久化任务状态，不改正式记忆 |
 | `.novel/context-logs/` | 上下文组装来源/截断日志；派生记录 |
 
 ## 接管已有 Chuangzuo 作品
@@ -73,7 +74,7 @@ payload 示例：
 
 `propose-memory` 只写 `.novel/proposals/memory-ch_012-*.json`，不会改任何正式文件。
 
-**工作台验收后自动候选**：工作台验收成功后，会用当前会话模型基于本次已验收的不可变最终正文自动提取候选，写入同一目录，状态 `pending`，带 `createdBy: "workbench"`、`sourceRunId`（来源运行）、`sourceVersion`（生成时依据的验收版本）、`model: {provider, model}` 与 `warnings`（被忽略条目等整理提醒）。生成只写候选，不直接改正式账本；失败不撤销验收，可在工作台重试；同一运行已有未驳回（待处理或已应用）候选时不会重复生成。候选卡片可展开“查看完整候选内容（应用前请审阅）”后再决定是否应用。生成、去重与重试细节见 [workbench.md](workbench.md)。
+**工作台验收后的后台候选**：工作台验收成功会先保存不可变定稿、写入素材使用记录并立即返回；候选记忆任务在 `.novel/memory-jobs/` 排队，随后用当前会话模型基于本次验收的不可变最终正文在后台提取，写入 `.novel/proposals/`，状态 `pending`，带 `createdBy: "workbench"`、`sourceRunId`（来源运行）、`sourceVersion`（生成时依据的验收版本）、`model: {provider, model}` 与 `warnings`（被忽略条目等整理提醒）。生成只写候选，不直接改正式账本；后台失败不撤销验收，可在工作台重试；版本过期（`superseded`）的旧任务不会生成候选覆盖最新账本；同一运行/版本已有未驳回（待处理或已应用）候选时不会重复生成或重复调用。候选卡片可展开“查看完整候选内容（应用前请审阅）”后再决定是否应用。生成、租约恢复、去重与重试细节见 [workbench.md](workbench.md)。
 
 作者在「墨匣 → 作品创作 → 记忆与伏笔」查看候选并点击「确认应用到正式记忆」（`confirmed: true`）后，系统在一个事务中更新正式摘要 CSV、人物状态表+历史、角色卡摘要、时间线 MD、伏笔 CSV、物品 CSV，并把候选标为 `applied`（已应用候选不能重复应用）。若本章未定稿或未确认，应用被拒绝，候选保持原状；若候选带 `sourceVersion`，还要求它等于 `chapter_progress.csv` 当前的 `accepted_version`，否则返回 `proposal-stale`，防止旧正文候选覆盖新定稿的账本。点击「驳回（不写入）」只把候选标为 `rejected`，不写任何正式文件；驳回后的候选不能应用。
 

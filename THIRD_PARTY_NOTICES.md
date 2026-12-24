@@ -86,3 +86,46 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
+
+## Renwei（人味）— 去 AI 味规则与文风指纹（直接适配）
+
+- **固定来源**：<https://github.com/MAXCUK/renwei>，提交 `476dc23138bee549df2fac3f76484552b59a8e57`（2026-10-12，main）。
+- **采用文件**：`vendor/renwei/skills/renwei-deai/scripts/deai-check.mjs`、`lib/deai.mjs`、`lib/zh-text.mjs`、`data/rules.json`；`vendor/renwei/skills/renwei-style/scripts/style-fingerprint.mjs`、`lib/fingerprint.mjs`、`lib/zh-text.mjs`（与去 AI 味侧同一上游内容，分别保留以满足上游原相对导入）。原文件保持上游内容，来源与 SHA-256 见 `vendor/renwei/PROVENANCE.md`。
+- **适配边界**：`renwei-adapter.js` 只调用上游纯 API，不启动其 CLI、不读取其工作区目录约定、不新增依赖、不调用模型；去 AI 味只取可解释的规则命中作为局部证据，**不采用其 AI 腔指数/等级作为质量结论**，对白与本书作者白名单可豁免风格提示；指纹只作低置信标注的文风漂移提醒，不阻断、不自动改写。墨匣原有 `analytics-core.js` 统计与 `style-core.js` 档案仍是一等数据；适配层不另建状态库。
+- **许可证**：MIT，版权行 `Copyright (c) 2026 mol`；完整许可正文见 [vendor/renwei/LICENSE](vendor/renwei/LICENSE)，原文如下：
+
+```text
+MIT License
+
+Copyright (c) 2026 mol
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## 仅借鉴设计、未打包代码的开源项目
+
+以下项目均为 MIT 许可证；本轮只借鉴设计思想与交互/流程规则，没有复制其源码或规则数据到墨匣中，因此不改变运行时依赖与文件清单：
+
+- [Oh Story](https://github.com/zenstory-ai/oh-story)：本地规则问题分级、作者白名单、定点复查与退化检查思路。
+- [Oh Story DSH](https://github.com/zenstory-ai/oh-story-dsh)：DSH 原生会话/Skill 协作、子角色按需授权与运行态如实展示。
+- [Sepia](https://github.com/Nanako0129/sepia)：叙事结构、叙述与节奏、字词与句式三层诊断清单。
+- [Novel Style Skills](https://github.com/xianzl/novel-style-skills)：结构化文风档案、创作前检查与正文文风评价维度。
+- [DeAI](https://github.com/wei125775-lab/deai)：浅层润色与深层诊断分离、修改强度与误伤保护。
+
+详细固定提交、许可证核对与风险记录见 `docs/upstream-research-round4.md`。

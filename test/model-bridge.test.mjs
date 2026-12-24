@@ -34,6 +34,14 @@ function fakeContext(overrides = {}) {
         yield { type: 'finish', reason: { kind: 'max-tokens' } }
         return
       }
+      if (overrides.truncateOnce) {
+        overrides.truncateCount = (overrides.truncateCount || 0) + 1
+        if (overrides.truncateCount === 1) {
+          yield { type: 'text-delta', text: '第一次被截断的半章' }
+          yield { type: 'finish', reason: { kind: 'max-tokens' } }
+          return
+        }
+      }
       yield { type: 'text-delta', text: '你是' }
       yield { type: 'text-delta', text: '测试正文' }
       yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 20 } }
@@ -97,4 +105,26 @@ test('model bridge accepts block-end text, reports empty/error outputs and missi
   await assert.rejects(createModelInvoker(none.ctx, 's1')({ role: 'writer', system: 'S', user: 'U' }), error => error instanceof LibraryError && error.code === 'model-unavailable')
   const missingAgent = fakeContext()
   assert.throws(() => resolveSessionModel(missingAgent.ctx, 'other'), error => error instanceof LibraryError && error.code === 'model-unavailable')
+})
+
+test('model bridge retries a truncated stream once on the same route and never exceeds its requested reasoning tier', async () => {
+  const options = { truncateOnce: true }
+  const { ctx, calls } = fakeContext(options)
+  const invoke = createModelInvoker(ctx, 's1')
+  const result = await invoke({ role: 'writer', system: 'SYS', user: 'USER', temperature: 0.85, reasoning: 'off', maxTokens: 2000 })
+  assert.equal(result.text, '你是测试正文')
+  assert.equal(calls.filter(([name]) => name === 'stream').length, 2)
+  assert.equal(result.meta.attempts.length, 2)
+  assert.equal(result.meta.attempts[0].ok, false)
+  assert.equal(result.meta.attempts[1].ok, true)
+  for (const [, request] of calls.filter(([name]) => name === 'stream')) {
+    assert.equal(request.provider, 'provider-a')
+    assert.equal(request.model, 'model-a')
+  }
+
+  const budget = fakeContext()
+  const planner = await createModelInvoker(budget.ctx, 's1')({ role: 'reviewer', system: 'S', user: 'U', reasoning: 'on', reasoningEffort: 'medium', maxTokens: 6500 })
+  assert.equal(planner.text, '你是测试正文')
+  const request = budget.calls.find(([name]) => name === 'stream')[1]
+  assert.equal(request.reasoningEffort, 'low', 'model supports low/high; medium must map down to low rather than silently high')
 })

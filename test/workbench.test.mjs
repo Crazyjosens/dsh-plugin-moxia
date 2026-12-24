@@ -17,10 +17,10 @@ import {
 } from '../project-memory.js'
 import { assembleWritingContext, recommendCards } from '../recommend-core.js'
 import {
-  computeQualityGate, parseReviewerOutput, runHardRuleChecks, renderReviewMarkdown,
+  computeQualityGate, parseReviewerOutput, recommendedSpecialistChecks, runHardRuleChecks, renderReviewMarkdown,
 } from '../review-core.js'
 import {
-  acceptWorkbench, acceptanceReadiness, buildMemoryUserPrompt, generateWorkbenchMemory, getWorkbenchState, normalizeMemoryPayload, runPlanner, runWorkbenchRole, startWorkbench,
+  acceptWorkbench, acceptanceReadiness, applyTextPatches, buildMemoryUserPrompt, generateWorkbenchMemory, getWorkbenchState, normalizeMemoryPayload, ROLE_CONFIGS, runPlanner, runWorkbenchRole, startWorkbench, waitForMemoryJobs, WRITING_MODES,
 } from '../workbench-core.js'
 import {
   getAuditStatus, listReviewReports, runChapterReview, runContinuityAudit, runEndingForeshadowCheck, runVolumeReconciliation,
@@ -134,6 +134,20 @@ test('review rubric validation, hard-rule script checks and quality gate refuse 
   const valid = parseReviewerOutput(reviewerJson())
   assert.equal(valid.valid, true, JSON.stringify(valid.errors))
   assert.equal(valid.rubric.motivation.score, 4)
+  const deepParsed = parseReviewerOutput(JSON.stringify({
+    ...JSON.parse(reviewerJson()),
+    deepDiagnostics: {
+      motivationReality: { status: 'watch', evidence: '林晚拆信是为了确认真相。', comment: '动机成立但略单薄。' },
+      authorMouthpiece: { status: 'ok', evidence: '没有替作者喊口号。', comment: '台词贴合处境。' },
+    },
+    verifiedIssues: [{ quote: '雨下了一夜。', resolved: true, evidence: '只改了首段的一处具体动作。' }],
+  }))
+  assert.equal(deepParsed.valid, true, JSON.stringify(deepParsed.errors))
+  assert.equal(deepParsed.deepDiagnostics.motivationReality.status, 'watch')
+  assert.equal(deepParsed.deepDiagnostics.voiceDistinctiveness.status, 'unknown')
+  assert.equal(deepParsed.verifiedIssues[0].resolved, true)
+  assert.deepEqual(recommendedSpecialistChecks({ issues: [{ severity: 'high', dimension: '人物声线', problem: '对白趋同' }, { severity: 'medium', dimension: '叙事结构', problem: '节奏机械' }] }, 'fast'), ['voice'])
+  assert.deepEqual(recommendedSpecialistChecks({ issues: [{ severity: 'high', dimension: '人物声线', problem: '对白趋同' }, { severity: 'high', dimension: '叙事结构', problem: '节奏机械' }] }, 'standard'), ['voice', 'structure'])
   const invalid = parseReviewerOutput('{"rubric":{},"issues":[{"severity":"high","dimension":"逻辑","quote":"","problem":"x","suggestion":"y"}]}')
   assert.equal(invalid.valid, false)
   assert.ok(invalid.errors.length > 0)
@@ -179,14 +193,17 @@ test('single-model workbench runs write→review→revise→review→proofread�
     const { project, pid, chapter, vol } = await setupProject(dir)
     for (const id of ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333']) await addCard(dir, id)
     const draftText = goodDraft.replace('her curiosity grew.', '她的好奇心增长了一些。')
+    const revisedText = draftText.replace('雨下了一夜。', '雨下了一夜。她把信折好，藏进袖中。')
     let reviewCount = 0
     const invoke = fakeInvoke(async request => {
-      if (request.role === 'writer') return request.user.includes('修改稿') ? `${draftText}\n她把信折好，藏进袖中。` : `本次使用小说 skill：novel-creation-preferences（默认）。\n\n---\n\n${draftText}`
+      if (request.role === 'writer') return request.user.includes('修改稿')
+        ? JSON.stringify({ patches: [{ find: '雨下了一夜。', replace: '雨下了一夜。她把信折好，藏进袖中。', reason: '把被动等待改成具体动作，保留其余正文。', issue: 1 }], notes: '' })
+        : `本次使用小说 skill：novel-creation-preferences（默认）。\n\n---\n\n${draftText}`
       if (request.role === 'reviewer') {
         reviewCount += 1
         return reviewCount === 1 ? reviewerJson({ score: 2, preferencesScore: 2, issue: { severity: 'high', dimension: '文风', quote: '雨下了一夜。', problem: '开头信息密度低，缺少即时威胁。', suggestion: '在第一段加入门外脚步逼近的威胁。' } }) : reviewerJson({ score: 5, issue: { severity: 'low', dimension: '节奏', quote: '门外忽然传来脚步声。', problem: '收尾已达标。', suggestion: '保持。' } })
       }
-      if (request.role === 'proofreader') return `${draftText}\n她把信折好，藏进袖中。` // only tiny diff for fake
+      if (request.role === 'proofreader') return revisedText
       throw new Error('unexpected role ' + request.role)
     })
     const started = await startWorkbench(dir, pid, { chapter: chapter.id })
@@ -214,6 +231,9 @@ test('single-model workbench runs write→review→revise→review→proofread�
     assert.equal(result.run.revisionRound, 1)
     assert.equal(result.run.currentDraftFile, 'draft-v2.md')
     assert.ok(result.text.includes('藏进袖中'))
+    assert.equal(result.diff.baseFile, 'draft-v1.md')
+    assert.equal(result.diff.targetFile, 'draft-v2.md')
+    assert.ok(result.diff.stats.preservedRatio > 0.8)
     await assert.rejects(runWorkbenchRole(dir, pid, { runId, action: 'proofread', invoke }), error => error instanceof LibraryError && /quality-gate-required/.test(error.code))
     result = await runWorkbenchRole(dir, pid, { runId, action: 'review', invoke })
     assert.equal(result.gate.verdict, 'pass', JSON.stringify(result.gate))
@@ -357,14 +377,18 @@ test('normal author acceptance auto-generates a pending memory proposal from fin
     const accepted = await acceptWorkbench(dir, pid, { runId, finalText: state.proofread, confirmed: true, invoke })
     assert.equal(accepted.accepted.status, '已定稿')
     assert.equal(accepted.run.acceptance.mode, 'normal')
-    assert.equal(accepted.memory.status, 'generated')
+    assert.equal(accepted.memory.status, 'queued', 'acceptance returns before the memory model finishes')
+    assert.match(accepted.memory.jobId, /^job_/)
+    assert.equal(accepted.run.memoryGeneration.status, 'queued')
+    await waitForMemoryJobs()
     assert.equal(memoryCalls, 1)
-    assert.match(accepted.memory.proposalId, /^mem_/)
-    assert.deepEqual(accepted.memory.warnings, [])
-    assert.equal(accepted.run.memoryGeneration.status, 'generated')
-    assert.equal(accepted.run.memoryGeneration.sourceVersion, 'v1')
-    assert.equal(accepted.run.modelCalls.at(-1).role, 'memory')
-    assert.equal(accepted.run.modelCalls.at(-1).model, 'fake-model')
+    let acceptedState = await getWorkbenchState(dir, pid, { chapterId: chapter.id, runId })
+    assert.match(acceptedState.run.memoryGeneration.proposalId, /^mem_/)
+    assert.deepEqual(acceptedState.run.memoryGeneration.warnings, [])
+    assert.equal(acceptedState.run.memoryGeneration.status, 'generated')
+    assert.equal(acceptedState.run.memoryGeneration.sourceVersion, 'v1')
+    assert.equal(acceptedState.run.modelCalls.at(-1).role, 'memory')
+    assert.equal(acceptedState.run.modelCalls.at(-1).model, 'fake-model')
 
     // Acceptance itself must not silently update canonical memory.
     let memory = await getMemory(dir, pid)
@@ -447,10 +471,12 @@ test('memory generation failure never rolls back author acceptance; retry create
     })
     const accepted = await acceptWorkbench(dir, pid, { runId, finalText: draftText, confirmed: true, invoke: badMemoryInvoke })
     assert.equal(accepted.accepted.status, '已定稿')
-    assert.equal(accepted.memory.status, 'failed')
-    assert.match(accepted.memory.error, /记忆整理模型没有返回合法的 JSON/)
+    assert.equal(accepted.memory.status, 'queued')
     assert.equal(accepted.run.stage, 'accepted')
-    assert.equal(accepted.run.memoryGeneration.status, 'failed')
+    await waitForMemoryJobs()
+    const failedState = await getWorkbenchState(dir, pid, { chapterId: chapter.id, runId })
+    assert.equal(failedState.run.memoryGeneration.status, 'failed')
+    assert.match(failedState.run.memoryGeneration.error, /记忆整理模型没有返回合法的 JSON/)
     assert.equal((await getOutline(dir, pid)).chapters[0].status, '已定稿')
     assert.equal((await getMemory(dir, pid)).pendingProposals.length, 0)
     const retryInvoke = fakeInvoke(async request => {
@@ -520,12 +546,16 @@ test('memory proposals are rejected when based on a stale accepted version or a 
     await assert.rejects(applyMemoryProposal(dir, pid, { proposalId: stale.id, confirmed: true }), error => error instanceof LibraryError && /proposal-stale/.test(error.code))
     assert.equal((await getMemory(dir, pid)).chapterSummaries.length, 0)
 
-    // Two pending candidates from the same run can exist only if generation raced; applying both is refused.
+    // Duplicate generation for the same run/version is idempotent: retries return
+    // the existing candidate instead of creating a second pending record.
     const first = await proposeChapterMemory(dir, pid, { chapter: chapter.id, payload: { ...payload, summary: '同run候选一' }, createdBy: 'workbench', sourceRunId: 'wb_test_dup', sourceVersion: 'v2' })
     const second = await proposeChapterMemory(dir, pid, { chapter: chapter.id, payload: { ...payload, summary: '同run候选二' }, createdBy: 'workbench', sourceRunId: 'wb_test_dup', sourceVersion: 'v2' })
+    assert.equal(second.id, first.id)
+    assert.equal(second.existing, true)
+    assert.equal((await getMemory(dir, pid)).pendingProposals.filter(item => item.sourceRunId === 'wb_test_dup').length, 1)
     const applied = await applyMemoryProposal(dir, pid, { proposalId: first.id, confirmed: true })
     assert.equal(applied.applied, true)
-    await assert.rejects(applyMemoryProposal(dir, pid, { proposalId: second.id, confirmed: true }), error => error instanceof LibraryError && /proposal-run-already-applied/.test(error.code))
+    await assert.rejects(applyMemoryProposal(dir, pid, { proposalId: second.id, confirmed: true }), error => error instanceof LibraryError && /proposal-applied/.test(error.code))
     const memory = await getMemory(dir, pid)
     assert.equal(memory.chapterSummaries.length, 1)
     assert.equal(memory.chapterSummaries[0].summary, '同run候选一')
@@ -536,12 +566,21 @@ test('workbench enforces two revision rounds, blocks invalid reviews and keeps p
   await withTempDir(async dir => {
     const { project, pid, chapter } = await setupProject(dir)
     let reviews = 0
+    let revisions = 0
     const invoke = fakeInvoke(async request => {
-      if (request.role === 'writer') return goodDraft.replace('her curiosity grew.', '她的好奇心增长了一些。')
+      if (request.role === 'writer') {
+        if (request.user.includes('修改稿')) {
+          revisions += 1
+          return JSON.stringify({ patches: [{ find: '雨下了一夜。', replace: revisions === 1 ? '雨下了一夜。门外有脚步声。' : '雨下了一夜。门外脚步声更近了。', reason: '缩短静态开头，保留其余正文。', issue: 1 }] })
+        }
+        return goodDraft.replace('her curiosity grew.', '她的好奇心增长了一些。')
+      }
       if (request.role === 'reviewer') { reviews += 1; return reviewerJson({ score: 2, preferencesScore: 2 }) }
       return '# 策划建议\n\n只作为提案。'
     })
-    const started = await startWorkbench(dir, pid, { chapter: chapter.id })
+    // The two-round automatic revision cap still applies, but daily fast mode
+    // is intentionally limited to one local revision. Use standard mode here.
+    const started = await startWorkbench(dir, pid, { chapter: chapter.id, mode: 'standard' })
     const runId = started.run.id
     await runWorkbenchRole(dir, pid, { runId, action: 'write', invoke })
     await runWorkbenchRole(dir, pid, { runId, action: 'review', invoke })
@@ -762,5 +801,139 @@ test('intelligent review center, chapter reviews, continuity audits, volume reco
     assert.ok(reports.some(report => report.type === 'continuity-audit'))
     assert.ok(reports.some(report => report.type === 'volume-reconciliation'))
     assert.ok(reports.some(report => report.type === 'ending-foreshadow-check'))
+  })
+})
+
+test('round 4: minimal patches are exact/local, model budgets are role-specific, and modes never auto-upgrade by length', async () => {
+  const source = '第一段保持不动。\n第二句需要修改，其余句子保留。\n最后一段也不动。'
+  const patched = applyTextPatches(source, [{ find: '第二句需要修改', replace: '第二句已经改好', reason: '简化表达', issue: 1 }])
+  assert.equal(patched.text, '第一段保持不动。\n第二句已经改好，其余句子保留。\n最后一段也不动。')
+  assert.equal(patched.stats.patchCount, 1)
+  assert.equal(patched.stats.preservedChars, source.length - '第二句需要修改'.length)
+  assert.ok(patched.stats.preservedRatio > 0.7)
+  assert.ok(patched.diff.changes.some(item => item.type === 'remove') && patched.diff.changes.some(item => item.type === 'add'))
+  assert.throws(() => applyTextPatches('重复。重复。', [{ find: '重复', replace: '唯一' }]), error => error instanceof LibraryError && /不唯一/.test(error.message))
+  assert.throws(() => applyTextPatches(source, [{ find: '不存在的句子', replace: 'x' }]), error => error instanceof LibraryError && /未在当前正文/.test(error.message))
+  assert.throws(() => applyTextPatches(source, [{ find: '第一段保持不动。', replace: 'A' }, { find: '第一段保持不动。\n', replace: 'B' }]), error => error instanceof LibraryError && /重叠|不唯一/.test(error.message))
+  assert.throws(() => applyTextPatches(source, []), error => error instanceof LibraryError && /至少一条/.test(error.message))
+  assert.equal(WRITING_MODES.fast.default, true)
+  assert.equal(WRITING_MODES.fast.maxRevisionRounds, 1)
+  assert.equal(WRITING_MODES.standard.maxRevisionRounds, 2)
+  assert.equal(WRITING_MODES.refined.maxRevisionRounds, 2)
+  assert.ok(ROLE_CONFIGS.reviewer.maxTokens < ROLE_CONFIGS.writer.maxTokens)
+  assert.ok(ROLE_CONFIGS.memory.maxTokens < ROLE_CONFIGS.memory.system.length + 12000)
+  assert.notEqual(ROLE_CONFIGS.memory.reasoningEffort, 'high')
+  assert.notEqual(ROLE_CONFIGS.reviewer.reasoningEffort, 'high')
+
+  await withTempDir(async dir => {
+    const { pid, chapter } = await setupProject(dir, { title: '模式不按字数升级' })
+    await withProjectTransaction(dir, pid, async session => {
+      const plan = await session.read(`03_outline/${chapter.id}.md`)
+      await session.write(`03_outline/${chapter.id}.md`, String(plan).replace('计划字数：120', '计划字数：12000'))
+    }, { autoBackup: false })
+    const started = await startWorkbench(dir, pid, { chapter: chapter.id })
+    assert.equal(started.run.mode, 'fast', 'long chapter must still default to fast mode')
+    assert.equal(started.run.maxRevisionRounds, 1)
+    const refined = await startWorkbench(dir, pid, { chapter: chapter.id, mode: 'refined' })
+    assert.equal(refined.run.mode, 'refined')
+    await assert.rejects(startWorkbench(dir, pid, { chapter: chapter.id, mode: 'turbo' }), error => error instanceof LibraryError && /invalid-writing-mode/.test(error.code))
+  })
+})
+
+test('round 4: fast mode triggers at most one targeted specialist only for severe voice/continuity/structure issues', async () => {
+  await withTempDir(async dir => {
+    const { pid, chapter } = await setupProject(dir, { title: '专项复核按需触发' })
+    const draftText = goodDraft.replace('her curiosity grew.', '她的好奇心增长了一些。')
+    const invoke = fakeInvoke(async request => {
+      if (request.role === 'writer') return draftText
+      if (request.role === 'reviewer') {
+        return reviewerJson({ score: 2, preferencesScore: 2, issue: { severity: 'high', dimension: '人物声线', quote: '雨下了一夜。', problem: '主要人物在对白中像同一个人。', suggestion: '保留事件，只重写受影响的对白，使措辞与回避方式符合人物卡。' } })
+      }
+      if (request.role === 'voiceReview') {
+        return JSON.stringify({ issues: [{ severity: 'high', dimension: '人物声线', quote: '雨下了一夜。', problem: '人物语言趋同且没有人物卡的说话依据。', suggestion: '只修改受影响的对白。' }], summary: '确认声线问题。' })
+      }
+      throw new Error('unexpected role ' + request.role)
+    })
+    const started = await startWorkbench(dir, pid, { chapter: chapter.id })
+    const result = await runWorkbenchRole(dir, pid, { runId: started.run.id, action: 'write', invoke })
+    assert.equal(result.run.stage, 'draft_ready')
+    const reviewed = await runWorkbenchRole(dir, pid, { runId: started.run.id, action: 'review', invoke })
+    assert.equal(reviewed.gate.verdict, 'revise')
+    assert.equal(reviewed.specialists.length, 1)
+    assert.equal(reviewed.specialists[0].type, 'voice')
+    assert.equal(reviewed.specialists[0].valid, true)
+    assert.deepEqual(reviewed.modelCalls.map(call => call.role), ['reviewer', 'voiceReview'])
+    assert.equal(reviewed.run.runtime, undefined) // runtime is attached by getWorkbenchState
+    const state = await getWorkbenchState(dir, pid, { chapterId: chapter.id, runId: started.run.id })
+    assert.equal(state.run.runtime.callCount, 3)
+    assert.equal(state.run.runtime.stage, 'reviewed')
+    assert.equal(state.run.runtime.activeCall, null)
+    // A subjective medium issue does not fan out into a specialist call.
+    const start2 = await startWorkbench(dir, pid, { chapter: chapter.id })
+    const mild = fakeInvoke(async request => {
+      if (request.role === 'writer') return draftText
+      if (request.role === 'reviewer') return reviewerJson({ score: 5, preferencesScore: 5, issue: { severity: 'medium', dimension: '人物声线', quote: '雨下了一夜。', problem: '对白还可以更有个性。', suggestion: '可选调整。' } })
+      throw new Error('unexpected role ' + request.role)
+    })
+    await runWorkbenchRole(dir, pid, { runId: start2.run.id, action: 'write', invoke: mild })
+    const mildReview = await runWorkbenchRole(dir, pid, { runId: start2.run.id, action: 'review', invoke: mild })
+    assert.equal(mildReview.specialists.length, 0)
+  })
+})
+
+test('round 4: author acceptance returns before the memory model finishes and records author-edit provenance', async () => {
+  await withTempDir(async dir => {
+    const { pid, chapter, char } = await setupProject(dir, { title: '验收异步记忆' })
+    const draftText = goodDraft.replace('her curiosity grew.', '她的好奇心增长了一些。')
+    const baseInvoke = fakeInvoke(async request => {
+      if (request.role === 'writer' || request.role === 'proofreader') return draftText
+      if (request.role === 'reviewer') return reviewerJson({ score: 5, issue: { severity: 'low', dimension: '节奏', quote: '门外忽然传来脚步声。', problem: '收尾已达标。', suggestion: '保持。' } })
+      throw new Error('unexpected role ' + request.role)
+    })
+    const started = await startWorkbench(dir, pid, { chapter: chapter.id })
+    const runId = started.run.id
+    await runWorkbenchRole(dir, pid, { runId, action: 'write', invoke: baseInvoke })
+    await runWorkbenchRole(dir, pid, { runId, action: 'review', invoke: baseInvoke })
+    await runWorkbenchRole(dir, pid, { runId, action: 'proofread', invoke: baseInvoke })
+    let releaseMemory
+    const memoryGate = new Promise(resolve => { releaseMemory = resolve })
+    const slowInvoke = fakeInvoke(async request => {
+      if (request.role === 'memory') {
+        await memoryGate
+        return memoryPayloadJson(char.id)
+      }
+      throw new Error('unexpected role ' + request.role)
+    })
+    const authorText = `${draftText}\n林晚把信收进了贴身的暗袋。`
+    const before = Date.now()
+    const accepted = await acceptWorkbench(dir, pid, { runId, finalText: authorText, confirmed: true, invoke: slowInvoke })
+    const elapsed = Date.now() - before
+    assert.equal(accepted.memory.status, 'queued')
+    assert.ok(elapsed < 2000, `acceptance must not wait for memory model; took ${elapsed}ms`)
+    assert.equal(accepted.run.acceptance.authorEdit.changed, true)
+    assert.equal(accepted.run.acceptance.authorEdit.baselineKind, 'ai-proofread')
+    assert.equal(accepted.run.acceptance.authorEdit.baselineFile, 'proofread.md')
+    assert.notEqual(accepted.run.acceptance.authorEdit.baselineHash, accepted.run.acceptance.authorEdit.finalHash)
+    assert.equal(accepted.run.memoryGeneration.status, 'queued')
+    releaseMemory()
+    await waitForMemoryJobs()
+    const state = await getWorkbenchState(dir, pid, { chapterId: chapter.id, runId })
+    assert.equal(state.run.memoryGeneration.status, 'generated')
+    assert.equal(state.run.modelCalls.at(-1).role, 'memory')
+    assert.ok((await getMemory(dir, pid)).pendingProposals.length === 1)
+  })
+})
+
+test('round 4: failed role calls persist lastError and clear the active-call marker', async () => {
+  await withTempDir(async dir => {
+    const { pid, chapter } = await setupProject(dir, { title: '错误可追溯' })
+    const started = await startWorkbench(dir, pid, { chapter: chapter.id })
+    const failing = fakeInvoke(async () => { throw new Error('deterministic upstream failure') })
+    await assert.rejects(runWorkbenchRole(dir, pid, { runId: started.run.id, action: 'write', invoke: failing }), /deterministic upstream failure/)
+    const state = await getWorkbenchState(dir, pid, { chapterId: chapter.id, runId: started.run.id })
+    assert.equal(state.run.activeCall, null)
+    assert.equal(state.run.runtime.lastError.role, 'writer')
+    assert.match(state.run.runtime.lastError.message, /deterministic upstream failure/)
+    assert.equal(state.run.stage, 'context_ready')
   })
 })

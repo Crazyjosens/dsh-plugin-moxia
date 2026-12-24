@@ -65,6 +65,7 @@ import {
   saveProjectDocument,
   saveWorldSection,
   updateProjectMeta,
+  withProjectRead,
 } from './project-store.js'
 import {
   assertChapterAcceptedForUsage,
@@ -100,7 +101,7 @@ import {
 import { deleteTechnique, listTechniques, saveTechnique } from './techniques-store.js'
 import { checkSkillConflicts, getSkillContent, listSkills, setProjectSkills } from './skill-store.js'
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
-import { acceptWorkbench, generateWorkbenchMemory, getWorkbenchState, runPlanner, runWorkbenchRole, startWorkbench } from './workbench-core.js'
+import { acceptWorkbench, generateWorkbenchMemory, getWorkbenchState, resumeWorkbenchMemoryJobs, runPlanner, runWorkbenchRole, startWorkbench } from './workbench-core.js'
 import { createModelInvoker } from './model-bridge.js'
 import {
   getAuditStatus,
@@ -112,6 +113,21 @@ import {
 } from './audit-core.js'
 import { exportBook } from './export-core.js'
 import { analyzeText, buildDashboard } from './analytics-core.js'
+import {
+  analyzeAuthorEditPreferences,
+  checkStyleDrift,
+  confirmAuthorPreference,
+  generateStyleProfile,
+  getDetectorSettings,
+  getStyleProfile,
+  listAuthorPreferences,
+  saveDetectorSettings,
+  setAuthorPreferenceStatus,
+  undoAuthorPreference,
+  updateAuthorPreference,
+  updateStyleProfileSubjective,
+  voiceCompleteness,
+} from './style-core.js'
 
 export const name = 'novel-materials'
 export const inject = ['connection', 'webServer', 'agents', 'workingDirectory', 'systemPrompt']
@@ -194,10 +210,17 @@ const PROMPT = [
   '- Use the project tool for reading and context: `' + PROJECT_TOOL + ' list "<workspace>"`; `' + PROJECT_TOOL + ' context "<workspace>" "<projectId>" --chapter ch_001 --max-chars 12000`; `' + PROJECT_TOOL + ' recommend "<workspace>" "<projectId>" --chapter ch_001 --query "需求"`; `' + PROJECT_TOOL + ' skills "<workspace>"`; `' + PROJECT_TOOL + ' techniques "<workspace>" --query "反转"`. The tool is read-only/proposal-only and does not call a model.',
   '- Canonical settings, characters, outlines, drafts, statuses and formal long-term memory are edited only by the author through the right-sidebar "墨匣 → 作品创作" UI. Never hand-write or use shell redirection to modify those files; never mark a chapter finalized or apply memory on the author\'s behalf.',
   '- Human gates: 故事内核、章纲、每10章审计、成稿验收由作者确认；世界观的“硬性规则”等 locked 核心设定不可擅自变更；人物卡必须保留“语言习惯”和“绝不会做的事”。正文版本 `05_drafts/ch_001/vN.md` 不可变，新修改只生成新版本；`characters_state.md`/`timeline.md`/`foreshadowing.csv` 是状态权威，写手和审稿只能提议，不能直接改 canon。',
-  '- Long-term memory candidates: the workbench automatically generates a pending candidate from the immutable author-accepted final text after acceptance, using the current session model; candidates can also be proposed with a payload JSON (summary/characters/events/openConflicts plus optional `characterStates`, `timeline`, `foreshadowing`, `items`) via `' + PROJECT_TOOL + ' propose-memory "<workspace>" "<projectId>" ch_001 --file "<payload.json>"`. This only saves a pending candidate under `.novel/proposals/`; it must never claim memory was updated. Formal chapter summary/state/timeline/foreshadowing/items change only after the author confirms chapter finalization and applies the proposal in the UI. Never include unread events in memory proposals.',
+  '- Long-term memory candidates: author acceptance saves the immutable final version and returns immediately; memory extraction is a persisted background job under `.novel/memory-jobs/` (`queued/running/generated/failed/superseded`). A pending candidate under `.novel/proposals/` is never canon. Candidates can also be proposed with a payload JSON (summary/characters/events/openConflicts plus optional `characterStates`, `timeline`, `foreshadowing`, `items`) via `' + PROJECT_TOOL + ' propose-memory "<workspace>" "<projectId>" ch_001 --file "<payload.json>"`. Formal chapter summary/state/timeline/foreshadowing/items change only after the author confirms chapter finalization and applies the proposal in the UI. Never include unread events in memory proposals.',
   '- Project context: prefer only task-relevant sources assembled by `context` (default preferences + bound special Skills + world hard rules + involved characters/state + book/volume/chapter outline + previous summary/ending + foreshadowing/timeline/items + recommended cards + limits). Do not paste whole books. Keep the default `novel-creation-preferences` active; never disable it. Special Skills are active only when the user names them or the project binds them; conflicts must be surfaced to the author, not silently resolved.',
   '- Material use for a project: after author approval, record usage with `--project "<projectId>" --chapter-id "ch_001"` plus `--chapter "第1章"` so per-project cooldown and repetition tracking work. Materials are shared across works; bound usage records are not.',
   '- AI may propose plot/setting changes as text; the author applies them in the UI. Do not use `project-tool` to write canonical files. Respect existing `novel-creation-preferences`, `Chuangzuo.md`, and any user-defined special Skills.',
+  '',
+  '### Writing modes, literary quality and efficiency (Round 4)',
+  '- The same three modes apply in the Moxia workbench and in direct DSH chat: `fast` is the default for daily chapters and multi-chapter runs (reuse stored style/voice/context, no subagent crew, one combined review, at most one minimal local revision and targeted recheck); `standard` is for important chapters and adds a specialist review only when a blocker/high voice, continuity or structural issue is evidenced; `refined` is only for key plot/climax/ending or explicit author request. Never switch to refined merely because a chapter is long.',
+  '- Before prose/review work, read the persisted `.novel/style/profile.json` and only `active` author preferences from `.novel/style/preferences.json` and `.dsh/novel-materials/author-style-preferences.json`; use them as baselines/preferences, not hard templates. Character voice lives in `02_characters/<id>.md` (语言习惯 plus 常用词汇/说话长短/压力下变化/关系与场合差异/禁用表达/潜台词). Do not start a separate voice-collection agent when those fields already exist.',
+  '- Run local deterministic `detectAiTone` (via analytics/review modules) before model review; do not call a model for rules/local stats. A single word hit is never proof of AI tone; style signals are advisory evidence, only objective hard errors (`meta text`, truncation/format) block the gate. Deep issues (motivation, author-mouthpiece dialogue, voice convergence, over-explained emotion, contrived conflict, mechanical structure, over-hooking/金句/升华, scene proportion) belong in review and are not solved by word swaps.',
+  '- Default revisions are minimal exact local patches, never whole-chapter rewrites; preserve unrelated text, plot facts, character canon and foreshadowing, do not invent plot or change motives to lower rule hits, and show a version diff. Do not chase external AI detectors; natural reading and author approval are the goal. Max two automatic revision rounds regardless of mode; stop repetitive review once reasonable quality is reached, and escalate unresolved major issues or subjective taste conflicts to the author.',
+  '- Respect short prose budgets, bounded retries and current model route; do not silently switch provider/model. Acceptance does not wait for memory. If a subsequent chapter depends on key memory that is still queued/failed/unconfirmed, explicitly tell the author and let them decide whether to continue; never present stale/pending memory as confirmed canon.',
 ].join('\n')
 
 function resolveWorkspace(ctx, sessionId) {
@@ -225,6 +248,65 @@ function resolveWorkspace(ctx, sessionId) {
     }
   }
   return undefined
+}
+
+const VOICE_FIELD_LABELS = {
+  speechHabits: '语言习惯', speechVocabulary: '常用词汇', speechLength: '说话长短、语气与称呼',
+  speechUnderPressure: '激动/紧张/愤怒时变化', speechByRelationship: '面对不同人物的表达差异',
+  speechFormality: '正式与私下差异', speechForbidden: '不符合性格的表达', subtext: '潜台词与言行不一致',
+}
+
+async function listStyleEditCandidates(workspace, projectRef) {
+  return withProjectRead(workspace, projectRef, async (session, project) => {
+    const out = []
+    for (const entry of await session.list('.novel/workbench')) {
+      if (!entry.isDirectory) continue
+      let run = null
+      try { run = JSON.parse((await session.read(`.novel/workbench/${entry.name}/run.json`)) || 'null') } catch {}
+      if (!isRecord(run) || run.projectId !== project.id || run.stage !== 'accepted') continue
+      const edit = run.acceptance?.authorEdit
+      if (!isRecord(edit) || edit.changed !== true || !edit.baselineHash || !edit.finalHash || edit.baselineHash === edit.finalHash) continue
+      out.push({
+        runId: run.id, chapterId: run.chapterId, chapterTitle: run.chapterTitle || '',
+        acceptedVersion: run.acceptedVersion || '', baselineFile: edit.baselineFile || '', baselineKind: edit.baselineKind || '',
+        finalizedAt: edit.finalizedAt || run.acceptedAt || '', authorModified: true,
+      })
+    }
+    out.sort((a, b) => String(b.finalizedAt).localeCompare(String(a.finalizedAt)))
+    return out
+  })
+}
+
+async function buildStyleCenter(workspace, projectRef) {
+  const [profile, prefs, settings, characters, editCandidates] = await Promise.all([
+    getStyleProfile(workspace, projectRef).catch(() => null),
+    listAuthorPreferences(workspace, projectRef),
+    getDetectorSettings(workspace, projectRef).catch(() => ({})),
+    getCharacters(workspace, projectRef),
+    listStyleEditCandidates(workspace, projectRef),
+  ])
+  const projectRules = (Array.isArray(prefs.project) ? prefs.project : []).map(item => ({ ...item, scope: 'project' }))
+  const globalRules = (Array.isArray(prefs.global) ? prefs.global : []).map(item => ({ ...item, scope: 'global' }))
+  const voices = (characters.characters || []).map(character => {
+    const completeness = voiceCompleteness(character)
+    const fields = {}
+    for (const [key, label] of Object.entries(VOICE_FIELD_LABELS)) {
+      const value = character.fields?.[key]
+      if (typeof value === 'string' && value.trim()) fields[label] = value.trim()
+    }
+    return {
+      id: character.id, name: character.name, fields,
+      completeness: { ...completeness, missing: (completeness.missing || []).map(key => VOICE_FIELD_LABELS[key] || key) },
+    }
+  })
+  return {
+    profile: profile || null,
+    voices,
+    rules: [...projectRules, ...globalRules],
+    editCandidates,
+    detectorSettings: settings || {},
+    drift: null,
+  }
 }
 
 export function apply(ctx) {
@@ -778,9 +860,16 @@ export function apply(ctx) {
           chapter: request.chapter, goals: request.goals, constraints: request.constraints,
           maxChars: request.maxChars, query: request.query, emotion: request.emotion,
           materialLimit: request.materialLimit, usedCardIds: request.usedCardIds,
+          mode: request.mode,
         }),
       }))
-      if (endpoint === 'workbenchGet') return await serialize(async () => ({ ok: true, value: await getWorkbenchState(ws, projectId(), { chapterId: request.chapterId || '', runId: request.runId || '' }) }))
+      if (endpoint === 'workbenchGet') return await serialize(async () => {
+        const value = await getWorkbenchState(ws, projectId(), { chapterId: request.chapterId || '', runId: request.runId || '' })
+        // Resume persisted queued/interrupted candidate-memory jobs when the
+        // workbench is opened. Starting is fire-and-forget: never blocks UI.
+        try { resumeWorkbenchMemoryJobs(ws, projectId(), createModelInvoker(ctx, sessionId)).catch(() => {}) } catch {}
+        return { ok: true, value }
+      })
       if (endpoint === 'workbenchRole') return await serialize(async () => ({
         ok: true,
         value: await runWorkbenchRole(ws, projectId(), {
@@ -790,7 +879,8 @@ export function apply(ctx) {
       if (endpoint === 'workbenchPlanner') return await serialize(async () => ({
         ok: true,
         value: await runPlanner(ws, projectId(), {
-          type: request.type, instructions: request.instructions, invoke: createModelInvoker(ctx, sessionId), signal,
+          type: request.type, instructions: request.instructions, chapterIds: request.chapterIds,
+          invoke: createModelInvoker(ctx, sessionId), signal,
         }),
       }))
       if (endpoint === 'workbenchAccept') return await serialize(async () => ({
@@ -869,6 +959,51 @@ export function apply(ctx) {
         })
         const buffer = Buffer.from(out.buffer)
         return { ok: true, value: { format: out.format, fileName: out.fileName, mimeType: out.mimeType, bytes: buffer.length, chapterCount: out.chapterCount, charCount: out.charCount, base64: buffer.toString('base64') } }
+      })
+
+      // -----------------------------------------------------------------
+      // Round 4: style learning, author preferences and local drift evidence
+      if (endpoint === 'styleCenterGet') return await serialize(async () => ({ ok: true, value: await buildStyleCenter(ws, projectId()) }))
+      if (endpoint === 'styleProfileGet') return await serialize(async () => ({ ok: true, value: { profile: await getStyleProfile(ws, projectId()) } }))
+      if (endpoint === 'styleProfileGenerate') return await serialize(async () => ({
+        ok: true,
+        value: await generateStyleProfile(ws, projectId(), {
+          samples: Array.isArray(request.samples) ? request.samples : [],
+          chapterIds: Array.isArray(request.chapterIds) ? request.chapterIds : undefined,
+          force: request.force === true,
+        }),
+      }))
+      if (endpoint === 'styleSubjectiveSave') return await serialize(async () => ({ ok: true, value: await updateStyleProfileSubjective(ws, projectId(), {
+        likes: Array.isArray(request.likes) ? request.likes : request.likes,
+        dislikes: Array.isArray(request.dislikes) ? request.dislikes : request.dislikes,
+        perspective: typeof request.perspective === 'string' ? request.perspective : '',
+        notes: typeof request.notes === 'string' ? request.notes : '',
+      }) }))
+      if (endpoint === 'styleDetectorGet') return await serialize(async () => ({ ok: true, value: await getDetectorSettings(ws, projectId()) }))
+      if (endpoint === 'styleDetectorSave') return await serialize(async () => ({ ok: true, value: { settings: await saveDetectorSettings(ws, projectId(), isRecord(request.settings) ? request.settings : request) } }))
+      if (endpoint === 'styleEditLearn') return await serialize(async () => ({ ok: true, value: await analyzeAuthorEditPreferences(ws, projectId(), { runId: text(request.runId, 100) }) }))
+      if (endpoint === 'styleDriftCheck') return await serialize(async () => ({ ok: true, value: await checkStyleDrift(ws, projectId(), { chapter: text(request.chapter, 40), version: text(request.version, 20) }) }))
+      if (endpoint === 'styleRuleAction') return await serialize(async () => {
+        const id = text(request.id, 80)
+        const scope = request.scope === 'global' ? 'global' : 'project'
+        const action = text(request.action, 20)
+        let value
+        if (action === 'confirm') value = await confirmAuthorPreference(ws, projectId(), {
+          id, scope, confirmed: true,
+          ...(typeof request.text === 'string' ? { editedText: request.text } : {}),
+          ...(typeof request.category === 'string' ? { category: request.category } : {}),
+        })
+        else if (action === 'edit') value = await updateAuthorPreference(ws, projectId(), {
+          id, scope,
+          ...(typeof request.text === 'string' ? { text: request.text } : {}),
+          ...(typeof request.category === 'string' ? { category: request.category } : {}),
+        })
+        else if (['disable', 'enable', 'revoke'].includes(action)) {
+          const status = action === 'disable' ? 'disabled' : action === 'enable' ? 'active' : 'revoked'
+          value = await setAuthorPreferenceStatus(ws, projectId(), { id, scope, status })
+        } else if (action === 'undo') value = await undoAuthorPreference(ws, projectId(), { id, scope })
+        else throw new LibraryError('invalid-action', '未知文风偏好操作。')
+        return { ok: true, value }
       })
 
       return fail('unknown-operation', `Unknown operation: ${endpoint}`)

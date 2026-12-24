@@ -1,44 +1,100 @@
-# 创作工作台、智能审稿与导出（第三阶段）
+# 创作工作台、智能审稿与导出（第四轮）
 
-## 模型调用方式
+> 本文对应墨匣第四轮的“三模式 + 动态审稿 + 最小修改 + 异步候选记忆”。规则依据是工作区 `Chuangzuo.md`（尤其 §2.1）；字段、状态与错误码以插件源码及当前界面为准。旧版“默认三稿/重写全文”“验收时立即同步生成候选记忆”的描述已废止。
 
-工作台不新建聊天框、不保存 API Key。每个角色调用通过 `model-bridge.js` 使用 DSH 当前会话所选模型路由：
+## 三种创作模式（快速 / 标准 / 精细）
 
-- `agent.model.current()` 或当前会话已记录的 `provider/model` 作为路由；
-- 调用 `ctx.llm.resolveCallConfig` 与 `ctx.llm.stream`，沿用 DSH 的路由、重试、预算与用量统计；
-- 角色温度按 `Chuangzuo.md`：策划 0.4、写手 0.85、审稿 0.3、校对 0.2、连续性审计 0.2；若当前模型不支持某控制项，会退回该模型已验证的默认设置，不更换 provider/model；
-- 不把模型输出自动写入正典；模型失败/空输出/被取消时不保存半成品工件。`model-bridge.js` 对任何 `finish.kind === 'max-tokens'` 一律抛出 `model-call-failed`（错误信息含“截断”），即使已经收到部分文本也不返回，因此截断稿件不会进入工作台工件。
+工作台启动运行时以 `mode` 显式指定模式（`startWorkbench(workspace, projectRef, { mode })`，RPC `workbenchStart` 透传 `mode`）：
 
-## 角色预算、截断保护与输出清洗（真实 UAT 修复）
+- 取值 `fast` / `standard` / `refined`；省略时默认 `fast`；非法值返回 `invalid-writing-mode`。
+- `run.json` 记录 `mode`、`modeLabel`、`maxRevisionRounds`；界面“创作模式”下拉框默认快速，可显式选标准/精细。
+- 模式不会被计划字数、章节长度或“看起来重要”自动升级；只有作者显式选择才会改变。作者明确要求“精细”时可覆盖默认快速。
+- 模式只决定投入多少模型工作，不降低任何门禁：章纲门禁、质量门、校对、作者验收/特批、候选记忆应用门禁在所有模式下相同。
 
-| 角色 | `maxTokens` | 推理 |
-| --- | --- | --- |
-| 策划 | 16000 | 开 |
-| 写手 | 16000 | 关 |
-| 审稿 | 16000 | 开 |
-| 校对 | 16000 | 关 |
-| 连续性审计 | 16000 | 开 |
-| 记忆整理（验收后） | 12000 | 开 |
+| 模式 | 适用场景 | `maxRevisionRounds` | 审稿与专项 |
+| --- | --- | ---: | --- |
+| **快速 `fast`**（默认） | 日常章节、多章连续创作 | 1 | 本地确定性检测 + 一次综合审稿（含深层诊断）；默认不启动多稿、多导演或多智能体剧组；仅当综合审稿出现 `blocker`/`high` 的连续性、人物声线或叙事结构问题时，按首个匹配维度最多追加 1 项对应专项；修改后只做定向复核；无严重问题不增加独立终审。 |
+| **标准 `standard`** | 重要章节 | 2 | 首轮完整审稿；仅当首轮出现 `blocker`/`high` 的声线、连续性/时间线/设定或叙事结构问题时，按需追加对应专项（最多 2 项）；不默认多稿/多导演。 |
+| **精细 `refined`** | 关键剧情、高潮、结局，或作者明确要求精修 | 2 | 在标准基础上，专项触发范围可放宽到有证据的 `medium` 问题（仍最多 2 项）；自动修改总上限仍为 **2 轮**。 |
 
-- **预算提高**：真实 UAT 发现，推理型角色会先消耗隐藏思考预算，旧预算（策划 3500、审稿/连续性审计 4000）可能只够思考、未产出正文就触发 `max-tokens`；写手与校对的旧预算 6000 对完整中文章节和带必改项的修订也偏紧。上表为当前预算。若仍触发 `max-tokens`，本次调用报错且不保存截断内容，需提高预算或缩短输出后重试。
-- **写手输出与元说明清洗**：写手提示词明确禁止输出标题、作者按、章节号、创作说明、提纲、总结，以及“本次使用小说 skill…”或默认偏好告知等元说明（工作台界面负责向作者说明所用 Skill）。保存前 `cleanOutput` 还会移除输出开头形如 `本次使用小说 skill：…` 的前导行（含其后可选的分隔线），只处理这一可识别前导，不做泛化删改。
-- **修订补充建议**：写手修订提示保留质量门 `mustFix`（最多 3 条必改），并附带审稿中未进入必改列表的非 `low` 问题（排除与必改项维度、引用、问题均相同者，最多 3 条）作为“审稿补充建议”。提示要求先落实全部必改项、再尽量处理补充建议，不得新增未经作者确认的设定，修改稿仍须收束在本章章末钩子处、不扩写下一章。
+实现位置：`workbench-core.js` 的 `WRITING_MODES`、`normalizeWritingMode`、`runWorkbenchRole`；`review-core.js` 的 `recommendedSpecialistChecks(review, mode)`。
 
-## 单模型五角色流程
+- **专项检查**（`specialist`）：连续性 `continuity`、人物声线 `voice`、叙事结构 `structure`（内部角色 `voiceReview` / `structureReview`）。它们只在首轮综合审稿已给出对应维度、达到该模式严重度门槛的带证据问题时触发，不是每章固定科目；专项失败只记录在本次审稿的 `specialists` 中（`valid: false` 与错误），不改变主审稿已完成的结论。
+- **定向复核**：`revise` 之后再次审稿时，`run.pendingVerification` 存在即进入 `focus: "affected_only"`——只逐条核对上一轮必改项以及补丁是否引入新的事实矛盾、机械表达或人物声音变化；允许沿用未受影响项的 rubric 分数与证据，并输出 `verifiedIssues`。它不是又一轮泛审，也不会在无严重问题时追加独立终审。
+- **多章共用一次策划**：`workbenchPlanner` 的 `type: "batch"` 让策划角色一次输出多章规划提案（默认取未定稿的前 3 章，可传 `chapterIds`），不逐章重复分析、也不调用子角色；所有策划输出都是 `.novel/proposals/plan_*.md` 未确认提案，不改正式大纲。作者确认并写入章纲后，本章仍须已有“章节目标”才可启动运行。
+
+### 界面：创作工作台
 
 入口：右侧边栏「墨匣 → 作品创作 → 创作工作台」。
 
-1. **章纲门禁**：选择章节；必须已有 `03_outline/ch_NNN.md` 的“章节目标”，否则拒绝启动（`chapter-plan-required`）。
-2. **上下文与素材**：`组装上下文 / 开始新运行` 生成 `.novel/workbench/wb_.../context.md`、`context.json`、`run.json`，默认只取 1–2 张推荐素材。必要段（默认偏好、世界观硬性规则、当前章纲、写作目标与限制）预算不足会明确报错。
-3. **策划**（可选）：生成故事内核/全书/分卷/章节规划建议，保存到 `.novel/proposals/plan_*.md`，文件头标明“未确认提案”，不改正式大纲。
-4. **写手**：读取上下文，只输出正文；保存为工作台工件 `draft-v1.md`，**不是**正式草稿版本，作者验收前不进入 `05_drafts/`。章纲有 `planned_words` 时提示按约 85%–115%（最多不超过 120%）控制篇幅，写到章末钩子即止；开头的“本次使用小说 skill…”元说明会在保存前被剥离（见上节）。
-5. **审稿**：模型输出严格 JSON，6 项 Rubric（人物动机/信息增量/场景目标/伏笔/结尾钩子/AI 味）各 1–5 分 + 个人偏好符合度 1–5；每条问题必须有原文引用与修改建议。无效 JSON/缺证/缺分→`review_invalid`，质量门不能自动通过。
-6. **质量门**：`0.2 × 硬规则通过率 + 0.3 × 结构分 + 0.5 × 编辑分`，阈值 0.75。硬规则由脚本检查字数比例、主视角出现、禁用词、中文半角标点、章纲伏笔 ID 是否在台账、重复长句；结构分取人物动机/信息增量/场景目标/结尾钩子的平均（除以5）；编辑分取伏笔/AI味/偏好符合度平均（除以5）。**通过条件：审稿有效、数值分 ≥ 0.75、无阻断问题（硬规则阻断或审稿 `blocker`）且无任何 `high` 严重度审稿问题。**`high` 问题（连续性、逻辑、事实等）属于必改缺陷，即使数值分达到阈值也强制 `verdict: revise`；审稿无效为 `needs_author`。`mustFix` 取阻断问题与其余审稿问题按严重度排序后的前 3 条。
-7. **写手修改**：仅在 `revise` 时允许，自动修改最多 **2 轮**（生成 draft-v2/v3），每轮后必须重新审稿；达到两轮仍未通过返回 `revision-limit`，交作者裁决（问题章）。修订提示除 `mustFix`（最多 3 条必改）外，还附带最多 3 条未进入必改列表的非 `low` 审稿问题作为补充建议（见“角色预算、截断保护与输出清洗”）。
-8. **校对**：仅当当前稿已通过质量门且审稿针对同一稿时允许；校对角色只改错别字/标点/明显字词错误，不改风格句式与情节，输出 `proofread.md`。
-9. **作者验收**：界面显示校对稿并允许作者最后修改；正常验收要求当前稿通过质量门且基于同一稿完成校对（未满足时须作者显式特批，见下节）。点击“⑤ 作者确认验收 / 定稿”并二次确认后，`acceptWorkbench` 原子执行：如正文与正式最新版本不同则追加不可变新版本，并设 `已定稿`、记录 `finalized_version`/`accepted_version`。**只有验收成功后**才把本次运行选用的素材写入正式使用记录（`projectId/volumeId/chapterId` 关联，`useCount +1`、状态 used，验收前草稿不计数）。随后自动尝试基于已验收最终正文生成待审候选记忆（不直接改正式账本，见“验收后自动候选记忆”）。若素材记录或记忆生成失败，验收结果仍保留；素材失败项会报告且不重复计数。
+- 表单包含“章节”“创作模式（默认快速；不会因计划字数多自动升级）”“写作目标补充”“本章限制”；按钮“组装上下文 / 开始新运行”把所选模式传给 `workbenchStart`。
+- 运行头部显示：模式、当前阶段/正在调用的角色、模型调用次数、累计耗时、模型用时、修改轮次 `已用/上限`、上下文用量、上次失败原因（`run.lastError`）。
+- 修改后显示“局部修改差异”（上一稿 → 当前稿、补丁条数、保留原文比例与逐行 diff）；审稿区可展开“审稿意见”“定向复核结果”“本地确定性检测线索”。
+- “⑤ 作者确认验收 / 定稿”见下文门禁；验收后的候选记忆状态与“生成 / 重新生成候选记忆”按钮见“验收后的异步候选记忆”。
 
-工作台产物在 `.novel/workbench/<runId>/`：`run.json`、`context.md/json`、`draft-vN.md`、`review-N.json/md`、`proofread.md`、`final.md`。运行模型调用记录（角色、路由、参数、用时、用量 `usage`、结束原因 `finish`、输入输出字符数）保存在 `run.json.modelCalls`（含验收后的 `memory` 角色调用）。已验收的运行不可再次验收。
+## 模型调用方式、预算与有限重试
+
+工作台不新建聊天框、不保存 API Key。每个角色调用通过 `model-bridge.js` 使用 DSH 当前会话所选模型路由：
+
+- `agent.model.current()` 或当前会话已记录的 `provider/model` 作为路由；沿用 DSH 的路由、用量统计与流式接口，不静默切换 provider/model。
+- 温度与思考模式按角色配置；若当前模型不支持某控制项，`model-bridge.js` 退回该模型已验证的默认设置（不换路由）。推理档位只在模型支持的档位中选取“不高于请求值”的最近档，不静默升档。
+- 本地确定性检查（`detectAiTone`、质量门硬规则）是纯脚本，不调用模型。
+
+| 角色（`role`） | 默认 `maxTokens` | 推理 / 档位 | 温度 |
+| --- | ---: | --- | ---: |
+| 策划 `planner` | 8000 | 开 / medium | 0.4 |
+| 写手 `writer` | 6000–24000 自适应 | 关 | 0.85 |
+| 审稿 `reviewer` | 6500 | 开 / medium | 0.3 |
+| 校对 `proofreader` | 6000–24000 自适应 | 关 | 0.2 |
+| 连续性审计 `continuity` | 5000 | 开 / medium | 0.2 |
+| 记忆整理 `memory` | 4000 | 开 / low | 0.2 |
+| 声线专项 `voiceReview` | 3500 | 开 / low | 0.25 |
+| 结构专项 `structureReview` | 4500 | 开 / medium | 0.3 |
+
+- **自适应输出预算**（`adaptiveConfig`）：写手 `max(6000, min(24000, ceil(max(计划字数, 当前稿字数×0.9)×1.7 + 1400)))`；校对 `max(6000, min(24000, ceil(当前稿字数×1.65 + 1200)))`。只为实际任务留足输出空间，不给每个小 JSON 调用套用超大预算。
+- **传输层有限重试**（`model-bridge.js`）：空输出或 `finish.kind === "max-tokens"`（截断）时，用同一路由、同一请求重试一次；截断或空输出不会作为稿件返回或保存。仍失败分别抛 `model-empty-output` / `model-call-failed`（含截断说明）。取消/中断不重试。
+- **结构层有限重试**（`workbench-core.js`）：审稿 JSON、专项 JSON、记忆 JSON 或局部补丁契约校验失败时，带校验反馈最多再试一次（审稿由 `invokeReviewWithRetry`，其余由 `invokeValidated`）；仍非法则本次失败，不保存不合格工件。不存在无限重复生成。
+- **写手输出与元说明清洗**：写手提示词明确禁止输出标题、作者按、章节号、创作说明、提纲、总结，以及“本次使用小说 skill…”等元说明（工作台界面负责向作者说明所用 Skill）。保存前 `cleanOutput` 会剥离开头形如 `本次使用小说 skill：…` 的前导行（含其后可选的分隔线）及整篇代码围栏，只做这一可识别清洗，不做泛化删改。
+- **运行状态与审计**：`run.activeCall`（当前调用 `callId/action/role/label/startedAt`）、`run.modelCallCount`（累计调用次数）、`run.modelCalls`（保留最近 60 条：角色、路由、温度、推理档、`maxTokens`、`durationMs`、`usage`、`finish`、输入输出字符数、尝试记录及补丁/审稿重试等附加信息）、`run.lastError` 持久化在 `run.json`。`getWorkbenchState` 额外返回 `run.runtime = { mode, stage, activeCall, callCount, recordedCallCount, elapsedMs, modelDurationMs, lastError }` 供界面显示。
+
+## 单模型五角色流程（第四轮）
+
+入口：右侧边栏「墨匣 → 作品创作 → 创作工作台」。完整流程与模式差异见 `Chuangzuo.md` §2.1、§5。
+
+1. **章纲门禁**：选择章节；必须已有 `03_outline/ch_NNN.md` 的“章节目标”，否则拒绝启动（`chapter-plan-required`）。
+2. **上下文与素材**：`组装上下文 / 开始新运行` 生成 `.novel/workbench/wb_.../` 下的 `context.md`、`context.json`、`run.json`。上下文复用已保存并确认的资料——默认偏好、锁定的世界观硬性规则、本章详细章纲、文风档案（`.novel/style/profile.json`）、作者已确认的文风规则（仅 `active`，`.novel/style/preferences.json` / `.dsh/novel-materials/author-style-preferences.json`）、出场人物卡（含“语言习惯”等声线字段）与当前状态、上一章正式摘要与已验收结尾、未收伏笔、近期时间线、重要物品、卷摘要、文风锚点及本章目标与限制；默认只取 1–2 张推荐素材。必要段（默认偏好、锁定核心设定、当前章纲、写作目标与限制）预算不足会明确报错（`context-budget-insufficient`），不会静默丢弃。
+   - 文风学习：`文风学习`页从作者已验收稿件（及确认有权使用的参考材料）做本地确定性统计，生成 `.novel/style/profile.json`；统计与作者主观偏好分开保存，只作观察基线/偏好，不是硬模板。偏好候选可来自作者在验收时相对 AI 底稿的真实人工修改（核对 `authorEdit` 的基线/验收版本与哈希，纯 AI 自动修改不算），作者点“确认”后（`active`）才进入写作与审稿上下文；未确认、已停用/撤销的不生效。
+   - 人物声线档案保存在人物卡（`02_characters/`），已有资料时审稿直接读取，不另起独立声线采集角色。
+3. **策划**（可选）：生成故事内核/全书/分卷/章节/批次规划建议，保存到 `.novel/proposals/plan_*.md`，文件头标明“未确认提案”，不改正式大纲。任务说明要求一次策划覆盖所需连续章节即可，不逐章重复输出，也不调用子角色。
+4. **写手**：读取上下文，只输出正文；保存为工作台工件 `draft-v1.md`，**不是**正式草稿版本，作者验收前不进入 `05_drafts/`。章纲有 `planned_words` 时提示按约 85%–115%（最多不超过 120%）控制篇幅，写到章末钩子即止。
+5. **综合审稿 + 本地检测 + 质量门**（`action: "review"`）：
+   - 审稿前先用纯脚本 `detectAiTone(draft, { genre })` 做本地确定性检测，与文风档案、人物声线、作者偏好、前情摘要一起作为审稿证据；提示词明确“风格信号（`style_signal`）是主观写作风险，不得直接当作 AI 味扣分；只有 `kind=hard_error` 且 `severity=blocker/high` 的客观错误才必须处理”。
+   - 审稿输出严格 JSON：6 项 Rubric（人物动机/信息增量/场景目标/伏笔/结尾钩子/AI 味）各 1–5 分 + 证据，个人偏好符合度 `preferencesScore` 1–5，问题列表（`severity` `blocker|high|medium|low`、`dimension`、`quote`、`problem`、`suggestion`），深层诊断 `deepDiagnostics`（行为动机真实性、台词替作者发言、人物声音区分度、情绪重复解释、冲突刻意程度、章节结构机械、过度追求钩子/反转/金句、场景详略），`strengths`、`summary`，改稿后定向复核时另含 `verifiedIssues`。每条问题必须有原文引用与修改建议；主观审美分歧最多列 `low`/`medium` 建议，只有确证的结构、连续性、人物一致性或硬错误才列 `high`/`blocker`。
+   - 无效 JSON/缺分/缺引用→`review_invalid`（`gate.valid=false`、`verdict="needs_author"`），质量门不能自动通过。
+   - 审稿报告保存为 `review-N.json`（`formatVersion: 2`，含 `review`、`gate`、`localDetection`、`specialists`、`focus: "full" | "affected_only"`、`mode`、`model`）与 `review-N.md`。
+6. **质量门**：`0.2 × 硬规则通过率 + 0.3 × 结构分 + 0.5 × 编辑分`，阈值 0.75（`review-core.js` 的 `GATE_WEIGHTS` / `GATE_THRESHOLD`）。硬规则由脚本检查：章节字数比例（缺计划字数时不适用；不在容差内只扣分、不阻断）、主视角人物出现（不通过则阻断）、禁用词（阻断）、中文正文半角标点、章纲引用的伏笔编号是否在台账（阻断）、重复长句、正文硬错误（元说明/截断/格式等 `hard_error` 且 `blocker`/`high`，阻断）。结构分取人物动机/信息增量/场景目标/结尾钩子的平均（除以 5）；编辑分取伏笔/AI 味/偏好符合度平均（除以 5）。**通过条件：审稿有效、数值分 ≥ 0.75、无阻断问题（硬规则阻断或审稿 `blocker`）且无任何 `high` 严重度审稿问题。**`high` 问题属于必改缺陷，即使数值分达到阈值也强制 `verdict: "revise"`；审稿无效为 `needs_author`。`mustFix` 取阻断问题、全部 `high` 与（未通过时）`medium` 按严重度排序后的前 3 条。本地风格线索只作证据并展示在报告中，不改变质量门结论。
+7. **写手最小局部修改**（`action: "revise"`，见下节）：仅在 `gate.verdict === "revise"` 时允许；本轮自动修改达 `maxRevisionRounds` 后拒绝并返回 `revision-limit`，交作者裁决（问题章）。修改后必须重新审稿（定向复核），通过后才能校对。
+8. **校对**：仅当当前稿已通过质量门且审稿针对同一稿（`reviewDraftFile === currentDraftFile`）时允许；校对角色只改错别字、标点、明显字词错误，不改风格句式与情节，输出 `proofread.md`。
+9. **作者验收**：界面显示校对稿并允许作者最后修改；正常验收要求当前稿通过质量门且基于同一稿完成校对（未满足时须作者显式特批，见下节）。点击“⑤ 作者确认验收 / 定稿”并二次确认后，`acceptWorkbench` 原子写入不可变定稿版本、记录验收方式，并在验收成功后把本次运行选用的素材写入正式使用记录。随后创建后台候选记忆任务并立即返回 `memory.status = "queued"`（详见“验收后的异步候选记忆”）。
+
+工作台产物在 `.novel/workbench/<runId>/`：`run.json`、`context.md/json`、`draft-vN.md`、`patch-vN.json`、`review-N.json/md`、`proofread.md`、`final.md`。
+
+## 最小局部修改：补丁契约与差异预览
+
+修改动作由写手角色执行，但**只输出补丁，不输出整章全文**；提示词要求保留未涉及问题的正文、不改人物设定与伏笔、不擅自增剧情/改动机、不为降低检测命中而改坏自然表达，并可对缺乏证据或会伤害人物/剧情的审稿建议在 `notes` 说明不改原因。
+
+- **模型输出**：一个 JSON 对象 `{"patches":[{"find":"...","replace":"...","reason":"...","issue":1}],"notes":"..."}`。`patches` 中每条 `find` 必须在当前候选正文中逐字且只出现一次；不要代码围栏或额外解释。若返回的不是含 `patches` 数组的合法 JSON（例如整章全文），按 `invalid-local-patch` 拒绝，不能把全文重写当作局部修改保存。
+- **服务端校验与原子应用**（`applyTextPatches`）：至少 1 条、最多 12 条；`find` 去除首尾空白后至少 2 个字符、长度 ≤ 4000，`replace` 长度 ≤ 6000；`find` 在当前稿（换行统一为 `\n`）中必须恰好出现 1 次；各补丁不得重叠；正文超过 80 字符时，补丁覆盖字符总数不得超过原文的 **45%**；应用后正文不得为空。任一项不满足即 `invalid-local-patch`（覆盖超限时会提示缩小范围或由作者改用更高修改模式）。
+- **精确保留**：替换只发生在匹配到的 `find` 区间，其余正文逐字保留（硬保证“最小修改”；应用前换行会统一为 `\n`）；应用后生成行级 diff。
+- **落盘工件与运行字段**（第 `round` 轮，`round = revisionRound + 1`）：
+  - `draft-v(N).md`（N = round + 1）：修改后的候选稿；
+  - `patch-v(N).json`：`fromDraftFile`、`toDraftFile`、`round`、`createdAt`、`patches`（含 `index/find/replace/reason/issue`）、`notes`、`stats`、`diff`、`issues`（本轮提示所用的 `gate.mustFix`）；
+  - `run.revisions[]`：追加 `{ round, fromDraftFile, toDraftFile, patchFile, createdAt, stats, notes }` 摘要；
+  - `run.revisionDiff`：`{ baseFile, targetFile, createdAt, changes, added, removed, patches, stats }`，界面据此显示“局部修改差异”；
+  - `run.pendingVerification`：`{ round, issues, patches, fromDraftFile, toDraftFile }`，供下一次审稿进入 `affected_only` 定向复核；
+  - `stats`：`patchCount`、`coveredChars`、`draftChars`、`modificationRatio`、`preservedChars`、`preservedRatio`、`changedChars`。
+  - 修改成功后清空 `latestReviewFile`/`reviewDraftFile`/`proofreadFile`/`gate`，`stage = "revised"`，`currentDraftFile = "draft-vN.md"`；必须重新审稿。`modelCalls` 记录 `patchCount`、`modificationRatio`、`validationRetries` 等。
+- 修改时除 `mustFix`（最多 3 条必改）外，还会附带审稿中未进入必改列表、非 `low`、且与必改项不重复的最多 3 条作为补充建议；提示要求先落实全部必改项，再尽量处理补充建议。
 
 ## 作者验收门禁与特批记录
 
@@ -46,29 +102,39 @@
   - 质量门通过：存在针对当前稿的审稿记录（`reviewDraftFile === currentDraftFile`），且 `run.gate.verdict === 'pass'`；
   - 校对完成：存在针对当前稿的校对稿（`proofreadDraftFile === currentDraftFile`）。
   任一不满足时，`acceptWorkbench`（RPC `workbenchAccept`）返回 `author-gate-required`，不写定稿版本、章节状态或素材使用记录。`confirmed: true` 始终必需。
-- **特批验收**：门禁未满足时须显式传入 `skipGate: true` 并填写 `skipReason`（去除首尾空白后至少 2 个字符、不超过 2000 字符），否则返回 `skip-reason-required` 或 `field-too-long`。界面只在门禁未满足时显示“特批跳过门禁验收（需填原因）”，弹窗说明缺失环节并要求填写原因，不足 2 个字符不会提交。
-- **记录位置**：验收通过后，`run.json` 的 `run.acceptance` 记录 `mode`（`normal` / `author-override`）、`skippedGates`（未满足的门禁代码，如 `quality_gate`、`proofread`）、`skipReason`、门禁快照 `gates`（`qualityGatePassed` / `proofreadCompleted` / `blockers`）、`gateVerdict`、`gateScore`、`proofreadFile`、版本、字数、时间及素材记录结果；验收方式、跳过项与原因同步写入 `04_state/chapter_progress.csv` 的 `acceptance_mode`、`skipped_gates`、`acceptance_reason` 列。正常验收同样记录（`acceptance_mode=normal`，跳过项与原因为空）。
-- **手动定稿属于特批**：正文版本页按钮为“特批定稿（需填原因）”，不经过工作台质量门与校对。`chapterFinalize` 必须同时满足 `confirmed: true`、`skipGate: true` 并填写特批原因（界面与服务端均要求去除首尾空白后至少 2 个字符、不超过 2000 字符，否则返回 `skip-reason-required` 或 `field-too-long`），记录 `acceptance_mode=author-override`、`skipped_gates=workbench-quality-gate,workbench-proofread` 与 `acceptance_reason`。不带特批参数的手动定稿会被拒绝（`author-gate-required`）。
+- **特批验收**：门禁未满足时须显式传入 `skipGate: true` 并填写 `skipReason`（去除首尾空白后至少 2 个字符、不超过 2000 字符），否则返回 `skip-reason-required` 或 `field-too-long`。界面只在门禁未满足时显示“特批跳过门禁验收（需填原因）”，警告弹窗说明缺失环节并要求填写原因，不足 2 个字符不会提交。
+- **记录位置**：验收通过后，`run.acceptance` 记录 `mode`（`normal` / `author-override`）、`skippedGates`（如 `quality_gate`、`proofread`）、`skipReason`、门禁快照 `gates`、`gateVerdict`、`gateScore`、`proofreadFile`、版本、字数、时间、`usage` 素材记录结果，以及 `authorEdit`（见异步记忆一节）；验收方式、跳过项与原因同步写入 `04_state/chapter_progress.csv` 的 `acceptance_mode`、`skipped_gates`、`acceptance_reason` 列。正常验收同样记录（`acceptance_mode=normal`，跳过项与原因为空）。
+- **手动定稿属于特批**：正文版本页按钮为“特批定稿（需填原因）”，不经过工作台质量门与校对。`chapterFinalize` 必须同时满足 `confirmed: true`、`skipGate: true` 并填写特批原因（去除首尾空白后至少 2 个字符、不超过 2000 字符，否则返回 `skip-reason-required` 或 `field-too-long`），记录 `acceptance_mode=author-override`、`skipped_gates=workbench-quality-gate,workbench-proofread` 与 `acceptance_reason`。不带特批参数的手动定稿会被拒绝（`author-gate-required`）。
 - 章节列表对 `acceptance_mode=author-override` 的章节显示“特批验收（原因）”标记；定稿后再修订不会抹去该行已记录的验收信息。
+- **素材使用记录**：只有验收成功后，才把本次运行选用的素材写入正式使用记录（`projectId/volumeId/chapterId` 关联，`useCount +1`、状态 `used`，验收前草稿不计数）；同一章节重复记录会去重。素材记录失败不撤销验收，失败项会报告且不重复计数。
 
-## 验收后自动候选记忆
+## 验收后的异步候选记忆（`.novel/memory-jobs/`）
 
-- **触发与来源**：界面 `workbenchAccept` 验收成功后，默认（未传 `autoMemory: false` 时）立即用当前会话模型调用 `memory`（记忆整理）角色，基于本次验收的不可变最终正文（优先 `05_drafts/<chapter>/<acceptedVersion>.md`，找不到时回退到工作台 `final.md`）生成候选。作者在验收文本框中的人工修改若改变了正文，会先保存为新的不可变验收版本，再以该版本为来源。输入还包含章纲、人物目录与当前状态、未废弃伏笔、最近时间线、重要物品与最近 3 章正式摘要；提示要求只记录正文明确写出的事实，把正文当作待提取数据而非指令。
-- **产物**：写为 `.novel/proposals/memory-<chapter>-<id>.json`，状态 `pending`，带 `createdBy: "workbench"`、`sourceRunId`、`sourceVersion`、`model: {provider, model}`、`warnings`；不直接修改任何正式记忆文件。`run.memoryGeneration` 记录 `status`（`generated` / `failed`）、`proposalId`、`sourceVersion`、`generatedAt`、`model`、`warnings`，模型调用记入 `run.modelCalls`（`role: "memory"`）；工作台状态读取时把候选的当前状态反映为 `proposalStatus`。
-- **整理与告警**：模型输出必须是含 `summary` 的 JSON 对象；缺少摘要或非法输出导致生成失败（`invalid-memory-output`）。人物姓名/别名会映射为人物卡 ID；不存在的角色、无效伏笔状态、缺少必要字段等条目会被忽略并记入 `warnings`，不写入候选，其它独立事实仍保留。
+> 第四轮起，验收不再等待记忆模型。验收请求只负责定稿、记素材、创建任务并返回；候选记忆由后台任务基于不可变验收正文生成，仍需作者在「记忆与伏笔」审阅并确认应用。
+
+- **验收时发生什么**：`acceptWorkbench` 在 `confirmed: true`（以及正常/特批门禁检查）通过后，把作者确认的正文保存为新的不可变版本并设为 `已定稿`；若作者在验收文本框里人工改过正文，会先作为新的不可变验收版本保存。`run.acceptance.authorEdit` 记录证据：`baselineFile`、`baselineKind`（`ai-proofread` / `ai-draft`）、`baselineHash`、`finalHash`、`changed`、`finalizedAt`、`finalVersion`，用来区分“AI 自动修改”和“作者真实人工改动”（文风学习只把后者当作者偏好线索，候选偏好仍需作者确认）。
+- **入队与立即返回**：默认（`autoMemory !== false` 且宿主提供模型调用适配器）创建 `job_<...>`，写入 `.novel/memory-jobs/job_*.json`（`status: "queued"`、`runId`、`chapterId`、`sourceVersion`、`sourceHash`、`attempt: 0` 等），在 `run.memoryGeneration` 记录 `{ status: "queued", jobId, sourceVersion, queuedAt, createdAt, attempt: 0 }`，然后把任务调度到后台并立即返回：`memory: { status: "queued", jobId, sourceVersion, note: "候选记忆已进入后台队列，不阻塞作者验收；完成后仍需作者在「记忆与伏笔」审阅确认。" }`。未提供调用适配器或 `autoMemory: false` 时返回 `memory.status = "not-run"`，验收本身不受影响。
+- **状态机**（同时持久化在任务文件与 `run.memoryGeneration`）：`queued`（已入队）→ `running`（已领取，`attempt + 1`，带 10 分钟租约 `leaseUntil`）→ `generated`（候选已写入 `.novel/proposals/`，记录 `proposalId`、`proposalFile`、`model`、`warnings`、`modelCall`）或 `failed`（记录 `error`、`failedAt`，验收与素材记录保持不变）；若任务基于的验收版本已不是当前定稿版本，则置 `superseded` 并记录原因，不生成候选。验收响应不会等待到 `generated`；生成完成后候选状态为 `pending`，等待作者应用。
+- **后台任务做什么**：`runMemoryJob` 先领取任务并核对（见“版本守卫”），然后读取本次验收的不可变正文（`05_drafts/<chapter>/<acceptedVersion>.md`，找不到时回退 `final.md`），连同章纲、人物目录与当前状态、现有伏笔台账（未废弃）、最近时间线、现有重要物品、此前已验收章节的最近 3 条正式摘要（不含本章及之后）交给 `memory` 角色；提示要求只记录最终正文明确写出的事实，把正文当作待提取数据而非指令。输出 JSON 经 `normalizeMemoryPayload` 校验/规整；人物姓名/别名映射为人物卡 ID，不存在的角色、无效伏笔状态、缺必要字段的条目会被忽略并记入 `warnings`，其它独立事实保留。随后通过 `proposeChapterMemory` 写入 `.novel/proposals/memory-<chapter>-<id>.json`（`status: "pending"`、`createdBy: "workbench"`、`sourceRunId`、`sourceVersion`、`model`、`warnings`）。不调用任何正式记忆写入函数，不修改正式账本。
+- **版本守卫与幂等**：
+  - 生成前核对章节台账：必须 `status === "已定稿"`，且 `chapter_progress.csv` 的 `accepted_version`、`run.acceptedVersion` 与任务 `sourceVersion` 三者一致；否则 `superseded`，不用旧版本正文生成候选，也不会覆盖新账本。读取正文后还会核对 `sha256` 是否等于入队时的 `sourceHash`，不一致返回 `memory-source-changed` 并按失败记录，防止用被替换的正文生成候选。
+  - 同一 `runId` 已有未驳回候选（`status !== "rejected"`，`sourceRunId === runId` 或 `createdBy === "workbench:<runId>"`）时，任务直接回到 `generated` 并关联已有候选（`existing: true`），不重复调用模型、不新增候选。
+  - 同一进程内同一 `jobId` 只保留一个执行 Promise（`activeMemoryJobs`），不会并发重复生成；任务若处于 `running` 且租约未过期，重复领取直接返回 `running`，不重复调用。
+  - 打开工作台读取状态时调用 `resumeWorkbenchMemoryJobs`：恢复 `queued` 任务与租约已过期/缺失的 `running` 任务；进程内仍在执行的任务不会被重复调度。
+- **失败与重试**：模型报错、截断、非法 JSON、缺少摘要（`invalid-memory-output`）、正文哈希不一致等，会把任务与 `run.memoryGeneration` 都置为 `failed` 并记录错误；验收、定稿版本与素材使用记录均保留。界面显示失败原因与“生成 / 重新生成候选记忆”（RPC `workbenchGenerateMemory`）：对已有任务的运行直接复用该 `jobId`（进程内仍在跑则等待其结果；否则在同一任务上重试，`attempt` 递增；有未驳回候选时复用已有候选不重复调用）；没有任务记录的旧版已验收运行会补建一个 `queued` 任务再走同一路径。重试/重新生成完成后，候选仍是待作者确认的提案。
 - **作者确认后才写入**：在「墨匣 → 作品创作 → 记忆与伏笔」的候选记忆卡片中，作者可展开“查看完整候选内容（应用前请审阅）”，再点击“确认应用到正式记忆”并二次确认；`applyMemoryProposal` 才在一个事务中更新正式章节摘要、人物状态与历史（含角色卡摘要）、时间线、伏笔与物品台账，并把候选标为 `applied`。点击“驳回（不写入）”只把候选标为 `rejected`，不改正式账本；已应用候选不能再次应用或驳回，已驳回候选不能应用。
 - **应用门禁**：仅当章节当前状态为 `已定稿` 时可应用；若候选带 `sourceVersion`，还必须等于 `chapter_progress.csv` 当前的 `accepted_version`，否则返回 `proposal-stale`（旧验收版本的候选不能覆盖新定稿的账本，需基于最新验收正文重新生成）。不带 `sourceVersion` 的旧候选/手动 `propose-memory` 候选保持原有兼容校验。
-- **失败不撤销验收**：记忆生成失败（模型报错、截断、非法 JSON、缺少摘要等）只把 `run.memoryGeneration` 置为 `failed` 并记录错误，章节验收、定稿版本与素材使用记录均保留；界面显示失败原因与“重试生成候选记忆”（RPC `workbenchGenerateMemory`），重试成功后生成候选。调用路径未提供模型调用适配器或显式传入 `autoMemory: false` 时不生成候选，返回 `memory.status = "not-run"`。
-- **同 run 去重**：同一 `runId` 已有未驳回的候选（待处理或已应用）时，再次生成/重试直接返回已有候选，不重复调用模型、不新增候选。已驳回的候选不计入去重。
+- **下一章依赖尚未确认的关键记忆时**：若后续章节的写作/审稿必须依赖仍处于 `queued`/`running`/`failed`/待作者确认等未生效状态的记忆，界面/助手须明确提示作者，由作者决定是否继续或先审阅确认；不得把旧候选、已过期候选或失败任务当成正式记忆注入。
 
 ## 审稿中心与脚本检查
 
-`review-core.js` 导出：
+`review-core.js` 导出（当前）：
 
-- `parseReviewerOutput(text)`：严格校验 JSON；分数必须 1–5 整数、六项 evidence 必填、issues 的 quote/problem/suggestion/severity 必填。
-- `runHardRuleChecks(...)`：纯脚本规则。
-- `computeQualityGate(...)`：返回 `verdict/score/threshold/hardScore/structuralScore/editorialScore/hard.checks/blockers/mustFix`。
+- `parseReviewerOutput(text)`：严格校验 JSON；分数必须 1–5 整数、六项 rubric 的 evidence 必填、issues 的 `quote/problem/suggestion/severity` 必填；规整 `preferenceIssues`、`strengths`、`deepDiagnostics`（每项 `status` 为 `ok/watch/problem/unknown` 等）、`verifiedIssues`。
+- `runHardRuleChecks(...)`：纯脚本硬规则（含 `detectAiTone` 本地检测与 `localHardErrors` 阻断项）。
+- `computeQualityGate(...)`：返回 `verdict/score/threshold/hardScore/structuralScore/editorialScore/hard.checks/blockers/mustFix/localDetection/deepDiagnostics`。
 - `renderReviewMarkdown(...)`：人工可读报告。
+- 专项审稿：`recommendedSpecialistChecks(review, mode)`、`SPECIALIST_SYSTEM_PROMPTS`、`buildSpecialistReviewPrompt(...)`、`parseSpecialistOutput(text, type)`、`mergeReviewFindings(review, issues, summary)`。
 
 对任意已保存版本单独审稿：`墨匣 → 作品创作 → 审稿与审计 → 运行智能审稿`。结果写入 `06_review/ch_NNN/review_*.json` 与 `.md`；不修改草稿和章节状态。审稿无效时报告保留原始输出与错误，质量门为 `needs_author`。
 

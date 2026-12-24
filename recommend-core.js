@@ -11,10 +11,14 @@ import { getProject, withProjectRead } from './project-store.js'
 import { acceptedVersionOf, getOutline, getChapterDraft } from './project-outline.js'
 import { getMemory } from './project-memory.js'
 import { getActiveSkillsForProject } from './skill-store.js'
-import { parseMarkdownSections } from './project-format.js'
+import { readdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { parseMarkdownSections, sha1 } from './project-format.js'
 import { CHAPTER_SECTION_DEFS } from './project-outline.js'
 import { commitFileChangesLocked, recoverTransactionsLocked } from './transaction-store.js'
 import { withWorkspaceLock } from './workspace-lock.js'
+import { readCachedProjectText } from './context-cache.js'
+import { getStyleProfile, listAuthorPreferences } from './style-core.js'
 
 function chapterNo(value) {
   const match = String(value ?? '').match(/\d+/)
@@ -201,28 +205,70 @@ function pushSection(sections, priority, title, textValue, source, mandatory = f
   sections.push({ priority, title, text: value, source, truncated: false, includedChars: 0, mandatory })
 }
 
-async function getWorldRelevant(workspace, projectRef) {
-  // Read via withProjectRead to avoid exposing world write functions here.
-  return withProjectRead(workspace, projectRef, async session => {
-    const raw = (await session.read('01_world.md')) || ''
-    const parsed = parseMarkdownSections(raw)
-    return parsed.sections.map(section => {
-      const locked = section.content.startsWith('<!-- novel:locked -->')
-      return { title: section.title, content: locked ? section.content.replace(/^<!-- novel:locked -->\n?/, '').trim() : section.content, locked }
-    }).filter(section => section.content)
-  })
+async function getWorldRelevant(workspace, project) {
+  const raw = (await readCachedProjectText(workspace, project.directory, '01_world.md')).text
+  const parsed = parseMarkdownSections(raw)
+  return parsed.sections.map(section => {
+    const locked = section.content.startsWith('<!-- novel:locked -->')
+    return { title: section.title, content: locked ? section.content.replace(/^<!-- novel:locked -->\n?/, '').trim() : section.content, locked }
+  }).filter(section => section.content)
 }
 
-async function getCharactersRelevant(workspace, projectRef) {
-  return withProjectRead(workspace, projectRef, async session => {
-    const out = []
-    for (const entry of await session.list('02_characters')) {
-      if (!entry.isFile || !/\.md$/i.test(entry.name)) continue
-      const content = await session.read(`02_characters/${entry.name}`)
-      out.push({ id: entry.name.replace(/\.md$/i, ''), file: `02_characters/${entry.name}`, content: content || '' })
+async function getCharactersRelevant(workspace, project) {
+  const dirAbs = join(workspace, project.directory, '02_characters')
+  let entries
+  try { entries = await readdir(dirAbs, { withFileTypes: true }) } catch (error) { if (error?.code === 'ENOENT') return []; throw error }
+  const out = []
+  for (const entry of entries.filter(item => item.isFile() && /\.md$/i.test(item.name)).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))) {
+    const file = `02_characters/${entry.name}`
+    const content = (await readCachedProjectText(workspace, project.directory, file)).text
+    out.push({ id: entry.name.replace(/\.md$/i, ''), file, content: content || '' })
+  }
+  return out
+}
+
+const preferenceItems = value => Array.isArray(value) ? value : (isRecord(value) && Array.isArray(value.items) ? value.items : [])
+
+function styleRuleText(rules) {
+  const active = (rules || []).filter(item => item && item.status === 'active' && typeof item.text === 'string' && item.text.trim())
+  const seen = new Set()
+  const lines = []
+  for (const item of active) {
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    lines.push(`- [${item.category || '其他'}/${item.scope || 'project'}] ${item.text.trim().slice(0, 500)}`)
+  }
+  return lines.join('\n')
+}
+
+function buildStyleProfileContext(profile, activeRules) {
+  const lines = []
+  if (isRecord(profile) && isRecord(profile.objective)) {
+    const o = profile.objective
+    lines.push('# 已保存的文风档案（作者验收样本的统计基线与作者偏好；只作参考，不是硬性模板）')
+    lines.push(`- 档案修订：${profile.revision ?? profile.updatedAt ?? '未知'}；分析样本 ${o.sampleCount ?? o.samples ?? '—'} 篇，共 ${o.totalChars ?? '—'} 字。`)
+    if (o.narrativePerson) lines.push(`- 叙述人称观测：${JSON.stringify(o.narrativePerson).slice(0, 400)}（以作者确认的视角规则为准）`)
+    if (o.sentenceLength) lines.push(`- 句长分布：${JSON.stringify({ p10: o.sentenceLength.p10, p25: o.sentenceLength.p25, median: o.sentenceLength.median, p75: o.sentenceLength.p75, p90: o.sentenceLength.p90 }).slice(0, 300)}；战斗、对白、高潮允许合理变化。`)
+    if (o.paragraphLength) lines.push(`- 段长分布：${JSON.stringify({ p10: o.paragraphLength.p10, median: o.paragraphLength.median, p90: o.paragraphLength.p90 }).slice(0, 300)}；不要为贴合统计切断自然段落。`)
+    if (o.dialogue) lines.push(`- 对白占比（观测）：${JSON.stringify(o.dialogue).slice(0, 240)}`)
+    if (o.rhythm) lines.push(`- 节奏/信息密度（启发式）：${JSON.stringify(o.rhythm).slice(0, 320)}`)
+    const styleNotes = {}
+    for (const key of ['psychology', 'action', 'environment', 'humorIrony', 'sceneTransitions', 'openings', 'endings']) {
+      if (o[key]) styleNotes[key] = o[key]
     }
-    return out
-  })
+    if (Object.keys(styleNotes).length) lines.push(`- 写法线索（启发式，仅辅助）：${JSON.stringify(styleNotes).slice(0, 900)}`)
+    const sub = isRecord(profile.subjective) ? profile.subjective : {}
+    const likes = Array.isArray(sub.likes) ? sub.likes : (typeof sub.likes === 'string' && sub.likes ? [sub.likes] : [])
+    const dislikes = Array.isArray(sub.dislikes) ? sub.dislikes : (typeof sub.dislikes === 'string' && sub.dislikes ? [sub.dislikes] : [])
+    if (likes.length) lines.push(`- 作者认可的写法：${likes.slice(0, 12).join('；').slice(0, 900)}`)
+    if (dislikes.length) lines.push(`- 作者不喜欢的写法：${dislikes.slice(0, 12).join('；').slice(0, 900)}`)
+    if (sub.perspective) lines.push(`- 作者确认的视角偏好：${String(sub.perspective).slice(0, 500)}`)
+    if (sub.notes) lines.push(`- 作者补充：${String(sub.notes).slice(0, 600)}`)
+    lines.push('- 使用边界：只迁移抽象技法；不照搬参考作品的人物、剧情、专名或独特表达；不要机械复制长度统计。')
+  }
+  const rulesText = styleRuleText(activeRules)
+  if (rulesText) lines.push('', '# 作者已确认的文风规则（仅 active；冲突按工作区规则交作者裁决）', rulesText)
+  return lines.join('\n')
 }
 
 async function writeContextLog(workspace, project, record) {
@@ -234,6 +280,15 @@ async function writeContextLog(workspace, project, record) {
   return rel
 }
 
+const sharedContextCache = new Map()
+
+function cloneContextSections(sections) {
+  return sections.map(section => ({
+    ...section, includedChars: 0, includedText: undefined, truncated: false,
+    excludedByBudget: false,
+  }))
+}
+
 /**
  * Assemble only task-relevant project context under a character budget.
  * Formal data is read, never modified. A provenance record lists what was
@@ -243,26 +298,66 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
   const maxChars = Number.isFinite(Number(input.maxChars)) ? Math.max(2000, Math.min(60000, Math.round(Number(input.maxChars)))) : 12000
   const project = await getProject(workspace, projectRef)
   const outline = await getOutline(workspace, projectRef)
-  const memory = await getMemory(workspace, projectRef)
+  const memory = await getMemory(workspace, projectRef, { contextOnly: true })
   if (input.chapter && !outline.chapters.some(chapter => chapter.id === input.chapter)) throw new LibraryError('chapter-not-found', `找不到章节：${input.chapter}`)
   const chapterIndex = input.chapter ? outline.chapters.findIndex(chapter => chapter.id === input.chapter) : outline.chapters.length - 1
   const chapter = chapterIndex >= 0 ? outline.chapters[chapterIndex] : null
   const previous = chapterIndex > 0 ? outline.chapters[chapterIndex - 1] : null
   const plan = chapter?.plan || null
   const skills = await getActiveSkillsForProject(workspace, projectRef)
-  const world = await getWorldRelevant(workspace, projectRef)
-  const characters = await getCharactersRelevant(workspace, projectRef)
+  const world = await getWorldRelevant(workspace, project)
+  const characters = await getCharactersRelevant(workspace, project)
+  let styleProfile = null
+  try {
+    const rawProfile = await getStyleProfile(workspace, projectRef)
+    styleProfile = isRecord(rawProfile) && isRecord(rawProfile.profile) ? rawProfile.profile : rawProfile
+  } catch {}
+  const activeRules = await (async () => {
+    try {
+      const state = await listAuthorPreferences(workspace, projectRef)
+      return [...preferenceItems(state?.global), ...preferenceItems(state?.project)]
+        .filter(item => item && item.status === 'active' && typeof item.text === 'string' && item.text.trim())
+    } catch { return [] }
+  })()
+  const activeRulesText = styleRuleText(activeRules)
   const recommended = await recommendCards(workspace, projectRef, { chapter: chapter?.id || '', query: input.query || '', emotion: input.emotion || '', limit: input.materialLimit || 2 })
 
-  const sections = []
-  if (skills.defaultSkill) pushSection(sections, 1, '默认创作偏好（novel-creation-preferences，始终生效）', skills.defaultSkill.content, `.dsh/skills/${skills.defaultSkill.directory}/SKILL.md`, true)
-  for (const skill of skills.specialSkills) pushSection(sections, 8, `作品专项 Skill：${skill.title}（仅本作绑定）`, skill.content, `.dsh/skills/${skill.directory}/SKILL.md`)
-  pushSection(sections, 1, '作品元数据与创作偏好', `书名：${project.title}\n题材：${project.genre || '未设置'}\n简介：${project.intro || '未填写'}\n创作偏好：${project.preferences || '未另行设置（沿用默认偏好）'}`, `${project.directory}/.novel/project.json`)
-  pushSection(sections, 3, '故事内核（00_premise.md）', project.documents.premise, `${project.directory}/00_premise.md`)
+  // Reuse the project-wide part across chapters. The cache key is based on
+  // content hashes/revisions of the actual inputs, so edits to world rules,
+  // skills, style archives or author preferences invalidate it immediately.
   const lockedWorld = world.filter(section => section.locked)
   const otherWorld = world.filter(section => !section.locked)
-  pushSection(sections, 1, '世界观硬性规则（不得擅自变更）', lockedWorld.map(section => `### ${section.title}\n${section.content}`).join('\n\n'), `${project.directory}/01_world.md`, true)
-  if (otherWorld.length > 0) pushSection(sections, 5, '相关世界观设定', otherWorld.map(section => `### ${section.title}\n${section.content}`).join('\n\n'), `${project.directory}/01_world.md`)
+  const lockedWorldText = lockedWorld.map(section => `### ${section.title}\n${section.content}`).join('\n\n')
+  const otherWorldText = otherWorld.map(section => `### ${section.title}\n${section.content}`).join('\n\n')
+  const sharedKey = sha1(JSON.stringify({
+    projectId: project.id, title: project.title, genre: project.genre || '', intro: project.intro || '', preferences: project.preferences || '',
+    premise: project.documents.premise || '', styleGuide: project.documents.styleGuide || '', lockedWorldText, otherWorldText,
+    book: outline.book.sections.map(section => [section.title, section.content]),
+    defaultSkill: skills.defaultSkill ? [skills.defaultSkill.name, skills.defaultSkill.version] : null,
+    specialSkills: skills.specialSkills.map(skill => [skill.name, skill.title, skill.version]),
+    styleProfile: styleProfile ? [styleProfile.id || '', styleProfile.revision ?? '', styleProfile.updatedAt || '', styleProfile.sourceFingerprint || ''] : null,
+    activeRulesText,
+  }))
+  const sharedHit = sharedContextCache.has(sharedKey)
+  let sharedBundle = sharedContextCache.get(sharedKey)
+  if (!sharedBundle) {
+    const sharedSections = []
+    if (skills.defaultSkill) pushSection(sharedSections, 1, '默认创作偏好（novel-creation-preferences，始终生效）', skills.defaultSkill.content, `.dsh/skills/${skills.defaultSkill.directory}/SKILL.md`, true)
+    for (const skill of skills.specialSkills) pushSection(sharedSections, 8, `作品专项 Skill：${skill.title}（仅本作绑定）`, skill.content, `.dsh/skills/${skill.directory}/SKILL.md`)
+    pushSection(sharedSections, 1, '作品元数据与创作偏好', `书名：${project.title}\n题材：${project.genre || '未设置'}\n简介：${project.intro || '未填写'}\n创作偏好：${project.preferences || '未另行设置（沿用默认偏好）'}`, `${project.directory}/.novel/project.json`)
+    pushSection(sharedSections, 3, '故事内核（00_premise.md）', project.documents.premise, `${project.directory}/00_premise.md`)
+    pushSection(sharedSections, 1, '世界观硬性规则（不得擅自变更）', lockedWorldText, `${project.directory}/01_world.md`, true)
+    if (otherWorldText) pushSection(sharedSections, 5, '相关世界观设定', otherWorldText, `${project.directory}/01_world.md`)
+    pushSection(sharedSections, 4, '全书大纲', outline.book.sections.map(section => `### ${section.title}\n${section.content}`).join('\n\n'), `${project.directory}/03_outline/book.md`)
+    const savedStyle = styleProfile ? buildStyleProfileContext(styleProfile, []) : ''
+    pushSection(sharedSections, 3, '文风档案（作者验收样本统计与已确认审美；不是硬模板）', savedStyle, `${project.directory}/.novel/style/profile.json`)
+    if (activeRulesText) pushSection(sharedSections, 1, '作者已确认的文风规则（仅 active；与默认偏好冲突交作者裁决）', activeRulesText, `${project.directory}/.novel/style/preferences.json / .dsh/novel-materials/author-style-preferences.json`, true)
+    pushSection(sharedSections, 9, '文风锚点', project.documents.styleGuide, `${project.directory}/04_state/style_guide.md`)
+    sharedBundle = { sections: sharedSections }
+    if (sharedContextCache.size >= 40) sharedContextCache.clear()
+    sharedContextCache.set(sharedKey, sharedBundle)
+  }
+  const sections = cloneContextSections(sharedBundle.sections)
 
   // Characters involved in this chapter plan / explicit list, or all if small.
   const planText = plan ? CHAPTER_SECTION_DEFS.map(def => plan[def.key] || '').join('\n') : ''
@@ -280,7 +375,6 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
   }
   if (charBlocks.length > 0) pushSection(sections, 2, `本章涉及人物档案及当前状态（${involved.length} 人）`, charBlocks.join('\n\n---\n\n'), `${project.directory}/02_characters/, ${project.directory}/04_state/characters_state.md`)
 
-  pushSection(sections, 4, '全书大纲', outline.book.sections.map(section => `### ${section.title}\n${section.content}`).join('\n\n'), `${project.directory}/03_outline/book.md`)
   const volume = chapter?.volume ? outline.volumes.find(item => item.id === chapter.volume) : null
   if (volume) pushSection(sections, 3, `当前卷大纲：${volume.title}`, [volume.goal, volume.conflictEscalation, volume.turningPoints, volume.newForeshadowing, volume.emotionalCurve, volume.volumeEnd].filter(Boolean).join('\n'), `${project.directory}/03_outline/${volume.id}.md`)
   if (plan) pushSection(sections, 1, `本章详细章纲（${chapter.id} ${chapter.title}）`, CHAPTER_SECTION_DEFS.map(def => `### ${def.title}\n${plan[def.key] || '（未填写）'}`).join('\n\n'), `${project.directory}/03_outline/${chapter.id}.md`, true)
@@ -311,7 +405,6 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
   if (recentTimeline.length > 0) pushSection(sections, 4, '近期时间线事件', recentTimeline.map(row => `- ${row.id}｜${row['章节']}｜故事时间 ${row['故事时间']}｜叙述顺序 ${row['叙述顺序']}｜${row['故事线']}｜${row['标题']}：${row['描述']}`).join('\n'), `${project.directory}/04_state/timeline.md`)
   if ((memory.items || []).length > 0) pushSection(sections, 6, '重要物品与归属', memory.items.slice(0, 12).map(row => `- ${row.item}｜持有：${row.owner}｜位置：${row.location}｜状态：${row.status}｜更新：${row.chapter}`).join('\n'), `${project.directory}/04_state/memory/items.csv`)
   if ((memory.volumeSummaries || []).length > 0) pushSection(sections, 6, '卷摘要', memory.volumeSummaries.map(row => `- ${row.volume} ${row.title}：${row.summary}`).join('\n'), `${project.directory}/04_state/memory/volume_summaries.csv`)
-  pushSection(sections, 9, '文风锚点', project.documents.styleGuide, `${project.directory}/04_state/style_guide.md`)
   const constraints = [chapter ? `- 本章计划字数：${chapter.planned_words || '未设置'}` : '', input.goals ? `- 写作目标：${input.goals}` : '', input.constraints ? `- 限制：${input.constraints}` : '', '- 正式剧情、设定、正文定稿及记忆更新须经作者确认。']
     .filter(Boolean).join('\n')
   pushSection(sections, 1, '本章写作目标与限制', constraints, '用户输入 / 章纲', true)
@@ -370,6 +463,10 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     defaultSkill: skills.defaultSkill ? skills.defaultSkill.name : null,
     specialSkills: skills.specialSkills.map(skill => skill.name),
     skillConflicts: skills.conflicts,
+    cache: {
+      sharedHit, sharedKey, styleProfileRevision: styleProfile?.revision ?? null,
+      activeStyleRuleCount: activeRules.length, voiceCharacterCount: involved.length,
+    },
     cardIds: recommended.recommendations.map(item => item.cardId),
     sections: sections.map(section => ({ title: section.title, source: section.source, priority: section.priority, mandatory: section.mandatory === true, includedChars: section.includedChars, truncated: section.truncated === true, excludedByBudget: section.excludedByBudget === true })),
     inputs: { query: input.query || '', emotion: input.emotion || '', goals: input.goals || '', constraints: input.constraints || '' },
@@ -388,6 +485,7 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     excluded: sections.filter(section => section.includedChars === 0).map(section => ({ title: section.title, source: section.source })),
     cards: recommended.recommendations,
     skillConflicts: skills.conflicts,
+    cache: record.cache,
     provenancePath,
   }
 }

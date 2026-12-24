@@ -15,6 +15,10 @@ import { withWorkspaceLock } from './workspace-lock.js'
 
 export const DEFAULT_SKILL = 'novel-creation-preferences'
 const SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,79}$/
+// Parsed SKILL.md cache keyed by mtime+size. Source files remain canonical;
+// invalidating on the file signature avoids repeated full reads/parsing for
+// every chapter while still picking up edits immediately.
+const skillMainCache = new Map()
 
 function parseFrontmatter(textValue) {
   const normalized = String(textValue ?? '').replace(/\r\n?/g, '\n')
@@ -63,10 +67,18 @@ async function skillNamesOnDisk(workspace) {
 async function readSkill(workspace, directoryName) {
   const root = join(workspace, '.dsh', 'skills', directoryName)
   const mainPath = join(root, 'SKILL.md')
-  let content
-  try { content = await readFile(mainPath, 'utf8') } catch (error) { if (error?.code === 'ENOENT') return null; throw error }
-  const front = parseFrontmatter(content)
-  const parsed = parseMarkdownSections(front.body)
+  const cacheKey = `${workspace}|${directoryName}`
+  let info
+  try { info = await lstat(mainPath) } catch (error) { if (error?.code === 'ENOENT') { skillMainCache.delete(cacheKey); return null } throw error }
+  let cached = skillMainCache.get(cacheKey)
+  if (!cached || cached.mtimeMs !== info.mtimeMs || cached.size !== info.size) {
+    const content = await readFile(mainPath, 'utf8')
+    const front = parseFrontmatter(content)
+    const parsed = parseMarkdownSections(front.body)
+    cached = { mtimeMs: info.mtimeMs, size: info.size, content, front, parsed }
+    skillMainCache.set(cacheKey, cached)
+  }
+  const { content, front, parsed } = cached
   const files = await walkFiles(root)
   const metadata = { ...front.data }
   // For UI compatibility, expose only our own name/content; don't execute skills.
@@ -87,7 +99,7 @@ async function readSkill(workspace, directoryName) {
     files: files.map(file => file.rel).sort(),
     references: extra,
     content,
-    updatedAt: (await lstat(mainPath)).mtime.toISOString(),
+    updatedAt: info.mtime.toISOString(),
     metadata,
   }
 }
@@ -157,6 +169,18 @@ async function conflictsUnsafe(workspace, names) {
     if (/第一人称/.test(text) && /第三人称/.test(defaultText)) conflicts.push({ severity: 'warning', code: 'pov-conflict', skill: name, message: `《${skill.title}》提到“第一人称”，与默认偏好的第三人称冲突；以用户当次明确选择为准，不自动覆盖。`, evidence: evidenceLines(text, /第一人称/) })
     if (/(多男主|多个男主|双男主)/.test(text) && /只有一个男主/.test(defaultText)) conflicts.push({ severity: 'warning', code: 'lead-structure-conflict', skill: name, message: `《${skill.title}》含多男主相关要求，与默认单男主结构冲突；需作者裁决。`, evidence: evidenceLines(text, /多男主|多个男主|双男主/) })
     if (/(露骨性行为|色情化描写|成人内容)/.test(text) && /不写成人内容/.test(defaultText)) conflicts.push({ severity: 'warning', code: 'content-boundary-conflict', skill: name, message: `《${skill.title}》提到成人/露骨内容，与默认边界冲突；不自动采用。`, evidence: evidenceLines(text, /露骨性行为|色情化描写|成人内容/) })
+    const workflowLines = text.split('\n').filter(line => {
+      const trimmed = line.trim()
+      if (!trimmed || /(不要求|无需|不必|避免|禁止|除非|仅在|只在|仅当|不自动|不默认)/.test(trimmed)) return false
+      return /(三稿|3\s*稿|多稿|多智能体|多轮审稿|独立终审|重复审稿|全部审稿)/.test(trimmed) && /(必须|应当|一律|每次|每章|默认|固定|始终|都要)/.test(trimmed)
+    }).slice(0, 3)
+    if (workflowLines.length > 0) {
+      conflicts.push({
+        severity: 'warning', code: 'workflow-mode-conflict', skill: name,
+        message: `《${skill.title}》包含固定多稿/多智能体/重复审稿要求，与快速模式的默认效率规则不一致；按创作模式统一规则处理，专项 Skill 不得自动把日常章节升级为多角色剧组，具体取舍由作者决定。`,
+        evidence: workflowLines.map((line, index) => ({ line: index + 1, text: line.trim().slice(0, 160) })),
+      })
+    }
   }
   // Pairwise obvious narration/POV conflicts among selected special Skills.
   const selected = []

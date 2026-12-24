@@ -23,6 +23,7 @@ import {
   renderReviewMarkdown,
 } from './review-core.js'
 import { parseCsv } from './project-format.js'
+import { detectAiTone } from './analytics-core.js'
 
 function cleanOutput(textValue) {
   return String(textValue ?? '').replace(/^\s*```(?:json|markdown|md|text)?\s*\n?/i, '').replace(/\n?\s*```\s*$/i, '').trim()
@@ -70,18 +71,35 @@ export async function runChapterReview(workspace, projectRef, input = {}) {
   const memory = await getMemory(workspace, projectRef)
   const prefs = await preferencesText(workspace, projectRef)
   const styleGuide = await getStyleGuideText(workspace, projectRef)
+  const project = await getProject(workspace, projectRef)
+  const localDetection = detectAiTone(draft.content, { genre: project.genre || '' })
   const summaries = (memory.chapterSummaries || []).slice(-2).map(row => `${row.chapter}：${row.summary}`).join('\n')
-  const user = buildReviewerUserPrompt({ draft: draft.content, chapterPlan: chapter.plan || {}, preferences: prefs, memorySummary: summaries })
-  const modelResult = await invokeRoleModel(input.invoke, 'reviewer', user, input.signal)
-  const text = cleanOutput(modelResult.text)
-  const review = parseReviewerOutput(text)
-  const gate = computeQualityGate({ text: draft.content, review, chapterPlan: chapter.plan || {}, memory, styleGuide, characters: [] })
+  const baseUser = buildReviewerUserPrompt({
+    draft: draft.content, chapterPlan: chapter.plan || {}, preferences: prefs, memorySummary: summaries,
+    localDetection, mode: input.mode === 'refined' ? 'refined' : 'standard',
+  })
+  let user = baseUser
+  let modelResult = null
+  let review = null
+  const attempts = []
+  // Invalid structured output gets one corrective retry. Transport-level empty
+  // and truncation retry is handled by model-bridge; cancellation never retries.
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    modelResult = await invokeRoleModel(input.invoke, 'reviewer', user, input.signal)
+    const text = cleanOutput(modelResult.text)
+    review = parseReviewerOutput(text)
+    attempts.push({ attempt, valid: review.valid, errors: review.errors })
+    if (review.valid || attempt >= 2 || input.signal?.aborted) break
+    user = `${baseUser}\n\n## 系统校验反馈（上一次审稿 JSON 无效，最多再试一次）\n${review.errors.join('；')}\n请重新输出完整合法的 JSON，保留六项 rubric 与 evidence，不要 Markdown 围栏。`
+  }
+  const gate = computeQualityGate({ text: draft.content, review, chapterPlan: chapter.plan || {}, memory, styleGuide, characters: [], detectorOptions: { genre: project.genre || '' } })
   const id = timestampId('review')
   const createdAt = new Date().toISOString()
   const report = {
-    formatVersion: 1, id, type: 'chapter-review', projectId: (await getProject(workspace, projectRef)).id,
+    formatVersion: 2, id, type: 'chapter-review', projectId: project.id,
     chapterId, chapterTitle: chapter.title, version: draft.version, draftFile: `05_drafts/${chapterId}/${draft.version}.md`,
-    createdAt, review, gate, model: modelResult.meta || {}, status: 'report-only',
+    createdAt, review, gate, localDetection: gate.localDetection || localDetection, reviewAttempts: attempts,
+    model: modelResult.meta || {}, status: 'report-only',
   }
   const rel = `06_review/${chapterId}/${id}.json`
   const mdRel = `06_review/${chapterId}/${id}.md`

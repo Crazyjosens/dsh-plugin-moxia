@@ -9,6 +9,8 @@
  * Public API:
  *   analyzeText(text, options?)
  *   analyzeProjectChapters(chapters, options?)
+ *   detectAiTone(text, options?)
+ *   extractHardErrorFindings(detection)
  *   buildRelationshipGraph(characters)
  *   buildTimelineView(timeline)
  *   buildForeshadowBoard(foreshadowing, warnings?, options?)
@@ -271,12 +273,14 @@ function lengthStats(lengths, extra = {}) {
     count,
     total,
     min: count ? sorted[0] : 0,
+    p10: count ? round2(quantile(sorted, 0.1)) : 0,
     median: count ? round2(quantile(sorted, 0.5)) : 0,
     p50: count ? round2(quantile(sorted, 0.5)) : 0,
     mean: count ? round2(total / count) : 0,
     max: count ? sorted[count - 1] : 0,
     p25: count ? round2(quantile(sorted, 0.25)) : 0,
     p75: count ? round2(quantile(sorted, 0.75)) : 0,
+    p90: count ? round2(quantile(sorted, 0.9)) : 0,
     ...extra,
   }
 }
@@ -437,7 +441,7 @@ export function analyzeText(text, options = {}) {
   const sentences = scanSentences(paragraphs)
   const sentenceLengths = sentences.map(sentence => sentence.length)
   const paragraphStats = lengthStats(paragraphLengths)
-  const sentenceStats = lengthStats(sentenceLengths, { p90: sentenceLengths.length ? round2(quantile([...sentenceLengths].sort((a, b) => a - b), 0.9)) : 0 })
+  const sentenceStats = lengthStats(sentenceLengths)
 
   const dialogue = countDialogue(chars)
   const dialogueRatio = nonWhitespaceChars > 0 ? round4(dialogue.chars / nonWhitespaceChars) : 0
@@ -588,7 +592,10 @@ export function analyzeText(text, options = {}) {
     sentenceLengthMean: sentenceStats.mean,
     sentenceLengthMax: sentenceStats.max,
     sentenceLengthP50: sentenceStats.p50,
+    sentenceLengthP10: sentenceStats.p10,
     sentenceLengthP90: sentenceStats.p90,
+    paragraphLengthP10: paragraphStats.p10,
+    paragraphLengthP90: paragraphStats.p90,
     dialogueChars: dialogue.chars,
     dialogueCharRatio: dialogueRatio,
     dialogueRatio,
@@ -1603,4 +1610,1265 @@ export function buildDashboard(project, outline, memory, characters, options = {
       hasQuality: quality !== null,
     },
   }
+}
+
+// ---------------------------------------------------------------------------
+// Local deterministic AI-tone detection (requirement A)
+//
+// This scanner is deliberately conservative: it never calls a model, never
+// produces an "AI probability/index", and never edits text. Hard errors are
+// objective manuscript problems (model meta text, broken quotes, garbled
+// characters, dangling paragraph endings, duplicated paragraphs, truncation).
+// Style signals are subjective hints built from transparent rule lists and
+// count/density thresholds; a single word hit never produces a style finding.
+//
+// Offsets (`index`, `length`) are JavaScript UTF-16 string offsets into the
+// input text, so `text.slice(index, index + length)` equals `quote` (for the
+// capped length reported in `length`). `chars` counts Unicode code points.
+
+export const AI_TONE_METHOD = 'local-deterministic-v1'
+export const AI_TONE_DISCLAIMER = '本检测由本地确定性规则扫描生成，只提示明确的格式/元说明问题与可复核的文风线索，不判断作者身份，不给出“AI 概率/指数”，不自动改稿，也不单独作为质量门禁。'
+export const AI_TONE_LIMITS = Object.freeze({
+  maxCustomRules: 30,
+  maxPatternsPerRule: 20,
+  maxPatternLength: 80,
+  maxExceptionEntries: 100,
+  maxExceptionPhrases: 50,
+  maxExceptionPhraseLength: 60,
+  maxThresholdEntries: 80,
+  maxDisabledRules: 80,
+})
+
+const TONE_SEVERITY_RANK = Object.freeze({ low: 1, medium: 2, high: 3, blocker: 4 })
+const RULE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/
+
+function toneCharLength(value) {
+  return Array.from(value).length
+}
+
+function normalizeKeywordList(list) {
+  const cleaned = [...new Set((Array.isArray(list) ? list : []).map(item => toText(item).trim()).filter(Boolean))]
+  return cleaned.filter(phrase => !cleaned.some(other => other !== phrase && other.length > phrase.length && other.includes(phrase)))
+}
+
+const TONE_META_PATTERNS = [
+  /本次使用小说\s*skill/giu,
+  /本次(?:写作|创作)?(?:使用|采用|调用)了?[^\n。！？]{0,12}skill/giu,
+  /以下是(?:修改|润色|重写|续写|调整|优化|删改|精简)(?:后|过|完成)的?(?:正文|章节|内容|文本)/gu,
+  /(?:下面|如下)是(?:修改|润色|重写|续写|调整|优化)(?:后|过|完成)的?(?:正文|章节|内容|文本)/gu,
+  /以上是(?:修改|润色|重写|续写|调整|优化)(?:后|过|完成)的?(?:正文|章节|内容|文本)/gu,
+  /作为(?:一个|一名)?\s*(?:AI|人工智能|语言模型|大语言模型|AI\s*助手|人工智能助手)/giu,
+  /我是(?:一个|一名)?\s*(?:AI|人工智能|语言模型|大语言模型|AI\s*助手)/giu,
+  /希望(?:这|以上|上述)[^\n。！？]{0,14}(?:对你|对您)[^\n。！？]{0,6}帮助/gu,
+  /如需(?:要)?(?:继续|进一步)(?:修改|调整|润色|扩写|续写|优化)/gu,
+  /(?:以下|下面)(?:是|为)(?:我)?(?:为你|为您|根据(?:你的|您的要求))?(?:生成|创作|撰写|改写|润色)的?(?:正文|章节|内容|文本|版本)/gu,
+  /(?:^|\n)[ \t]*(?:写作思路|创作说明|修改说明|润色说明|改写说明|内容摘要|正文如下)[：:]/gu,
+  /(?:^|\n)[ \t]*(?:好的|当然|没问题)[，,][ \t]*(?:以下|下面|这是)(?:是|为)?(?:修改|润色|续写|重写|完整)?的?(?:正文|章节|内容|版本)/gu,
+]
+
+const TONE_GARBLED_PATTERNS = [
+  /[\uFFFD]/gu,
+  /锟斤拷|烫烫烫|屯屯屯|ï¿½|(?:Ã.|â€.)/gu,
+]
+
+const TONE_CLICHE_PHRASES = normalizeKeywordList([
+  '眼中闪过一丝', '眼底闪过一丝', '眼中闪过一抹', '嘴角勾起一抹', '嘴角勾起一丝', '嘴角微微上扬', '嘴角扬起一抹',
+  '露出一丝不易察觉', '不易察觉的', '倒吸一口凉气', '瞳孔骤缩', '瞳孔微缩', '心头一震', '身形一震', '猛地一震',
+  '心中一凛', '心中一紧', '心里一沉', '呼吸一滞', '呼吸一窒', '心跳漏了一拍', '空气仿佛凝固', '空气似乎凝固',
+  '时间仿佛静止', '仿佛整个世界都安静了', '命运的齿轮', '苦笑一声', '冷哼一声', '轻笑一声', '淡淡一笑', '微微一笑',
+  '似笑非笑', '哭笑不得', '无奈地摇了摇头', '轻轻叹了口气', '长长地叹了口气', '深吸了一口气', '深吸一口气',
+  '缓缓开口', '淡淡开口', '沉声道', '冷声道', '厉声道', '轻声道', '低声道', '喃喃自语', '自言自语', '一字一顿',
+  '一字一句', '不容置疑', '毋庸置疑', '显而易见', '不可否认', '值得一提的是', '众所周知', '总而言之', '综上所述',
+  '换句话说', '宛如一幅', '犹如一幅', '空气中弥漫着', '仿佛在诉说着', '说不出的', '难以言喻', '复杂的神色', '莫名的情绪',
+  '不知为何', '不知怎么的', '没有人注意到', '谁也没有注意到',
+])
+
+const TONE_INTENSIFIER_PHRASES = normalizeKeywordList([
+  '非常', '十分', '极其', '极为', '格外', '分外', '异常', '无比', '着实', '简直', '几乎', '仿佛', '似乎',
+  '微微', '淡淡', '缓缓', '轻轻', '默默', '悄悄', '深深', '紧紧', '狠狠', '冷冷', '不由得', '不禁',
+  '下意识', '情不自禁', '不由自主', '略微', '稍稍', '稍微', '颇为', '甚为', '尤为', '愈发', '越发', '渐渐',
+  '逐渐', '猛地', '陡然', '骤然', '瞬间', '刹那间',
+])
+
+const TONE_BODY_REACTION_PHRASES = normalizeKeywordList([
+  '心头一紧', '心头一震', '心里一沉', '心中一凛', '心中一紧', '心中一沉', '心中一惊', '心跳漏了一拍', '心跳加速',
+  '心跳如鼓', '心脏狂跳', '呼吸一滞', '呼吸一窒', '呼吸一紧', '屏住呼吸', '屏住了呼吸', '瞳孔一缩', '瞳孔骤缩',
+  '瞳孔微缩', '指尖发凉', '指尖发冷', '手脚冰凉', '后背发凉', '脊背发寒', '脊背一凉', '血液凝固', '浑身一震',
+  '浑身一僵', '身子一僵', '身体一僵', '胸口一闷', '胸口一紧', '喉咙发紧', '喉头一紧', '眼眶一热', '眼眶发热',
+  '鼻子一酸', '攥紧了拳头', '攥紧拳头', '长长地松了口气', '松了一大口气', '长舒了一口气', '眉头紧锁', '眉头微皱',
+  '眉头一皱', '双腿发软', '头皮发麻', '寒毛直竖', '冷汗直流', '冷汗涔涔',
+])
+
+const TONE_SUMMARY_PATTERNS = [
+  /这一刻[，,][^。！？\n]{0,14}(?:终于)?(?:明白|懂得|意识到)/gu,
+  /(?:他|她|我|他们|她们|我们)终于(?:明白|懂得|意识到)/gu,
+  /原来[，,][^。！？\n]{0,24}(?:不过是|就是|早已|从来)/gu,
+  /(?:或许|也许|大概)[，,]?(?:这|那)?就是(?:成长|生活|人生|命运|爱情|青春|意义|答案)/gu,
+  /这(?:大概|或许|也许)?就是(?:成长|生活|人生|命运|意义)/gu,
+  /(?:生活|人生|命运|岁月)就是(?:这样|如此)/gu,
+  /一切(?:都会|终将)(?:好起来|过去)/gu,
+  /(?:未来|前路|明天)还很?长/gu,
+  /而?这一切[，,]?(?:才)?(?:只是|不过是|仅仅是|刚刚)?(?:一个)?开始/gu,
+  /(?:故事|旅程|一切)才(?:刚刚)?开始/gu,
+]
+
+const TONE_CONTRAST_PATTERNS = [
+  /不是[^。！？\n]{1,24}?而是/gu,
+  /并非[^。！？\n]{1,24}?而是/gu,
+  /与其说[^。！？\n]{1,24}?不如说/gu,
+  /没有[^。！？\n]{1,24}?只有/gu,
+]
+
+const TONE_PARALLEL_PATTERNS = [
+  /一边[^。！？\n]{1,18}?一边/gu,
+  /有的[^。！？\n]{1,14}?有的/gu,
+  /一会儿[^。！？\n]{1,14}?一会儿/gu,
+  /既[^。！？\n]{1,14}?又/gu,
+  /既[^。！？\n]{1,14}?也/gu,
+  /或是[^。！？\n]{1,14}?或是/gu,
+  /不是[^。！？\n]{1,14}?就是/gu,
+  /有时[^。！？\n]{1,14}?有时/gu,
+  /一面[^。！？\n]{1,14}?一面/gu,
+]
+
+const TONE_TRANSITION_PREFIXES = normalizeKeywordList([
+  '与此同时', '另一边', '而在另一边', '画面一转', '镜头一转', '时间来到', '转眼间', '不一会儿',
+  '片刻之后', '过了一会儿', '不久之后', '不多时', '随后', '紧接着', '下一秒',
+])
+
+const DANGLING_END_PUNCT = new Set(['，', ',', '、', '；', ';', '：', ':'])
+const DANGLING_END_CONJUNCTIONS = ['然后', '但是', '可是', '不过', '因为', '所以', '因此', '于是', '接着', '而且', '并且', '然而', '同时', '另外', '以及', '或者', '还是', '只是', '甚至', '不仅', '而是', '结果', '最后', '还有', '但']
+const TERMINAL_END_CHARS = new Set(Array.from('。！？!?…."\'”’」』）】》〉)—'))
+const QUOTE_TYPE_PAIRS = [['“', '”'], ['「', '」'], ['『', '』']]
+const DIALOGUE_QUOTE_PAIRS = new Map(QUOTE_TYPE_PAIRS)
+
+function buildToneLayout(text) {
+  const paragraphs = []
+  const lineRe = /[^\r\n]+/g
+  let match
+  while ((match = lineRe.exec(text)) !== null) {
+    const raw = match[0]
+    let start = 0
+    let end = raw.length
+    while (start < end && /\s/u.test(raw[start])) start += 1
+    while (end > start && /\s/u.test(raw[end - 1])) end -= 1
+    if (end <= start) continue
+    const absStart = match.index + start
+    paragraphs.push({ number: paragraphs.length + 1, start: absStart, end: match.index + end })
+  }
+  const sentences = []
+  for (const paragraph of paragraphs) {
+    const body = text.slice(paragraph.start, paragraph.end)
+    let sentenceStart = 0
+    let index = 0
+    let number = 0
+    const pushSentence = (from, to) => {
+      let a = from
+      let b = to
+      while (a < b && /\s/u.test(body[a])) a += 1
+      while (b > a && /\s/u.test(body[b - 1])) b -= 1
+      if (b <= a) return
+      number += 1
+      sentences.push({ paragraph: paragraph.number, number, start: paragraph.start + a, end: paragraph.start + b })
+    }
+    while (index < body.length) {
+      const ch = body[index]
+      if (SENTENCE_TERMINATORS.has(ch)) {
+        let next = index + 1
+        while (next < body.length && (SENTENCE_TERMINATORS.has(body[next]) || SENTENCE_CLOSERS.has(body[next]))) next += 1
+        pushSentence(sentenceStart, next)
+        sentenceStart = next
+        index = next
+      } else {
+        index += 1
+      }
+    }
+    if (sentenceStart < body.length) pushSentence(sentenceStart, body.length)
+  }
+  const sentencesByParagraph = new Map()
+  for (const sentence of sentences) {
+    if (!sentencesByParagraph.has(sentence.paragraph)) sentencesByParagraph.set(sentence.paragraph, [])
+    sentencesByParagraph.get(sentence.paragraph).push(sentence)
+  }
+  return {
+    text,
+    paragraphs,
+    sentences,
+    sentencesByParagraph,
+    nonSpaceChars: toneCharLength(text.replace(/\s+/gu, '')),
+  }
+}
+
+function locateParagraphIndex(layout, index) {
+  const list = layout.paragraphs
+  if (list.length === 0) return -1
+  let low = 0
+  let high = list.length - 1
+  let found = -1
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    if (list[mid].start <= index) { found = mid; low = mid + 1 } else high = mid - 1
+  }
+  return found === -1 ? 0 : found
+}
+
+function locateSentenceNumber(layout, paragraphNumber, index) {
+  const list = layout.sentencesByParagraph.get(paragraphNumber) || []
+  if (list.length === 0) return null
+  let lastBefore = null
+  for (const sentence of list) {
+    if (sentence.start <= index && index < sentence.end) return sentence.number
+    if (sentence.start <= index) lastBefore = sentence
+  }
+  return lastBefore ? lastBefore.number : list[0].number
+}
+
+function makeToneLocation(layout, hit, reason) {
+  const start = Math.max(0, Math.min(layout.text.length, hit.start))
+  let length = Math.max(0, Math.min(hit.length, 80, layout.text.length - start))
+  if (length > 0 && length < hit.length) {
+    const code = layout.text.charCodeAt(start + length - 1)
+    if (code >= 0xd800 && code <= 0xdbff && length > 1) length -= 1
+  }
+  const paragraphIndex = locateParagraphIndex(layout, start)
+  const paragraphNumber = paragraphIndex >= 0 ? layout.paragraphs[paragraphIndex].number : 1
+  const location = { paragraph: paragraphNumber }
+  const sentenceNumber = locateSentenceNumber(layout, paragraphNumber, start)
+  if (sentenceNumber !== null && sentenceNumber !== undefined) location.sentence = sentenceNumber
+  location.index = start
+  location.length = length
+  location.quote = layout.text.slice(start, start + length)
+  location.reason = reason || hit.reason || ''
+  return location
+}
+
+function findLiteralToneHits(text, phrases) {
+  const hits = []
+  for (const phrase of phrases) {
+    if (!phrase) continue
+    let cursor = 0
+    while (cursor <= text.length - phrase.length) {
+      const found = text.indexOf(phrase, cursor)
+      if (found === -1) break
+      hits.push({ start: found, length: phrase.length, matched: phrase })
+      cursor = found + Math.max(1, phrase.length)
+    }
+  }
+  return hits
+}
+
+function findRegexToneHits(text, regexList, maxHits = 500) {
+  const hits = []
+  for (const regex of regexList) {
+    regex.lastIndex = 0
+    let guard = 0
+    let match
+    while ((match = regex.exec(text)) !== null && guard < maxHits) {
+      guard += 1
+      if (match[0].length === 0) { regex.lastIndex += 1; continue }
+      hits.push({ start: match.index, length: match[0].length, matched: match[0] })
+      if (match[0].length === 0) regex.lastIndex += 1
+    }
+    regex.lastIndex = 0
+  }
+  return hits
+}
+
+/** Sort hits by position, preferring the longer match, and drop overlapping hits. */
+function normalizeToneHits(hits) {
+  const sorted = hits
+    .filter(hit => hit && Number.isInteger(hit.start) && hit.start >= 0 && Number.isFinite(hit.length) && hit.length > 0)
+    .sort((a, b) => a.start - b.start || b.length - a.length)
+  const out = []
+  let lastEnd = -1
+  for (const hit of sorted) {
+    if (hit.start < lastEnd) continue
+    out.push(hit)
+    lastEnd = hit.start + hit.length
+  }
+  return out
+}
+
+function normalizeToneExceptions(raw) {
+  const out = []
+  if (!Array.isArray(raw)) return out
+  for (const entry of raw.slice(0, AI_TONE_LIMITS.maxExceptionEntries)) {
+    if (!isRecord(entry)) continue
+    const ruleId = toText(entry.ruleId).trim().slice(0, 60)
+    const phrases = []
+    for (const item of Array.isArray(entry.phrases) ? entry.phrases : []) {
+      const phrase = toText(item).trim().slice(0, AI_TONE_LIMITS.maxExceptionPhraseLength)
+      if (phrase && !phrases.includes(phrase)) phrases.push(phrase)
+      if (phrases.length >= AI_TONE_LIMITS.maxExceptionPhrases) break
+    }
+    if (phrases.length > 0) out.push({ ruleId, phrases })
+  }
+  return out
+}
+
+function isToneHitExcepted(ruleId, hit, exceptions) {
+  if (!Array.isArray(exceptions) || exceptions.length === 0) return false
+  const matched = hit.matched !== undefined ? String(hit.matched) : ''
+  if (matched === '') return false
+  for (const entry of exceptions) {
+    if (entry.ruleId && entry.ruleId !== '*' && entry.ruleId !== ruleId) continue
+    for (const phrase of entry.phrases) if (matched.includes(phrase)) return true
+  }
+  return false
+}
+
+// Conservative static check that rejects common catastrophic-backtracking
+// shapes before a user-supplied custom regex is ever compiled or run.
+export function isSafeToneRegexSource(source) {
+  if (typeof source !== 'string') return false
+  const s = source.trim()
+  if (s === '' || s.length > AI_TONE_LIMITS.maxPatternLength) return false
+  if (/\\[1-9]/.test(s) || /\(\?<[=!]/.test(s)) return false
+  const stack = []
+  let lastAtom = null
+  let quantCount = 0
+  let unboundedDotQuantifiers = 0
+  const readQuantifier = i => {
+    const ch = s[i]
+    if (ch === '*' || ch === '+' || ch === '?') return { end: i + 1, unbounded: true }
+    if (ch === '{') {
+      const match = /^\{(\d+)(?:,(\d*))?\}/.exec(s.slice(i))
+      if (!match) return null
+      const min = Number(match[1])
+      const hasComma = match[0].includes(',')
+      const max = hasComma ? (match[2] === '' || match[2] === undefined ? Infinity : Number(match[2])) : min
+      if (min > 64 || (Number.isFinite(max) && max > 64)) return { end: -1, unbounded: false }
+      return { end: i + match[0].length, unbounded: max === Infinity }
+    }
+    return null
+  }
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i]
+    if (ch === '\\') { i += 1; lastAtom = { kind: 'char' }; continue }
+    if (ch === '[') {
+      i += 1
+      while (i < s.length && s[i] !== ']') { if (s[i] === '\\') i += 1; i += 1 }
+      if (i >= s.length) return false
+      lastAtom = { kind: 'class' }
+      continue
+    }
+    if (ch === '(') { stack.push({ hasQuantifier: false, hasAlternation: false }); lastAtom = null; continue }
+    if (ch === ')') {
+      const group = stack.pop()
+      if (!group) return false
+      if (group.hasQuantifier || group.hasAlternation) for (const open of stack) open.hasQuantifier = true
+      lastAtom = { kind: 'group', hasQuantifier: group.hasQuantifier, hasAlternation: group.hasAlternation }
+      continue
+    }
+    if (ch === '|') {
+      if (stack.length > 0) stack[stack.length - 1].hasAlternation = true
+      lastAtom = null
+      continue
+    }
+    const quantifier = readQuantifier(i)
+    if (quantifier) {
+      if (quantifier.end === -1) return false
+      const lazyModifier = ch === '?' && lastAtom && lastAtom.kind === 'quantifier'
+      if (lazyModifier) { i = quantifier.end - 1; continue }
+      if (!lastAtom) { i = quantifier.end - 1; continue }
+      quantCount += 1
+      if (quantCount > 12) return false
+      if (lastAtom.kind === 'group' && (lastAtom.hasQuantifier || lastAtom.hasAlternation)) return false
+      if (lastAtom.kind === 'dot' && quantifier.unbounded) {
+        unboundedDotQuantifiers += 1
+        if (unboundedDotQuantifiers >= 3) return false
+      }
+      for (const open of stack) open.hasQuantifier = true
+      lastAtom = { kind: 'quantifier' }
+      i = quantifier.end - 1
+      continue
+    }
+    lastAtom = ch === '.' ? { kind: 'dot' } : { kind: 'char' }
+  }
+  return stack.length === 0
+}
+
+function verifyCustomRegex(source, flagsInput) {
+  if (!isSafeToneRegexSource(source)) return null
+  let flags = [...new Set(String(flagsInput || 'u').split(''))].filter(flag => 'imsu'.includes(flag)).join('')
+  if (!flags.includes('u')) flags += 'u'
+  try { new RegExp(source, flags); return flags } catch {}
+  if (flags.includes('u')) {
+    const fallback = flags.replace('u', '')
+    try { new RegExp(source, fallback); return fallback } catch {}
+  }
+  return null
+}
+
+function normalizeCustomPattern(raw) {
+  if (typeof raw === 'string') {
+    const value = raw.trim()
+    if (value === '') return { error: 'empty-pattern' }
+    const prefix = value.match(/^(?:re|regex):/i)
+    if (prefix) {
+      const source = value.slice(prefix[0].length).trim()
+      const flags = verifyCustomRegex(source, 'u')
+      if (flags === null) return { error: 'unsafe-or-invalid-regex' }
+      return { pattern: { type: 'regex', source, flags } }
+    }
+    if (value.length > AI_TONE_LIMITS.maxPatternLength) return { error: 'pattern-too-long' }
+    return { pattern: { type: 'literal', value } }
+  }
+  if (!isRecord(raw)) return { error: 'invalid-pattern' }
+  const type = toText(raw.type).toLowerCase()
+  if (type === 'literal' || raw.literal !== undefined) {
+    const value = toText(raw.literal ?? raw.value ?? raw.pattern).trim()
+    if (value === '') return { error: 'empty-pattern' }
+    if (value.length > AI_TONE_LIMITS.maxPatternLength) return { error: 'pattern-too-long' }
+    return { pattern: { type: 'literal', value } }
+  }
+  const rawSource = raw.source ?? (raw.regex === true ? raw.pattern : (typeof raw.regex === 'string' ? raw.regex : raw.pattern))
+  const source = toText(rawSource).trim()
+  if (source === '') return { error: 'empty-pattern' }
+  const flags = verifyCustomRegex(source, toText(raw.flags) || 'u')
+  if (flags === null) return { error: 'unsafe-or-invalid-regex' }
+  return { pattern: { type: 'regex', source, flags } }
+}
+
+/**
+ * Normalize and validate author-defined detection rules. Invalid or unsafe
+ * patterns are rejected (never evaluated); output is JSON-serializable and can
+ * be fed back into the normalizer (e.g. from detector-settings.json).
+ */
+export function normalizeCustomToneRules(raw) {
+  const rules = []
+  const rejected = []
+  if (!Array.isArray(raw)) return { rules, rejected }
+  if (raw.length > AI_TONE_LIMITS.maxCustomRules) {
+    rejected.push({ index: -1, reason: 'too-many-custom-rules', limit: AI_TONE_LIMITS.maxCustomRules })
+  }
+  const usedIds = new Set(RULE_SPECS.map(rule => rule.id))
+  const limit = Math.min(raw.length, AI_TONE_LIMITS.maxCustomRules)
+  for (let index = 0; index < limit; index += 1) {
+    const item = raw[index]
+    if (!isRecord(item)) { rejected.push({ index, reason: 'rule-not-object' }); continue }
+    const rawId = toText(item.id).trim()
+    let id = RULE_ID_RE.test(rawId) ? rawId : `custom-${index + 1}`
+    if (usedIds.has(id)) id = `custom-${id}`.slice(0, 48)
+    let suffix = 2
+    while (usedIds.has(id)) { id = `${id.slice(0, 42)}-${suffix}`; suffix += 1 }
+    const rawPatterns = Array.isArray(item.patterns) ? item.patterns : []
+    if (rawPatterns.length === 0) { rejected.push({ index, id, reason: 'no-patterns' }); continue }
+    if (rawPatterns.length > AI_TONE_LIMITS.maxPatternsPerRule) { rejected.push({ index, id, reason: 'too-many-patterns' }); continue }
+    const patterns = []
+    for (const rawPattern of rawPatterns) {
+      const result = normalizeCustomPattern(rawPattern)
+      if (result.error) { rejected.push({ index, id, reason: result.error }); continue }
+      patterns.push(result.pattern)
+    }
+    if (patterns.length === 0) { rejected.push({ index, id, reason: 'no-valid-patterns' }); continue }
+    const label = toText(item.label ?? item.title ?? '').trim().slice(0, 60) || `自定义规则 ${id}`
+    const suggestion = toText(item.suggestion).trim().slice(0, 200) || '这是自定义检测规则命中的表达，请结合作品语境判断是否需要调整。'
+    const category = /^[a-z][a-z0-9_-]{0,30}$/.test(toText(item.category)) ? toText(item.category) : 'custom'
+    const severity = toText(item.severity).toLowerCase() === 'medium' ? 'medium' : 'low'
+    const threshold = clampInteger(item.threshold, 2, 2, 50)
+    usedIds.add(id)
+    rules.push({ id, label, patterns, threshold, suggestion, severity, category })
+  }
+  return { rules, rejected }
+}
+
+function compileCustomRegex(pattern) {
+  let flags = [...new Set(`${toText(pattern.flags) || 'u'}g`.split(''))].filter(flag => 'gimsu'.includes(flag)).join('')
+  if (!flags.includes('g')) flags += 'g'
+  try { return new RegExp(pattern.source, flags) } catch {
+    if (flags.includes('u')) {
+      try { return new RegExp(pattern.source, flags.replace('u', '')) } catch {}
+    }
+    return null
+  }
+}
+
+function collectCustomRuleHits(layout, rule) {
+  const hits = []
+  for (const pattern of rule.patterns) {
+    if (pattern.type === 'literal') {
+      hits.push(...findLiteralToneHits(layout.text, [pattern.value]))
+      continue
+    }
+    const regex = compileCustomRegex(pattern)
+    if (!regex) continue
+    regex.lastIndex = 0
+    let guard = 0
+    let match
+    try {
+      while ((match = regex.exec(layout.text)) !== null && guard < 200) {
+        guard += 1
+        if (match[0].length === 0) { regex.lastIndex += 1; continue }
+        hits.push({ start: match.index, length: match[0].length, matched: match[0] })
+      }
+    } catch {
+      // A faulty custom regex is ignored rather than breaking detection.
+    }
+  }
+  return normalizeToneHits(hits)
+}
+
+function styleSeverityFor(count, threshold) {
+  return count >= Math.max(threshold.minCount * 2, threshold.minCount + 2) ? 'medium' : 'low'
+}
+
+function collectUnbalancedQuotes(layout) {
+  const hits = []
+  for (const paragraph of layout.paragraphs) {
+    const body = layout.text.slice(paragraph.start, paragraph.end)
+    for (const [open, close] of QUOTE_TYPE_PAIRS) {
+      const stack = []
+      for (let i = 0; i < body.length; i += 1) {
+        if (body[i] === open) stack.push(i)
+        else if (body[i] === close) {
+          if (stack.length > 0) stack.pop()
+          else hits.push({ start: paragraph.start + i, length: 1, matched: close, reason: '出现多余的闭合引号，前面没有对应的开引号。' })
+        }
+      }
+      for (const openIndex of stack) hits.push({ start: paragraph.start + openIndex, length: 1, matched: open, reason: '开引号在本段内没有闭合。' })
+    }
+  }
+  return hits
+}
+
+function collectDuplicateParagraphs(layout) {
+  const groups = new Map()
+  for (const paragraph of layout.paragraphs) {
+    const raw = layout.text.slice(paragraph.start, paragraph.end)
+    const norm = raw.replace(/\s+/gu, '')
+    if (toneCharLength(norm) < 20) continue
+    if (!groups.has(norm)) groups.set(norm, [])
+    groups.get(norm).push({ ...paragraph, raw })
+  }
+  const hits = []
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    const firstNumber = group[0].number
+    group.forEach((paragraph, index) => {
+      const length = Math.min(paragraph.raw.length, 24)
+      hits.push({
+        start: paragraph.start,
+        length,
+        matched: layout.text.slice(paragraph.start, paragraph.start + length),
+        reason: `整段文字与第 ${firstNumber} 段重复（第 ${index + 1} 次出现）。`,
+        duplicateCount: group.length,
+        adjacent: index > 0 && paragraph.number === group[index - 1].number + 1,
+      })
+    })
+  }
+  return hits
+}
+
+function collectDanglingParagraphEndings(layout) {
+  const hits = []
+  for (const paragraph of layout.paragraphs) {
+    const raw = layout.text.slice(paragraph.start, paragraph.end)
+    if (raw.length === 0) continue
+    const last = raw[raw.length - 1]
+    if (DANGLING_END_PUNCT.has(last)) {
+      const length = Math.min(10, raw.length)
+      hits.push({
+        start: paragraph.end - length,
+        length,
+        matched: layout.text.slice(paragraph.end - length, paragraph.end),
+        reason: `段落以“${last}”结尾，疑似句子未写完或误断段。`,
+      })
+      continue
+    }
+    const conjunction = DANGLING_END_CONJUNCTIONS.find(word => raw.length > word.length && raw.endsWith(word))
+    if (conjunction) {
+      const length = Math.min(12, raw.length)
+      hits.push({
+        start: paragraph.end - length,
+        length,
+        matched: layout.text.slice(paragraph.end - length, paragraph.end),
+        reason: `段末停在连接词“${conjunction}”，疑似句子被截断或段落未写完。`,
+      })
+    }
+  }
+  return hits
+}
+
+function collectTruncatedEnding(layout) {
+  if (layout.paragraphs.length === 0 || layout.nonSpaceChars < 80) return []
+  const paragraph = layout.paragraphs[layout.paragraphs.length - 1]
+  const raw = layout.text.slice(paragraph.start, paragraph.end)
+  if (raw.length === 0) return []
+  const last = raw[raw.length - 1]
+  if (TERMINAL_END_CHARS.has(last) || DANGLING_END_PUNCT.has(last)) return []
+  if (DANGLING_END_CONJUNCTIONS.some(word => raw.endsWith(word))) return []
+  const length = Math.min(12, raw.length)
+  return [{
+    start: paragraph.end - length,
+    length,
+    matched: layout.text.slice(paragraph.end - length, paragraph.end),
+    reason: '正文最后一段没有以句末标点或闭合引号结束，疑似被截断。',
+  }]
+}
+
+function collectRepeatedSentenceGroup(layout) {
+  const groups = new Map()
+  for (const sentence of layout.sentences) {
+    const raw = layout.text.slice(sentence.start, sentence.end)
+    const norm = raw.replace(/\s+/gu, '')
+    if (toneCharLength(norm) < 8) continue
+    if (!groups.has(norm)) groups.set(norm, [])
+    groups.get(norm).push({ sentence, raw })
+  }
+  const candidates = [...groups.values()].filter(group => group.length >= 2)
+    .sort((a, b) => b.length - a.length || a[0].sentence.start - b[0].sentence.start)
+  if (candidates.length === 0) return []
+  const group = candidates[0]
+  return group.map(({ sentence, raw }) => ({
+    start: sentence.start,
+    length: sentence.end - sentence.start,
+    matched: raw,
+    reason: `同一句话在正文中出现 ${group.length} 次。`,
+  }))
+}
+
+function paragraphStartKey(body) {
+  const norm = body.replace(/\s+/gu, '').replace(/^[“「『‘（(【《]+/u, '')
+  return Array.from(norm).slice(0, 6).join('')
+}
+
+function collectRepeatedParagraphStartGroup(layout) {
+  const groups = new Map()
+  for (const paragraph of layout.paragraphs) {
+    const raw = layout.text.slice(paragraph.start, paragraph.end)
+    const key = paragraphStartKey(raw)
+    if (toneCharLength(key) < 4) continue
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push({ paragraph, raw, norm: raw.replace(/\s+/gu, '') })
+  }
+  const candidates = [...groups.entries()].map(([key, group]) => ({ key, group }))
+    .filter(({ group }) => group.length >= 2 && new Set(group.map(item => item.norm)).size >= 2)
+    .sort((a, b) => b.group.length - a.group.length || a.group[0].paragraph.start - b.group[0].paragraph.start)
+  if (candidates.length === 0) return []
+  const { key, group } = candidates[0]
+  return group.map(({ paragraph, raw }) => ({
+    start: paragraph.start,
+    length: Math.min(raw.length, 12),
+    matched: layout.text.slice(paragraph.start, paragraph.start + Math.min(raw.length, 12)),
+    reason: `有 ${group.length} 个段落以“${key}”开头。`,
+    groupKey: key,
+  }))
+}
+
+function collectRepeatedSentenceOpeningGroup(layout) {
+  const groups = new Map()
+  for (const sentence of layout.sentences) {
+    const raw = layout.text.slice(sentence.start, sentence.end)
+    const norm = raw.replace(/\s+/gu, '').replace(/^[“「『‘（(【《]+/u, '')
+    if (toneCharLength(norm) < 10) continue
+    const key = Array.from(norm).slice(0, 4).join('')
+    if (toneCharLength(key) < 4) continue
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push({ sentence, raw, norm })
+  }
+  const candidates = [...groups.entries()].map(([key, group]) => ({ key, group }))
+    .filter(({ group }) => group.length >= 2 && new Set(group.map(item => item.norm)).size >= 2)
+    .sort((a, b) => b.group.length - a.group.length || a.group[0].sentence.start - b.group[0].sentence.start)
+  if (candidates.length === 0) return []
+  const { key, group } = candidates[0]
+  return group.map(({ sentence, raw }) => ({
+    start: sentence.start,
+    length: Math.min(raw.length, 16),
+    matched: layout.text.slice(sentence.start, sentence.start + Math.min(raw.length, 16)),
+    reason: `有 ${group.length} 个句子以“${key}”开头。`,
+    groupKey: key,
+  }))
+}
+
+function collectDialogueSegments(layout) {
+  const segments = []
+  const text = layout.text
+  for (const paragraph of layout.paragraphs) {
+    const stack = []
+    for (let index = paragraph.start; index < paragraph.end; index += 1) {
+      const ch = text[index]
+      if (DIALOGUE_QUOTE_PAIRS.has(ch)) { stack.push({ open: ch, index, close: DIALOGUE_QUOTE_PAIRS.get(ch) }); continue }
+      const top = stack[stack.length - 1]
+      if (!top || ch !== top.close) continue
+      stack.pop()
+      if (stack.length > 0) continue
+      const inner = text.slice(top.index + 1, index)
+      const after = text.slice(index + 1, Math.min(paragraph.end, index + 15))
+      const before = text.slice(Math.max(paragraph.start, top.index - 15), top.index)
+      const tagVerb = /(?:说|道|问|答|喊|叫|笑|叹|喝|开口|回答|解释|补充|低语|嘀咕|吼|嚷|沉声|冷声|轻声|低声|淡淡|缓缓)/
+      const taggedAfter = /^[，,]?\s*[^\n。！？]{0,6}?(?:说|道|问|答|喊|叫|笑|叹|喝|开口|回答|解释|补充|低语|嘀咕|吼|嚷|沉声|冷声|轻声|低声|淡淡|缓缓)/.test(after)
+      const taggedBefore = /(?:说|道|问|答|喊|叫|笑|叹|喝|开口|回答|解释|补充|低语|嘀咕|吼|嚷|沉声|冷声|轻声|低声|淡淡|缓缓)[^。！？\n]{0,4}[：:]\s*$/.test(before)
+      const body = inner.replace(/\s+/gu, '')
+      segments.push({
+        start: top.index,
+        end: index + 1,
+        length: index + 1 - top.index,
+        matched: text.slice(top.index, index + 1),
+        innerLength: toneCharLength(body),
+        tagged: taggedAfter || taggedBefore || tagVerb.test(after.slice(0, 4)),
+        endsWithPeriod: /。[”」』]?$/.test(inner.trim()),
+      })
+    }
+  }
+  return segments
+}
+
+function medianNumber(values) {
+  if (values.length === 0) return 0
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = sorted.length >> 1
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
+}
+
+function toneTidyDialogueFinalize({ hits, count, threshold }) {
+  if (count < threshold.minCount) return null
+  const lengths = hits.map(hit => hit.innerLength)
+  const median = medianNumber(lengths)
+  const spread = Math.max(4, median * 0.3)
+  const uniformRatio = lengths.filter(length => Math.abs(length - median) <= spread).length / count
+  const taggedRatio = hits.filter(hit => hit.tagged).length / count
+  const periodRatio = hits.filter(hit => hit.endsWithPeriod).length / count
+  if (uniformRatio < 0.88 || !(taggedRatio >= 0.85 || periodRatio >= 0.9)) return null
+  return {
+    severity: 'low',
+    message: `对白共 ${count} 段，长度高度集中在 ${Math.round(median)} 字附近${taggedRatio >= 0.85 ? '，且多数紧跟提示语' : ''}，可能显得过于工整机械（低置信提醒，仅供人工判断）。`,
+    threshold: threshold.minCount,
+  }
+}
+
+function toneIntensifierFinalize({ layout, count, threshold }) {
+  const density = layout.nonSpaceChars > 0 ? round2((count / layout.nonSpaceChars) * 1000) : 0
+  if (count < threshold.minCount || density < threshold.minDensity) return null
+  return {
+    severity: count >= threshold.minCount * 2 && density >= threshold.minDensity * 2 ? 'medium' : 'low',
+    message: `程度副词/修饰词共出现 ${count} 次（约 ${density} 次/千字），达到“至少 ${threshold.minCount} 次且至少 ${threshold.minDensity} 次/千字”的聚集阈值，可能显得修饰过度。`,
+    threshold: threshold.minCount,
+  }
+}
+
+const RULE_SPECS = [
+  {
+    id: 'meta-writing-instruction',
+    category: 'meta',
+    title: '正文混入写作提示或模型元说明',
+    kind: 'hard_error',
+    severity: 'blocker',
+    suggestion: '删除所有写作说明、skill 声明、模型口吻和“以下是正文”之类的过程文字，只保留小说正文。',
+    threshold: null,
+    collect: layout => findRegexToneHits(layout.text, TONE_META_PATTERNS),
+    reason: '命中模型元说明或写作提示，不属于小说正文。',
+    message: (count, threshold, hits) => `正文中出现 ${count} 处写作提示或模型元说明（如“${previewText(hits[0]?.matched || '', 16)}”），属于明确不应进入正文的过程文字。`,
+  },
+  {
+    id: 'unclosed-quote',
+    category: 'format',
+    title: '引号未闭合或多余',
+    kind: 'hard_error',
+    severity: 'high',
+    suggestion: '逐处核对引号：补上缺失的闭合引号，删除多余的闭合引号；如需跨段引用，请统一体例。',
+    threshold: null,
+    collect: collectUnbalancedQuotes,
+    finalize: ({ layout, hits, count }) => {
+      const globalUnbalanced = QUOTE_TYPE_PAIRS.some(([open, close]) => {
+        const opens = layout.text.split(open).length - 1
+        const closes = layout.text.split(close).length - 1
+        return opens !== closes
+      })
+      return {
+        severity: globalUnbalanced ? 'high' : 'medium',
+        message: `发现 ${count} 处引号开合不配对${globalUnbalanced ? '，全文引号总数不平衡，疑似漏写或错用引号' : '（全文引号总数平衡，可能存在跨段引号或段内未闭合）'}。`,
+      }
+    },
+  },
+  {
+    id: 'replacement-garbled',
+    category: 'format',
+    title: '疑似乱码或替换字符',
+    kind: 'hard_error',
+    severity: 'high',
+    suggestion: '检查该处原始文本的编码与复制来源，替换为正确的汉字；不要带着替换字符（）或乱码发布。',
+    threshold: null,
+    collect: layout => findRegexToneHits(layout.text, TONE_GARBLED_PATTERNS),
+    reason: '命中替换字符（）或典型编码乱码序列。',
+    message: count => `发现 ${count} 处疑似乱码或替换字符（如 、锟斤拷等），属于明确的文本损坏。`,
+  },
+  {
+    id: 'dangling-paragraph-ending',
+    category: 'format',
+    title: '段末悬空标点或连接词',
+    kind: 'hard_error',
+    severity: 'medium',
+    suggestion: '检查段尾：补全被截断的句子，或把悬空的逗号/顿号/连接词改为句末标点并与下一段合并。',
+    threshold: null,
+    collect: collectDanglingParagraphEndings,
+    message: count => `有 ${count} 个段落以逗号、顿号等标点或悬空连接词结尾，疑似句子被截断或误分段。`,
+  },
+  {
+    id: 'duplicate-paragraph',
+    category: 'format',
+    title: '整段文字重复',
+    kind: 'hard_error',
+    severity: 'medium',
+    suggestion: '确认是否为误复制；除非是有意的复沓结构，否则删除重复段落，只保留一处。',
+    threshold: { default: 2, min: 2, max: 2 },
+    collect: collectDuplicateParagraphs,
+    finalize: ({ hits, count }) => {
+      if (count < 2) return null
+      const strong = hits.some(hit => hit.adjacent || hit.duplicateCount >= 3)
+      return {
+        severity: strong ? 'high' : 'medium',
+        message: `有 ${count} 个段落整段重复（每段超过 20 字）${strong ? '，其中存在相邻重复或三次以上重复' : ''}，可能是复制粘贴或生成残留。`,
+        threshold: 2,
+      }
+    },
+  },
+  {
+    id: 'truncated-ending',
+    category: 'format',
+    title: '正文结尾疑似截断',
+    kind: 'hard_error',
+    severity: 'medium',
+    suggestion: '确认正文是否完整：最后一段应以句末标点或闭合引号收束；若为节选，请忽略本提示。',
+    threshold: null,
+    collect: collectTruncatedEnding,
+    message: () => '正文最后一段没有以句末标点或闭合引号结束，疑似在句子中间被截断。',
+  },
+  {
+    id: 'cliche-lexicon',
+    category: 'diction',
+    title: '高频套话与陈词表达',
+    kind: 'style_signal',
+    severity: 'low',
+    suggestion: '把套话换成具体的动作、物件、感官细节或只属于这个人物的说法；保留少数真正服务语境的即可。',
+    threshold: { default: 4, min: 2, max: 40 },
+    collect: layout => findLiteralToneHits(layout.text, TONE_CLICHE_PHRASES),
+    finalize: ({ count, threshold, hits }) => {
+      if (count < threshold.minCount) return null
+      const distinct = [...new Set(hits.map(hit => hit.matched))]
+      return {
+        severity: styleSeverityFor(count, threshold),
+        message: `检测到套话/陈词表达共 ${count} 次（阈值 ${threshold.minCount} 次），涉及 ${distinct.length} 种，如“${distinct.slice(0, 5).join('”“')}”。这是风格线索，不是 AI 判定。`,
+        threshold: threshold.minCount,
+      }
+    },
+  },
+  {
+    id: 'intensifier-cluster',
+    category: 'diction',
+    title: '程度副词与修饰词聚集',
+    kind: 'style_signal',
+    severity: 'low',
+    suggestion: '删去可省的“非常、仿佛、似乎、微微、缓缓”等修饰，让动词和名词承担力度。',
+    threshold: { default: 8, min: 4, max: 100, densityDefault: 15, densityMin: 5, densityMax: 80 },
+    collect: layout => findLiteralToneHits(layout.text, TONE_INTENSIFIER_PHRASES),
+    finalize: toneIntensifierFinalize,
+  },
+  {
+    id: 'body-reaction-emotion',
+    category: 'emotion',
+    title: '用身体反应套语写情绪',
+    kind: 'style_signal',
+    severity: 'low',
+    suggestion: '少用“心头一紧/呼吸一滞/瞳孔骤缩”这类身体反应套语；改写为具体动作、选择、停顿或对白，让情绪从情境里长出来。',
+    threshold: { default: 3, min: 2, max: 30 },
+    collect: layout => findLiteralToneHits(layout.text, TONE_BODY_REACTION_PHRASES),
+    finalize: ({ count, threshold, hits }) => {
+      if (count < threshold.minCount) return null
+      const distinct = [...new Set(hits.map(hit => hit.matched))]
+      return {
+        severity: styleSeverityFor(count, threshold),
+        message: `用身体反应写情绪的表达共出现 ${count} 次（阈值 ${threshold.minCount} 次），如“${distinct.slice(0, 5).join('”“')}”；可能显得模式化。`,
+        threshold: threshold.minCount,
+      }
+    },
+  },
+  {
+    id: 'summary-elevation',
+    category: 'ending',
+    title: '总结升华句',
+    kind: 'style_signal',
+    severity: 'low',
+    suggestion: '把“这一刻他终于明白/或许这就是……”式总结还给场景：删掉点题句，或改成一个具体动作、物件或留白。',
+    threshold: { default: 2, min: 2, max: 10 },
+    collect: layout => findRegexToneHits(layout.text, TONE_SUMMARY_PATTERNS),
+    finalize: ({ count, threshold }) => (count < threshold.minCount ? null : {
+      severity: styleSeverityFor(count, threshold),
+      message: `检测到“总结/升华”式句子 ${count} 处（阈值 ${threshold.minCount} 处），可能替读者把意义说尽；请结合作品语气判断。`,
+      threshold: threshold.minCount,
+    }),
+  },
+  {
+    id: 'mechanical-contrast',
+    category: 'syntax',
+    title: '机械化转折句式',
+    kind: 'style_signal',
+    severity: 'low',
+    suggestion: '“不是……而是……/并非……而是……”连续出现会显得像模板；可直接陈述，或换用更自然的口语与动作转折。',
+    threshold: { default: 3, min: 2, max: 20 },
+    collect: layout => findRegexToneHits(layout.text, TONE_CONTRAST_PATTERNS),
+    finalize: ({ count, threshold }) => (count < threshold.minCount ? null : {
+      severity: styleSeverityFor(count, threshold),
+      message: `“不是……而是……”等对比转折句式出现 ${count} 次（阈值 ${threshold.minCount} 次），可能形成模板化节奏。`,
+      threshold: threshold.minCount,
+    }),
+  },
+  {
+    id: 'mechanical-parallelism',
+    category: 'syntax',
+    title: '机械化排比句式',
+    kind: 'style_signal',
+    severity: 'low',
+    suggestion: '“一边……一边……/既……又……/有的……有的……”不必反复成对出现；保留最有必要的一处排比，其余改成具体动作。',
+    threshold: { default: 3, min: 2, max: 20 },
+    collect: layout => findRegexToneHits(layout.text, TONE_PARALLEL_PATTERNS),
+    finalize: ({ count, threshold }) => (count < threshold.minCount ? null : {
+      severity: styleSeverityFor(count, threshold),
+      message: `“一边……一边……/既……又……”等整齐排比句式出现 ${count} 次（阈值 ${threshold.minCount} 次），可能显得工整机械。`,
+      threshold: threshold.minCount,
+    }),
+  },
+  {
+    id: 'formulaic-transition',
+    category: 'structure',
+    title: '公式化段落过渡',
+    kind: 'style_signal',
+    severity: 'low',
+    suggestion: '减少“与此同时/另一边/画面一转”等标签式过渡；用人物动作、时间线或场景内细节完成切换。',
+    threshold: { default: 3, min: 2, max: 20 },
+    collect: layout => {
+      const hits = []
+      for (const paragraph of layout.paragraphs) {
+        const body = layout.text.slice(paragraph.start, paragraph.end).replace(/^[“「『‘（(]+/u, '')
+        const prefix = TONE_TRANSITION_PREFIXES.find(item => body.startsWith(item))
+        if (prefix) hits.push({ start: paragraph.start, length: Math.min(paragraph.end - paragraph.start, 12), matched: layout.text.slice(paragraph.start, paragraph.start + Math.min(paragraph.end - paragraph.start, 12)), reason: `段首使用公式化过渡“${prefix}”。` })
+      }
+      return hits
+    },
+    finalize: ({ count, threshold }) => (count < threshold.minCount ? null : {
+      severity: styleSeverityFor(count, threshold),
+      message: `有 ${count} 个段落以“与此同时/另一边/画面一转”等公式化过渡开头（阈值 ${threshold.minCount} 个）。`,
+      threshold: threshold.minCount,
+    }),
+  },
+  {
+    id: 'repeated-sentence',
+    category: 'repetition',
+    title: '整句重复',
+    kind: 'style_signal',
+    severity: 'low',
+    suggestion: '确认是否为有意复沓；若不是，保留一次并改写其余重复句，避免同一句在多处原样出现。',
+    threshold: { default: 3, min: 2, max: 20 },
+    collect: collectRepeatedSentenceGroup,
+    finalize: ({ count, threshold, hits }) => (count < threshold.minCount ? null : {
+      severity: styleSeverityFor(count, threshold),
+      message: `同一句话在正文中原样重复 ${count} 次（阈值 ${threshold.minCount} 次）：“${previewText(hits[0]?.matched || '', 20)}”。`,
+      threshold: threshold.minCount,
+    }),
+  },
+  {
+    id: 'repeated-sentence-opening',
+    category: 'repetition',
+    title: '句首结构重复',
+    kind: 'style_signal',
+    severity: 'low',
+    suggestion: '连续多句用同一开头会形成机械节奏；可调整主语、语序或直接合并句子。',
+    threshold: { default: 5, min: 3, max: 30 },
+    collect: collectRepeatedSentenceOpeningGroup,
+    finalize: ({ count, threshold, hits }) => (count < threshold.minCount ? null : {
+      severity: styleSeverityFor(count, threshold),
+      message: `有 ${count} 个句子以同样的“${previewText(hits[0]?.groupKey || '', 8)}”开头（阈值 ${threshold.minCount} 个），可能造成句式重复。`,
+      threshold: threshold.minCount,
+    }),
+  },
+  {
+    id: 'repeated-paragraph-start',
+    category: 'repetition',
+    title: '段首重复',
+    kind: 'style_signal',
+    severity: 'low',
+    suggestion: '检查是否连续多段用同一起笔方式；可换用动作、对白或环境细节开场。',
+    threshold: { default: 3, min: 2, max: 20 },
+    collect: collectRepeatedParagraphStartGroup,
+    finalize: ({ count, threshold, hits }) => (count < threshold.minCount ? null : {
+      severity: styleSeverityFor(count, threshold),
+      message: `有 ${count} 个段落以“${previewText(hits[0]?.groupKey || '', 8)}”开头（阈值 ${threshold.minCount} 个），段首起笔方式重复。`,
+      threshold: threshold.minCount,
+    }),
+  },
+  {
+    id: 'tidy-dialogue',
+    category: 'dialogue',
+    title: '对白过于工整（低置信提醒）',
+    kind: 'advisory',
+    severity: 'low',
+    suggestion: '这只是低置信线索：可让人物对白长短错落，偶尔打断、答非所问或用动作代替提示语；若此处正是刻意整饬的风格，请保留。',
+    threshold: { default: 6, min: 4, max: 40 },
+    collect: collectDialogueSegments,
+    finalize: toneTidyDialogueFinalize,
+  },
+]
+
+const RULE_BY_ID = new Map(RULE_SPECS.map(rule => [rule.id, rule]))
+const BUILTIN_RULE_IDS = RULE_SPECS.map(rule => rule.id)
+
+/**
+ * Transparent genre presets. They ONLY nudge style-signal thresholds; hard
+ * errors are never relaxed, and no genre turns a trope into a hard rule.
+ */
+export const GENRE_PROFILES = Object.freeze({
+  '古言': { key: '古言', description: '古代言情/古装', thresholds: { 'cliche-lexicon': 5, 'body-reaction-emotion': 4, 'summary-elevation': 3, 'tidy-dialogue': 8, 'mechanical-contrast': 4 } },
+  '现言': { key: '现言', description: '现代言情', thresholds: { 'cliche-lexicon': 4, 'body-reaction-emotion': 4, 'tidy-dialogue': 6 } },
+  '玄幻': { key: '玄幻', description: '玄幻/升级流', thresholds: { 'cliche-lexicon': 5, 'body-reaction-emotion': 5, 'mechanical-contrast': 4, 'repeated-sentence-opening': 6 } },
+  '仙侠': { key: '仙侠', description: '仙侠/修真', thresholds: { 'cliche-lexicon': 6, 'body-reaction-emotion': 4, 'summary-elevation': 3, 'mechanical-contrast': 4, 'formulaic-transition': 4 } },
+  '悬疑': { key: '悬疑', description: '悬疑/推理/惊悚', thresholds: { 'cliche-lexicon': 4, 'body-reaction-emotion': 4, 'summary-elevation': 4, 'tidy-dialogue': 6 } },
+  '都市': { key: '都市', description: '都市/职场', thresholds: { 'cliche-lexicon': 4, 'tidy-dialogue': 6 } },
+  '科幻': { key: '科幻', description: '科幻', thresholds: { 'cliche-lexicon': 4, 'body-reaction-emotion': 4, 'summary-elevation': 3, 'tidy-dialogue': 8 } },
+  '历史': { key: '历史', description: '历史/架空历史', thresholds: { 'cliche-lexicon': 6, 'summary-elevation': 3, 'tidy-dialogue': 8 } },
+})
+
+const GENRE_PROFILE_KEYS = Object.keys(GENRE_PROFILES).sort((a, b) => b.length - a.length)
+const GENRE_ALIASES = Object.freeze({
+  '古代言情': '古言', '古装': '古言', '现代言情': '现言', '言情': '现言', '推理': '悬疑', '惊悚': '悬疑',
+  '修真': '仙侠', '修仙': '仙侠', '都市言情': '都市', '科幻末世': '科幻', '历史架空': '历史',
+})
+
+function resolveGenreProfile(genre) {
+  const normalized = toText(genre).trim().replace(/\s+/gu, '')
+  if (normalized === '') return null
+  if (GENRE_PROFILES[normalized]) return GENRE_PROFILES[normalized]
+  if (GENRE_ALIASES[normalized]) return GENRE_PROFILES[GENRE_ALIASES[normalized]]
+  for (const key of GENRE_PROFILE_KEYS) if (normalized.includes(key)) return GENRE_PROFILES[key]
+  for (const [alias, key] of Object.entries(GENRE_ALIASES)) if (normalized.includes(alias)) return GENRE_PROFILES[key]
+  return null
+}
+
+function resolveRuleThreshold(rule, raw) {
+  const spec = rule.threshold
+  if (!spec) return { minCount: 1 }
+  const source = isRecord(raw) ? raw : { minCount: raw }
+  const minCount = clampInteger(source.minCount, spec.default, spec.min, spec.max)
+  const out = { minCount }
+  if (spec.densityDefault !== undefined) {
+    const density = Math.min(spec.densityMax, Math.max(spec.densityMin, toFiniteNumber(source.minDensity, spec.densityDefault)))
+    out.minDensity = round2(density)
+  }
+  return out
+}
+
+/** Normalize detector options shared by detectAiTone and saved project settings. */
+export function normalizeDetectorOptions(options = {}) {
+  const source = isRecord(options) ? options : {}
+  const warnings = []
+  const genre = toText(source.genre).trim().slice(0, 40)
+  const genreProfile = resolveGenreProfile(genre)
+  const { rules: customRules, rejected: rejectedCustomRules } = normalizeCustomToneRules(source.customRules)
+  const allIds = new Set([...BUILTIN_RULE_IDS, ...customRules.map(rule => rule.id)])
+  const thresholds = {}
+  if (isRecord(source.thresholds)) {
+    const entries = Object.entries(source.thresholds)
+    if (entries.length > AI_TONE_LIMITS.maxThresholdEntries) warnings.push(`阈值条目超过 ${AI_TONE_LIMITS.maxThresholdEntries} 条，只采用前 ${AI_TONE_LIMITS.maxThresholdEntries} 条。`)
+    for (const [rawKey, rawValue] of entries.slice(0, AI_TONE_LIMITS.maxThresholdEntries)) {
+      const id = toText(rawKey).trim()
+      if (!allIds.has(id)) { warnings.push(`未知规则阈值已忽略：${id || '(空)'}`); continue }
+      if (isRecord(rawValue)) {
+        const next = {}
+        if (rawValue.minCount !== undefined) {
+          const value = toFiniteNumber(rawValue.minCount, NaN)
+          if (Number.isFinite(value)) next.minCount = value
+        }
+        if (rawValue.minDensity !== undefined) {
+          const value = toFiniteNumber(rawValue.minDensity, NaN)
+          if (Number.isFinite(value)) next.minDensity = value
+        }
+        if (Object.keys(next).length > 0) thresholds[id] = next
+      } else {
+        const value = toFiniteNumber(rawValue, NaN)
+        if (Number.isFinite(value)) thresholds[id] = value
+      }
+    }
+  }
+  if (genreProfile) {
+    for (const [id, value] of Object.entries(genreProfile.thresholds)) {
+      if (!allIds.has(id)) continue
+      if (thresholds[id] === undefined) thresholds[id] = value
+    }
+  }
+  const disabledRules = []
+  if (Array.isArray(source.disabledRules)) {
+    if (source.disabledRules.length > AI_TONE_LIMITS.maxDisabledRules) warnings.push(`禁用规则超过 ${AI_TONE_LIMITS.maxDisabledRules} 条，只采用前 ${AI_TONE_LIMITS.maxDisabledRules} 条。`)
+    for (const item of source.disabledRules.slice(0, AI_TONE_LIMITS.maxDisabledRules)) {
+      const id = toText(item).trim()
+      if (!id) continue
+      if (!allIds.has(id)) { warnings.push(`未知规则已忽略：${id}`); continue }
+      if (!disabledRules.includes(id)) disabledRules.push(id)
+    }
+  }
+  const effectiveThresholds = {}
+  for (const rule of RULE_SPECS) {
+    if (rule.threshold) effectiveThresholds[rule.id] = resolveRuleThreshold(rule, thresholds[rule.id])
+  }
+  for (const customRule of customRules) {
+    effectiveThresholds[customRule.id] = resolveRuleThreshold({ threshold: { default: customRule.threshold, min: 2, max: 50 } }, thresholds[customRule.id])
+  }
+  return {
+    genre,
+    profileKey: genreProfile ? genreProfile.key : '',
+    thresholds,
+    effectiveThresholds,
+    disabledRules,
+    exceptions: normalizeToneExceptions(source.exceptions),
+    customRules,
+    rejectedCustomRules,
+    warnings,
+  }
+}
+
+function evaluateToneRule(rule, layout, config) {
+  let hits
+  try { hits = normalizeToneHits(rule.collect(layout) || []) } catch { return null }
+  hits = hits.filter(hit => !isToneHitExcepted(rule.id, hit, config.exceptions))
+  if (hits.length === 0) return null
+  const threshold = rule.kind === 'hard_error' && rule.threshold
+    ? { minCount: rule.threshold.default, ...(rule.threshold.densityDefault !== undefined ? { minDensity: rule.threshold.densityDefault } : {}) }
+    : resolveRuleThreshold(rule, config.thresholds[rule.id])
+  const count = hits.length
+  let result
+  if (rule.finalize) {
+    try { result = rule.finalize({ layout, rule, hits, count, threshold, config }) } catch { result = null }
+    if (!result) return null
+  } else {
+    if (rule.threshold && count < threshold.minCount) return null
+    result = {}
+  }
+  const severity = result.severity || rule.severity
+  const message = result.message || rule.message(count, threshold, hits)
+  const thresholdValue = result.threshold ?? (rule.threshold ? threshold.minCount : 1)
+  const reason = result.reason || rule.reason || '命中检测规则。'
+  const locations = hits.slice(0, 50).map(hit => makeToneLocation(layout, hit, hit.reason || (typeof reason === 'function' ? reason(hit) : reason)))
+  return {
+    ruleId: rule.id,
+    category: rule.category,
+    title: rule.title,
+    severity,
+    kind: rule.kind,
+    message,
+    suggestion: rule.suggestion,
+    count,
+    threshold: thresholdValue,
+    locations,
+  }
+}
+
+function customRuleAsSpec(rule) {
+  return {
+    id: rule.id,
+    category: rule.category,
+    title: rule.label,
+    kind: 'style_signal',
+    severity: rule.severity,
+    suggestion: rule.suggestion,
+    threshold: { default: rule.threshold, min: 2, max: 50 },
+    collect: layout => collectCustomRuleHits(layout, rule),
+    reason: '命中自定义检测规则。',
+    message: (count, threshold) => `自定义规则“${rule.label}”命中 ${count} 次（阈值 ${threshold.minCount} 次）。`,
+  }
+}
+
+/**
+ * Local deterministic "AI-tone / polish" scan. Never calls a model and never
+ * estimates authorship; style findings are thresholded hints only.
+ *
+ * options:
+ *   genre?: string
+ *   thresholds?: { [ruleId]: number | { minCount?: number, minDensity?: number } }
+ *       (number = minimum hit count; minDensity is hits per 1000 non-space chars)
+ *   disabledRules?: string[]
+ *   exceptions?: [{ ruleId?: string, phrases: string[] }]
+ *   customRules?: [{ id?, label?, patterns: (string|object)[], threshold?, suggestion?, severity?, category? }]
+ *       Plain string patterns are literal; prefix "re:"/"regex:" or pass
+ *       { type:'regex', source, flags } for a statically screened regex.
+ */
+import { runRenweiDeai } from './renwei-adapter.js'
+
+export function detectAiTone(text, options = {}) {
+  const input = toText(text)
+  const config = normalizeDetectorOptions(options)
+  const layout = buildToneLayout(input)
+  const findings = []
+  if (layout.paragraphs.length > 0) {
+    for (const rule of RULE_SPECS) {
+      if (config.disabledRules.includes(rule.id)) continue
+      const finding = evaluateToneRule(rule, layout, config)
+      if (finding) findings.push(finding)
+    }
+    for (const customRule of config.customRules) {
+      if (config.disabledRules.includes(customRule.id)) continue
+      const finding = evaluateToneRule(customRuleAsSpec(customRule), layout, config)
+      if (finding) findings.push(finding)
+    }
+  }
+  findings.sort((a, b) => (TONE_SEVERITY_RANK[b.severity] - TONE_SEVERITY_RANK[a.severity])
+    || ((a.locations[0]?.index ?? 0) - (b.locations[0]?.index ?? 0))
+    || (a.ruleId < b.ruleId ? -1 : a.ruleId > b.ruleId ? 1 : 0))
+  const hardErrorCount = findings.filter(finding => finding.kind === 'hard_error').length
+  const styleFindingCount = findings.length - hardErrorCount
+  let highestSeverity = 'none'
+  for (const finding of findings) {
+    if (highestSeverity === 'none' || TONE_SEVERITY_RANK[finding.severity] > TONE_SEVERITY_RANK[highestSeverity]) highestSeverity = finding.severity
+  }
+  // Direct adaptation of Renwei's local rule engine (fixed upstream commit,
+  // MIT). Per the project's adoption boundary, hits are supplementary evidence
+  // only: low hits never become an AI-tone verdict, and upstream index/grade are
+  // intentionally not read. They are kept out of the gate's findings/score.
+  let renwei = null
+  try {
+    const upstream = runRenweiDeai(input, { genre: config.genre || '' })
+    if (upstream.available) {
+      const renweiFindings = []
+      for (const hit of upstream.findings || []) {
+        const excess = Number(hit?.raw?.rule?.excess || 0)
+        if (!(excess > 0)) continue
+        const offset = Number.isFinite(hit.offset) ? Math.max(0, hit.offset) : null
+        const paragraph = offset === null ? 1 : input.slice(0, offset).split(/\r\n?|\n/u).length
+        renweiFindings.push({
+          ruleId: `renwei:${hit.ruleId}`, category: hit.scope === 'dialogue' ? '对白' : '上游规则',
+          title: hit.title || hit.ruleId, severity: 'low', kind: 'advisory',
+          message: `上游规则命中${hit.raw?.rule?.excess !== undefined ? `（超出允许量 ${hit.raw.rule.excess}）` : ''}；仅作局部线索，不等于 AI 生成结论。`,
+          suggestion: hit.suggestion || '', count: Number(hit.count) || 1, threshold: Number(hit.raw?.rule?.allowed ?? 0) + 1,
+          locations: [{ paragraph, index: offset ?? 0, length: String(hit.quote || '').length, quote: String(hit.quote || ''), reason: 'Renwei 固定版本规则命中（excess > 0）' }],
+        })
+      }
+      renwei = {
+        available: true, source: 'MAXCUK/renwei@476dc23138bee549df2fac3f76484552b59a8e57',
+        rulesVersion: upstream.rulesVersion ?? null,
+        findings: renweiFindings.slice(0, 40), omitted: Math.max(0, renweiFindings.length - 40),
+        rawCounts: upstream.rawCounts, notes: upstream.notes || [],
+      }
+    } else {
+      renwei = { available: false, findings: [], notes: upstream.notes || [] }
+    }
+  } catch (error) {
+    renwei = { available: false, findings: [], notes: [`上游规则适配层不可用：${error instanceof Error ? error.message : String(error)}`] }
+  }
+  return {
+    formatVersion: 1,
+    method: AI_TONE_METHOD,
+    chars: toneCharLength(input),
+    summary: { totalFindings: findings.length, hardErrorCount, styleFindingCount, highestSeverity },
+    findings,
+    renwei,
+    rulesUsed: [...new Set(findings.map(finding => finding.ruleId))].sort(),
+    disclaimer: AI_TONE_DISCLAIMER,
+  }
+}
+
+/**
+ * Objective hard errors that are strong enough for a review/quality gate
+ * (kind === 'hard_error' and severity blocker/high). Style findings are never
+ * returned here.
+ */
+export function extractHardErrorFindings(detection) {
+  const findings = Array.isArray(detection?.findings) ? detection.findings : []
+  return findings.filter(finding => finding && finding.kind === 'hard_error' && (finding.severity === 'blocker' || finding.severity === 'high'))
 }

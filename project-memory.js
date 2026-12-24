@@ -467,7 +467,7 @@ export async function saveMemorySummary(workspace, projectRef, input = {}) {
   }, { kind: 'save-memory-summary' })
 }
 
-export async function getMemory(workspace, projectRef) {
+export async function getMemory(workspace, projectRef, options = {}) {
   return withProjectRead(workspace, projectRef, async (session, meta) => {
     const bookRaw = (await session.read('04_state/memory/book_summary.md')) || ''
     const book = parseMarkdownSections(bookRaw)
@@ -475,12 +475,16 @@ export async function getMemory(workspace, projectRef) {
     const foreshadowing = csvRows((await session.read('04_state/foreshadowing.csv')) || '', FORESHADOW_HEADERS)
     const currentChapter = currentWrittenChapter(progress)
     const proposals = []
-    for (const entry of await session.list('.novel/proposals')) {
-      if (!entry.isFile || !entry.name.endsWith('.json')) continue
-      try {
-        const value = JSON.parse((await session.read(`.novel/proposals/${entry.name}`)) || '{}')
-        if (value && value.type === 'chapter-memory') proposals.push({ ...value, fileName: entry.name })
-      } catch {}
+    // Writing context needs the confirmed ledger, never every historical review
+    // report or pending proposal. Full memory reads keep the existing contract.
+    if (options?.contextOnly !== true) {
+      for (const entry of await session.list('.novel/proposals')) {
+        if (!entry.isFile || !entry.name.endsWith('.json')) continue
+        try {
+          const value = JSON.parse((await session.read(`.novel/proposals/${entry.name}`)) || '{}')
+          if (value && value.type === 'chapter-memory') proposals.push({ ...value, fileName: entry.name })
+        } catch {}
+      }
     }
     return {
       projectId: meta.id,
@@ -489,7 +493,7 @@ export async function getMemory(workspace, projectRef) {
       volumeSummaries: csvRows((await session.read('04_state/memory/volume_summaries.csv')) || '', VOLUME_SUMMARY_HEADERS),
       chapterSummaries: csvRows((await session.read('04_state/memory/chapter_summaries.csv')) || '', CHAPTER_SUMMARY_HEADERS),
       characterStates: parseStates((await session.read('04_state/characters_state.md')) || ''),
-      stateHistory: csvRows((await session.read('04_state/character_state_history.csv')) || '', HISTORY_HEADERS),
+      stateHistory: options?.contextOnly === true ? [] : csvRows((await session.read('04_state/character_state_history.csv')) || '', HISTORY_HEADERS),
       foreshadowing,
       foreshadowingWarnings: foreshadowWarnings(foreshadowing, currentChapter),
       timeline: parseTimeline((await session.read('04_state/timeline.md')) || ''),
@@ -545,6 +549,19 @@ export async function proposeChapterMemory(workspace, projectRef, input = {}) {
       const row = progress.find(item => item.id === chapter)
       if (!row || row.status !== '已定稿' || row.accepted_version !== String(input.sourceVersion)) {
         throw new LibraryError('chapter-not-accepted', '候选记忆只能基于当前作者验收定稿的最终正文生成。')
+      }
+      // A crash between creating the candidate and updating its background job
+      // must not cause a second model call or duplicate candidate for the same
+      // accepted run/version. An author-rejected candidate does not block a retry.
+      if (input.sourceRunId) {
+        for (const entry of await session.list('.novel/proposals')) {
+          if (!entry.isFile || !entry.name.endsWith('.json')) continue
+          let existing
+          try { existing = JSON.parse((await session.read(`.novel/proposals/${entry.name}`)) || '{}') } catch { continue }
+          if (existing && existing.sourceRunId === proposal.sourceRunId && existing.sourceVersion === proposal.sourceVersion && existing.status !== 'rejected') {
+            return { ...existing, fileName: `.novel/proposals/${entry.name}`, existing: true }
+          }
+        }
       }
     }
     const fileName = `.novel/proposals/memory-${chapter}-${proposal.id}.json`

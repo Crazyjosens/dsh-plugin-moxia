@@ -57,7 +57,11 @@
     "workbench-core.js",
     "audit-core.js",
     "model-bridge.js",
+    "context-cache.js",
     "analytics-core.js",
+    "style-core.js",
+    "renwei-adapter.js",
+    "vendor/renwei/**",
     "export-core.js",
     "doc.js",
     "sync-doc.mjs",
@@ -81,6 +85,8 @@
     "test:safety": "node --test test/safety.test.mjs",
     "test:project": "node --test test/project.test.mjs",
     "test:workbench": "node --test test/workbench.test.mjs",
+    "test:style": "node --test test/style.test.mjs",
+    "test:round4": "node --test test/workbench.test.mjs test/style.test.mjs test/renwei-adapter.test.mjs test/round4-integration.test.mjs",
     "build:pinyin": "node scripts/build-pinyin-data.mjs"
   },
   "dsh": {
