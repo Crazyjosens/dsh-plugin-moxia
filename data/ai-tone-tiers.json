@@ -1,0 +1,196 @@
+{
+  "version": 1,
+  "title": "墨匣本地分级表达线索规则表（自建）",
+  "note": "墨匣自建的启发式规则数据，只作 advisory 表达线索：不判断作者身份、不给出 AI 指数、不单独拦截门禁。作者可增删 rules；每条规则含 id、tier、title、category、severity、suggestion。T1 用 patterns（正则源码字符串，默认 u+g 标志）单处命中即提示；T2 用 patterns + paragraphMin（同段达到次数才提示）；T3 用 metric 指标（le-density / paragraph-uniformity / period-run / basic-word-density）在全文比例或连续性超标时才提示。scope=any|narration（narration 会跳过引号内对白）。",
+  "tiers": {
+    "T1": {
+      "label": "出现即换",
+      "description": "最毒句式：单处命中即提示替换或白描，仍是建议不是硬错；有节奏功能时可保留。"
+    },
+    "T2": {
+      "label": "同段聚集",
+      "description": "同一段内重复出现才提示，单次出现不处理。"
+    },
+    "T3": {
+      "label": "全文密度",
+      "description": "全文比例或连续性超标才提示，只标出供作者判断。"
+    }
+  },
+  "rules": [
+    {
+      "id": "tone-t1-flip",
+      "tier": "T1",
+      "category": "句式",
+      "title": "不是A而是B（含变形外衣）",
+      "severity": "medium",
+      "scope": "narration",
+      "suggestion": "禁的是先否后肯的修辞动作，不是字面。直接写 B，依据放旁边；若情节真的走过从误解到修正，可保留一次自我修正，但不要套外衣。",
+      "patterns": [
+        "不是[^，。！？；\\n]{1,24}[，,]\\s*(?:而|只|反倒|反而)?是",
+        "并非[^，。！？；\\n]{1,24}[，,]\\s*(?:而|只)?是",
+        "不在于[^，。！？；\\n]{1,24}[，,]\\s*(?:而)?在于",
+        "与其说[^。！？\\n]{1,24}[，,]\\s*(?:倒不如说|不如说|还不如说|毋宁说)",
+        "看似[^，。！？；\\n]{1,24}[，,]\\s*(?:实则|其实|实际上)",
+        "(?:你以为|我一直以为|一直以为|本以为|原以为)[^，。！？；\\n]{1,24}[，,]\\s*(?:其实|后来才发现|才发现|才明白|却)",
+        "不是[^。！？\\n]{1,24}[。！？]\\s*(?:而)?是",
+        "不是[^，。！？；\\n]{1,24}[，,][^，。！？；\\n]{0,12}才是",
+        "不重要[，,]\\s*(?:重要的是|关键是|要紧的是)",
+        "真正[^，。！？；\\n]{0,10}(?:从来)?(?:与|和)[^，。！？；\\n]{1,12}无关"
+      ]
+    },
+    {
+      "id": "tone-t1-carry",
+      "tier": "T1",
+      "category": "句式",
+      "title": "带着…万能状语",
+      "severity": "low",
+      "scope": "narration",
+      "suggestion": "把「带着…」拆成动作或短句；若确有节奏功能可保留。",
+      "patterns": [
+        "带着[^，。！？；\\n]{0,8}(?:一丝|一抹|几分|些许|淡淡|浓浓|复杂|难以|不易|无奈|惆怅|落寞|温柔|冷意|笑意|怒意|悲伤|忧虑|疑惑|惊讶|坚定|疲惫|试探)"
+      ]
+    },
+    {
+      "id": "tone-t1-simile",
+      "tier": "T1",
+      "category": "句式",
+      "title": "仿佛/犹如…一般",
+      "severity": "low",
+      "scope": "narration",
+      "suggestion": "删除套式比喻或改白描；确有画面作用的比喻可保留。",
+      "patterns": [
+        "(?:仿佛|犹如|宛若|恍若|好似|如同)[^。！？\\n]{1,30}(?:一般|一样|似的)"
+      ]
+    },
+    {
+      "id": "tone-t1-let",
+      "tier": "T1",
+      "category": "句式",
+      "title": "让/令/使句式",
+      "severity": "low",
+      "scope": "narration",
+      "suggestion": "删掉「让/令/使」的使役壳，让人物直接行动或直接写结果；有节奏功能时可保留。",
+      "patterns": [
+        "让(?:他|她|它|我|你|他们|她们|我们|众人|大家|人)[^，。！？；\\n]{0,12}(?:想起|感到|觉得|意识到|明白|不由|不禁|忍不住|无法|心头|心里|眼前)",
+        "令(?:人|他|她|我|你|众人|大家)[^，。！？；\\n]{0,8}(?:不寒而栗|窒息|发指|作呕|动容|震惊|叹服|刮目|生畏|难忘|心寒|心惊|神往|着迷|失望|无奈|感慨|敬畏)",
+        "使(?:他|她|它|我|你|他们|她们|我们|人)[^，。！？；\\n]{0,12}(?:感到|觉得|意识到|明白|想起|无法|不由|不禁|改变|陷入|产生)"
+      ]
+    },
+    {
+      "id": "tone-t1-when",
+      "tier": "T1",
+      "category": "句式",
+      "title": "当…时/的时候",
+      "severity": "low",
+      "scope": "narration",
+      "suggestion": "拆成独立动作句或直接写时间点；确需条件从句时可保留。",
+      "patterns": [
+        "当[^，。！？；\\n]{1,24}(?:时|的时候)[，,]?"
+      ]
+    },
+    {
+      "id": "tone-t1-cognition",
+      "tier": "T1",
+      "category": "句式",
+      "title": "认知动词前置",
+      "severity": "low",
+      "scope": "narration",
+      "suggestion": "删掉「他意识到/感到/注意到」，直接写事实或动作；关键心理节点可保留一次。",
+      "patterns": [
+        "(?:他|她|我|他们|她们|我们|众人|所有人)(?:也|都)?(?:才|突然|忽然|这才|终于|渐渐|慢慢)?(?:意识到|注意到|察觉到|感觉到|感到|明白过来|恍然大悟|这才明白)"
+      ]
+    },
+    {
+      "id": "tone-t1-meantime",
+      "tier": "T1",
+      "category": "过渡",
+      "title": "与此同时",
+      "severity": "low",
+      "scope": "any",
+      "suggestion": "直接换场景开头，不用「与此同时」报幕；确属同时发生的动作可保留。",
+      "patterns": [
+        "与此同时"
+      ]
+    },
+    {
+      "id": "tone-t2-contrast-connectors",
+      "tier": "T2",
+      "category": "过渡",
+      "title": "然而/不过/此外/另外/同时同段聚集",
+      "severity": "low",
+      "scope": "narration",
+      "paragraphMin": 2,
+      "suggestion": "同一段出现两次及以上转折/递进连接词，保留最贴切的一个，其余删除或改为具体动作衔接。",
+      "patterns": [
+        "然而",
+        "不过",
+        "此外",
+        "另外",
+        "同时"
+      ]
+    },
+    {
+      "id": "tone-t2-concessive",
+      "tier": "T2",
+      "category": "句式",
+      "title": "虽然…但是…/尽管…却…同段聚集",
+      "severity": "low",
+      "scope": "narration",
+      "paragraphMin": 2,
+      "suggestion": "同段两组及以上让步转折，只保留一组，其余直接陈述。",
+      "patterns": [
+        "虽然[^，。！？；\\n]{1,24}[，,][^，。！？；\\n]{0,20}(?:但是|可是|却|但)",
+        "尽管[^，。！？；\\n]{1,24}[，,][^，。！？；\\n]{0,20}(?:却|还是|仍然|但)"
+      ]
+    },
+    {
+      "id": "tone-t3-le-density",
+      "tier": "T3",
+      "category": "密度",
+      "title": "「了」字密度偏高",
+      "severity": "low",
+      "metric": "le-density",
+      "minPerParagraph": 2.5,
+      "minParagraphs": 3,
+      "suggestion": "平均每段「了」超过 2.5 个才提示；只标出高密度段落供作者判断，不自动删改，保留承担时态/节奏功能的「了」。"
+    },
+    {
+      "id": "tone-t3-paragraph-uniformity",
+      "tier": "T3",
+      "category": "密度",
+      "title": "段长过于均匀",
+      "severity": "low",
+      "metric": "paragraph-uniformity",
+      "runLength": 5,
+      "maxSentenceDiff": 1,
+      "minParagraphSentences": 1,
+      "suggestion": "连续 5 段句子数几乎相同，读起来像节拍器；可合并或拆开制造长短变化，对白密集处可保留。"
+    },
+    {
+      "id": "tone-t3-period-run",
+      "tier": "T3",
+      "category": "密度",
+      "title": "连续句号收尾",
+      "severity": "low",
+      "metric": "period-run",
+      "runLength": 10,
+      "suggestion": "连续 10 句以上都以句号收尾才提示；可适当用逗号、问号、省略号或短句打散，但不要机械替换。"
+    },
+    {
+      "id": "tone-t3-basic-words",
+      "tier": "T3",
+      "category": "密度",
+      "title": "基础词密度偏高",
+      "severity": "low",
+      "metric": "basic-word-density",
+      "words": [
+        "重要",
+        "关键",
+        "核心"
+      ],
+      "minCount": 4,
+      "minPer1000": 2,
+      "suggestion": "「重要/关键/核心」全文超过 3 次且密度超标才提示；换成具体描述或删除。"
+    }
+  ]
+}

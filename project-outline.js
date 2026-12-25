@@ -4,6 +4,7 @@
  * 04_state/chapter_progress.csv; 05_drafts/ch_NNN/vN.md.
  */
 import { LibraryError, isRecord } from './core.js'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   CHAPTER_STATUSES,
   ensureCsvColumns,
@@ -694,4 +695,433 @@ export async function getProjectOverview(workspace, projectRef) {
   const project = await getProject(workspace, projectRef)
   const outline = await getOutline(workspace, projectRef)
   return { project, outline }
+}
+
+// ---------------------------------------------------------------------------
+// P2-4 evidence-checked outline batch proposals.
+// Everything in this section is proposal-only: the only canonical write is
+// applyOutlineBatchItem/applyOutlineBatch, which require an explicit author
+// confirmation (owner UI RPC) and re-check the before snapshot first.
+// ---------------------------------------------------------------------------
+
+const OUTLINE_BATCH_MODES = new Set(['append', 'replace'])
+const OUTLINE_SOURCE_FILE = /^(book\.md|vol_\d+\.md|ch_\d+\.md|scenes\.csv)$/
+const OUTLINE_UNWRITTEN_STATUSES = new Set(['待规划', '待写作'])
+const OUTLINE_TERMINAL_ITEM_STATUSES = new Set(['applied', 'rejected', 'conflict'])
+const OUTLINE_BATCH_MAX_CHAPTERS = 36
+
+function hashOutlineText(value) {
+  return createHash('sha256').update(String(value ?? '')).digest('hex')
+}
+
+function normalizeOutlineText(value) {
+  return String(value ?? '').replace(/\r\n?/g, '\n')
+}
+
+function outlineChapterId(number) {
+  return `ch_${String(number).padStart(3, '0')}`
+}
+
+function normalizeOutlineChapterId(value) {
+  const match = String(value ?? '').match(/^ch_(\d+)$/)
+  return match ? outlineChapterId(Number(match[1])) : ''
+}
+
+function parseOutlineBatchRange(input = {}) {
+  const rangeInput = isRecord(input.range) ? input.range : {}
+  const rawStart = input.startChapter ?? input.start ?? rangeInput.start ?? rangeInput.startChapter ?? input.from
+  const rawEnd = input.endChapter ?? input.end ?? rangeInput.end ?? rangeInput.endChapter ?? input.to
+  const startNumber = typeof rawStart === 'number' ? Math.floor(rawStart) : chapterNumberFromId(rawStart)
+  const endNumber = typeof rawEnd === 'number' ? Math.floor(rawEnd) : chapterNumberFromId(rawEnd)
+  if (!Number.isInteger(startNumber) || !Number.isInteger(endNumber) || startNumber < 1 || endNumber < startNumber) {
+    throw new LibraryError('invalid-outline-range', '批量章纲提议需要有效的章区间（startChapter ≤ endChapter）。')
+  }
+  if (endNumber - startNumber + 1 > OUTLINE_BATCH_MAX_CHAPTERS) {
+    throw new LibraryError('invalid-outline-range', `一批章纲提议最多覆盖 ${OUTLINE_BATCH_MAX_CHAPTERS} 章。`)
+  }
+  return { start: outlineChapterId(startNumber), end: outlineChapterId(endNumber), startChapter: startNumber, endChapter: endNumber }
+}
+
+function normalizeOutlineSource(source) {
+  const src = typeof source === 'string' ? { chapter: source } : (isRecord(source) ? source : null)
+  if (!src) return null
+  let path = typeof src.path === 'string' ? src.path.trim().replace(/^\.\//, '') : ''
+  let chapter = normalizeOutlineChapterId(src.chapter)
+  if (!path && chapter) path = `03_outline/${chapter}.md`
+  if (!path && typeof src.file === 'string') path = src.file.trim()
+  if (!path && typeof src.id === 'string') {
+    const id = src.id.trim()
+    if (id === 'book') path = '03_outline/book.md'
+    else if (id === 'scenes') path = '03_outline/scenes.csv'
+    else path = `03_outline/${id}.md`
+  }
+  if (!path) return null
+  path = path.replace(/\\/g, '/')
+  if (!path.startsWith('03_outline/')) path = `03_outline/${path}`
+  const name = path.slice('03_outline/'.length)
+  if (!OUTLINE_SOURCE_FILE.test(name)) return null
+  return { path: `03_outline/${name}`, chapter: /^ch_\d+\.md$/.test(name) ? name.slice(0, -3) : null }
+}
+
+function outlineSnapshot(currentText) {
+  const exists = currentText !== null && currentText !== undefined
+  const text = exists ? normalizeOutlineText(currentText) : ''
+  const hash = hashOutlineText(text)
+  return { exists, text, hash, revision: exists ? hash : null }
+}
+
+function outlineSnapshotMatches(before, currentText) {
+  const current = currentText === null || currentText === undefined ? null : normalizeOutlineText(currentText)
+  const exists = before?.exists === true
+  if (current === null) return !exists && (!before?.hash || before.hash === hashOutlineText(''))
+  if (!exists) return false
+  if (typeof before?.hash === 'string' && before.hash) return before.hash === hashOutlineText(current)
+  if (typeof before?.text === 'string') return normalizeOutlineText(before.text) === current
+  return false
+}
+
+function outlineInputBeforeMatches(inputBefore, currentText) {
+  if (inputBefore === undefined || inputBefore === null) return true
+  if (typeof inputBefore === 'string') {
+    const current = currentText === null ? null : normalizeOutlineText(currentText)
+    return current !== null && normalizeOutlineText(inputBefore) === current
+  }
+  if (isRecord(inputBefore)) return outlineSnapshotMatches(inputBefore, currentText)
+  return false
+}
+
+async function readOutlineChapterText(session, chapter) {
+  const raw = await session.read(`03_outline/${chapter}.md`)
+  return raw === null ? null : normalizeOutlineText(raw)
+}
+
+async function hasOutlineChapterDraft(session, chapter) {
+  const files = await session.list(`05_drafts/${chapter}`)
+  return files.some(entry => entry.isFile && /^v\d+\.md$/.test(entry.name))
+}
+
+async function readOutlineProgressRows(session) {
+  return progressFromText((await session.read('04_state/chapter_progress.csv')) || '')
+}
+
+async function outlineChapterIsPending(session, chapter, rows) {
+  if (await hasOutlineChapterDraft(session, chapter)) return false
+  const row = rows.find(item => item.id === chapter)
+  if (!row) return true
+  if (!OUTLINE_UNWRITTEN_STATUSES.has(row.status)) return false
+  return !row.current_version && !(row.actual_words > 0)
+}
+
+async function outlineChapterExists(session, chapter, rows) {
+  if ((await session.read(`03_outline/${chapter}.md`)) !== null) return true
+  if (rows.some(row => row.id === chapter)) return true
+  return hasOutlineChapterDraft(session, chapter)
+}
+
+async function readOutlineBatchProposal(session, proposalId) {
+  const id = String(proposalId || '')
+  if (!/^ob_[A-Za-z0-9_-]{6,80}$/.test(id)) throw new LibraryError('invalid-outline-batch', '批量章纲提议 ID 无效。')
+  const rel = `.novel/proposals/outline-batch-${id}.json`
+  const raw = await session.read(rel)
+  if (raw === null) throw new LibraryError('outline-batch-not-found', '找不到批量章纲提议。')
+  let proposal
+  try { proposal = JSON.parse(raw) } catch { throw new LibraryError('invalid-outline-batch', '批量章纲提议不是合法 JSON。') }
+  if (!isRecord(proposal) || proposal.type !== 'outline-batch-proposal' || proposal.id !== id) {
+    throw new LibraryError('invalid-outline-batch', '批量章纲提议格式无效。')
+  }
+  return { proposal, rel }
+}
+
+function summarizeOutlineBatchItem(item) {
+  return {
+    id: item.id, chapter: item.chapter, status: item.status, evidence: item.evidence,
+    source: item.source,
+    before: { exists: item.before?.exists === true, hash: item.before?.hash, revision: item.before?.revision },
+    afterHash: item.after?.hash, reasons: item.reasons || [],
+  }
+}
+
+function summarizeOutlineBatch(proposal) {
+  const counts = { pending: 0, accepted: 0, rejected: 0, applied: 0, conflict: 0 }
+  for (const item of proposal.items || []) counts[item.status] = (counts[item.status] || 0) + 1
+  return {
+    id: proposal.id, type: proposal.type, status: proposal.status, mode: proposal.mode,
+    batchKey: proposal.batchKey, correctionRound: proposal.correctionRound || 0,
+    correctionOf: proposal.correctionOf || null, range: proposal.range,
+    synopsis: proposal.synopsis || '', createdAt: proposal.createdAt, createdBy: proposal.createdBy,
+    itemCount: (proposal.items || []).length, counts, droppedCount: (proposal.dropped || []).length,
+  }
+}
+
+function refreshOutlineBatchStatus(proposal) {
+  const items = proposal.items || []
+  const hasOpen = items.some(item => !OUTLINE_TERMINAL_ITEM_STATUSES.has(item.status))
+  if (hasOpen) { proposal.status = 'pending'; return proposal.status }
+  const applied = items.filter(item => item.status === 'applied').length
+  if (applied > 0) proposal.status = 'applied'
+  else if (items.length > 0 && items.every(item => item.status === 'rejected')) proposal.status = 'rejected'
+  else proposal.status = 'conflict'
+  proposal.partial = applied > 0 && applied < items.length
+  proposal.closedAt = proposal.closedAt || new Date().toISOString()
+  return proposal.status
+}
+
+async function evaluateOutlineBatchItem(session, proposal, item, rows) {
+  if (item.status === 'applied') return { action: 'done', reasons: ['already_applied'] }
+  if (item.status === 'rejected') return { action: 'done', reasons: ['rejected'] }
+  if (item.status === 'conflict') return { action: 'conflict', reasons: item.reasons || ['field_modified_concurrently'] }
+  if (item.status !== 'accepted') return { action: 'pending_review', reasons: ['not_accepted'] }
+  if (proposal.status !== 'pending') return { action: 'conflict', reasons: ['proposal_closed'] }
+  if (proposal.mode === 'append' && (await outlineChapterExists(session, item.chapter, rows))) {
+    return { action: 'conflict', reasons: ['chapter_exists'] }
+  }
+  if (proposal.mode === 'replace' && !(await outlineChapterIsPending(session, item.chapter, rows))) {
+    return { action: 'conflict', reasons: ['chapter_not_pending'] }
+  }
+  const current = await readOutlineChapterText(session, item.chapter)
+  if (!outlineSnapshotMatches(item.before, current)) return { action: 'conflict', reasons: ['field_modified_concurrently'] }
+  return { action: 'apply', reasons: [] }
+}
+
+/**
+ * Create a pending outline-batch proposal from AI-supplied items.
+ * Each item is kept only when its evidence is an exact substring of the cited
+ * existing outline document, its declared source revision (if any) matches,
+ * and its optional before snapshot matches current canon. Rejected items are
+ * recorded under `dropped`; nothing under 03_outline/ is written here.
+ */
+export async function createOutlineBatchProposal(workspace, projectRef, input = {}) {
+  const proposalId = `ob_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`
+  const range = parseOutlineBatchRange(input)
+  const mode = String(input.mode || 'append')
+  if (!OUTLINE_BATCH_MODES.has(mode)) {
+    throw new LibraryError('invalid-outline-batch-mode', '批量章纲提议模式只支持 append 或 replace。')
+  }
+  const rawItems = Array.isArray(input.items) ? input.items : []
+  if (rawItems.length === 0) throw new LibraryError('outline-batch-empty', '批量章纲提议至少需要一条建议。')
+  if (rawItems.length > 200) throw new LibraryError('outline-batch-too-large', '单批章纲建议条目过多（上限 200）。')
+  return withProjectTransaction(workspace, projectRef, async session => {
+    const rows = await readOutlineProgressRows(session)
+    if (mode === 'replace') {
+      for (let number = range.startChapter; number <= range.endChapter; number++) {
+        const chapter = outlineChapterId(number)
+        if (!(await outlineChapterIsPending(session, chapter, rows))) {
+          throw new LibraryError('outline-replace-not-pending', `替换章纲批次只能覆盖尚未动笔的 pending 章节；${chapter} 已有草稿或已离开待写作状态。`)
+        }
+      }
+    }
+
+    // Setting-conflict correction lineage: at most one corrected round.
+    let correctionRound = 0
+    let correctionOf = ''
+    const correctionInput = input.correctionOf || input.correctionOfId || ''
+    if (correctionInput) {
+      const { proposal: prior } = await readOutlineBatchProposal(session, String(correctionInput))
+      if (prior.mode !== mode || prior.range?.startChapter !== range.startChapter || prior.range?.endChapter !== range.endChapter) {
+        throw new LibraryError('outline-correction-mismatch', '纠正批次必须沿用被纠正批次的模式与章区间。')
+      }
+      correctionOf = prior.id
+      correctionRound = (Number(prior.correctionRound) || 0) + 1
+      if (correctionRound > 1) {
+        throw new LibraryError('outline-correction-limit', '设定冲突纠正最多 1 轮；后续处理请交由作者决定。')
+      }
+    }
+    if (input.correctionRound !== undefined) {
+      const declared = Number(input.correctionRound)
+      if (!Number.isInteger(declared) || declared < 0 || declared > 1) {
+        throw new LibraryError('outline-correction-limit', '设定冲突纠正最多 1 轮（correctionRound 只能为 0 或 1）。')
+      }
+      if (declared !== correctionRound) {
+        throw new LibraryError('outline-correction-mismatch', 'correctionRound 与 correctionOf 记录的纠正轮次不一致。')
+      }
+    }
+    const batchKey = clean(input.batchKey || `${mode}:${range.start}-${range.end}`, 120)
+    const sourceCache = new Map()
+    async function readSourceDoc(source) {
+      const normalized = normalizeOutlineSource(source)
+      if (!normalized) return null
+      if (!sourceCache.has(normalized.path)) {
+        const raw = await session.read(normalized.path)
+        const text = raw === null ? null : normalizeOutlineText(raw)
+        sourceCache.set(normalized.path, text === null ? null : { ...normalized, text, revision: hashOutlineText(text) })
+      }
+      return sourceCache.get(normalized.path)
+    }
+
+    const items = []
+    const dropped = []
+    const seenChapters = new Set()
+    for (let index = 0; index < rawItems.length; index++) {
+      const raw = isRecord(rawItems[index]) ? rawItems[index] : {}
+      const chapter = normalizeOutlineChapterId(raw.chapter ?? raw.id ?? raw.chapterId)
+      const drop = reason => dropped.push({ index, chapter: chapter || String(raw.chapter ?? ''), reason })
+      if (!chapter) { drop('invalid_chapter'); continue }
+      const number = chapterNumberFromId(chapter)
+      if (number < range.startChapter || number > range.endChapter) { drop('out_of_range'); continue }
+      if (seenChapters.has(chapter)) { drop('duplicate_chapter'); continue }
+      if (typeof raw.evidence !== 'string' || raw.evidence.trim() === '') { drop('evidence_required'); continue }
+      const evidence = normalizeOutlineText(raw.evidence)
+      const srcInput = raw.source
+      const src = await readSourceDoc(srcInput)
+      if (!src) { drop('source_required'); continue }
+      const declaredRevision = typeof srcInput === 'string' ? '' : String(isRecord(srcInput) ? (srcInput.revision ?? srcInput.sourceRevision ?? '') : '')
+      if (declaredRevision && declaredRevision !== src.revision) { drop('source_revision_mismatch'); continue }
+      if (!src.text.includes(evidence)) { drop('evidence_not_found'); continue }
+      const current = await readOutlineChapterText(session, chapter)
+      if (!outlineInputBeforeMatches(raw.before ?? raw.beforeSnapshot, current)) { drop('before_mismatch'); continue }
+      const afterRaw = typeof raw.after === 'string' ? raw.after
+        : (isRecord(raw.after) && typeof raw.after.text === 'string' ? raw.after.text : (typeof raw.afterText === 'string' ? raw.afterText : ''))
+      const afterText = normalizeOutlineText(afterRaw)
+      if (afterText.trim() === '') { drop('after_required'); continue }
+      if (current !== null && afterText === current) { drop('no_change'); continue }
+      if (mode === 'append' && (await outlineChapterExists(session, chapter, rows))) { drop('chapter_exists'); continue }
+      if (mode === 'replace' && !(await outlineChapterIsPending(session, chapter, rows))) { drop('chapter_not_pending'); continue }
+      seenChapters.add(chapter)
+      items.push({
+        id: `it_${String(index + 1).padStart(2, '0')}`,
+        chapter,
+        evidence,
+        source: { path: src.path, chapter: src.chapter || null, revision: src.revision, declaredRevision: declaredRevision || undefined },
+        before: outlineSnapshot(current),
+        after: { text: afterText, hash: hashOutlineText(afterText) },
+        status: 'pending',
+      })
+    }
+    if (items.length === 0) {
+      const error = new LibraryError('outline-batch-empty', '批量章纲提议没有任何通过证据校验的条目，未创建提议文件。')
+      error.details = { dropped }
+      throw error
+    }
+    const settingConflicts = Array.isArray(input.settingConflicts)
+      ? input.settingConflicts.map(value => clean(value, 2000)).filter(Boolean).slice(0, 50) : []
+    const proposal = {
+      formatVersion: 1, id: proposalId, type: 'outline-batch-proposal', status: 'pending',
+      mode, batchKey, correctionRound, correctionOf: correctionOf || undefined,
+      settingConflicts: settingConflicts.length > 0 ? settingConflicts : undefined,
+      range, synopsis: clean(input.synopsis || '', 20000),
+      createdBy: String(input.createdBy || 'session-ai'), createdAt: new Date().toISOString(),
+      items, dropped,
+    }
+    const rel = `.novel/proposals/outline-batch-${proposalId}.json`
+    await session.write(rel, JSON.stringify(proposal, null, 2) + '\n')
+    return { proposal, fileName: rel }
+  }, { kind: 'create-outline-batch-proposal' })
+}
+
+export async function listOutlineBatches(workspace, projectRef) {
+  return withProjectRead(workspace, projectRef, async session => {
+    const batches = []
+    for (const entry of await session.list('.novel/proposals')) {
+      if (!entry.isFile || !entry.name.startsWith('outline-batch-') || !entry.name.endsWith('.json')) continue
+      try {
+        const proposal = JSON.parse((await session.read(`.novel/proposals/${entry.name}`)) || '{}')
+        if (isRecord(proposal) && proposal.type === 'outline-batch-proposal') batches.push(summarizeOutlineBatch(proposal))
+      } catch {}
+    }
+    batches.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    return { batches }
+  })
+}
+
+export async function previewOutlineBatch(workspace, projectRef, input = {}) {
+  return withProjectRead(workspace, projectRef, async session => {
+    const { proposal } = await readOutlineBatchProposal(session, String(input.proposalId || input.batchId || ''))
+    const rows = await readOutlineProgressRows(session)
+    const items = []
+    for (const item of proposal.items || []) {
+      const evaluation = await evaluateOutlineBatchItem(session, proposal, item, rows)
+      items.push({
+        ...summarizeOutlineBatchItem(item),
+        before: item.before, after: item.after,
+        action: evaluation.action, reasons: evaluation.reasons,
+      })
+    }
+    return { ...summarizeOutlineBatch(proposal), items, dropped: proposal.dropped || [] }
+  })
+}
+
+export async function decideOutlineBatchItem(workspace, projectRef, input = {}) {
+  const decision = String(input.decision || '')
+  if (decision !== 'accept' && decision !== 'reject') {
+    throw new LibraryError('invalid-outline-decision', '条目决定只能是 accept 或 reject。')
+  }
+  const itemId = String(input.itemId || input.id || '')
+  return withProjectTransaction(workspace, projectRef, async session => {
+    const { proposal, rel } = await readOutlineBatchProposal(session, String(input.proposalId || input.batchId || ''))
+    if (proposal.status !== 'pending') throw new LibraryError('proposal-closed', '这份批量章纲提议已关闭，不能再修改条目决定。')
+    const item = (proposal.items || []).find(entry => entry.id === itemId)
+    if (!item) throw new LibraryError('outline-item-not-found', `找不到条目：${itemId}`)
+    if (item.status === 'applied' || item.status === 'conflict') {
+      throw new LibraryError('outline-item-closed', '该条目已应用或已冲突，不能再修改决定。')
+    }
+    item.status = decision === 'accept' ? 'accepted' : 'rejected'
+    item.decidedAt = new Date().toISOString()
+    item.decidedBy = String(input.decidedBy || 'author')
+    refreshOutlineBatchStatus(proposal)
+    await session.write(rel, JSON.stringify(proposal, null, 2) + '\n')
+    return { proposalId: proposal.id, proposalStatus: proposal.status, item: summarizeOutlineBatchItem(item) }
+  }, { kind: 'decide-outline-batch-item' })
+}
+
+async function applyOutlineBatchItemInSession(session, proposal, item, rows) {
+  const evaluation = await evaluateOutlineBatchItem(session, proposal, item, rows)
+  if (evaluation.action === 'apply') {
+    await session.write(`03_outline/${item.chapter}.md`, item.after.text)
+    item.status = 'applied'
+    item.appliedAt = new Date().toISOString()
+    item.appliedBy = 'author-confirmed'
+    item.afterHash = item.after.hash
+    refreshOutlineBatchStatus(proposal)
+    return {
+      itemId: item.id, chapter: item.chapter, applied: true, action: 'apply', reasons: [],
+      path: `03_outline/${item.chapter}.md`, beforeHash: item.before.hash, afterHash: item.after.hash,
+    }
+  }
+  if (evaluation.action === 'conflict' && item.status === 'accepted') {
+    item.status = 'conflict'
+    item.reasons = evaluation.reasons
+    item.conflictAt = new Date().toISOString()
+    refreshOutlineBatchStatus(proposal)
+  }
+  return { itemId: item.id, chapter: item.chapter, applied: false, action: evaluation.action, reasons: evaluation.reasons }
+}
+
+/** Author-confirmed apply of one accepted item; re-checks before == current. */
+export async function applyOutlineBatchItem(workspace, projectRef, input = {}) {
+  if (input.confirmed !== true) throw new LibraryError('confirmation-required', '应用批量章纲提议必须由作者明确确认。')
+  const itemId = String(input.itemId || input.id || '')
+  return withProjectTransaction(workspace, projectRef, async session => {
+    const { proposal, rel } = await readOutlineBatchProposal(session, String(input.proposalId || input.batchId || ''))
+    if (proposal.status === 'rejected' || proposal.status === 'cancelled') {
+      throw new LibraryError('proposal-closed', '这份批量章纲提议已关闭。')
+    }
+    const item = (proposal.items || []).find(entry => entry.id === itemId)
+    if (!item) throw new LibraryError('outline-item-not-found', `找不到条目：${itemId}`)
+    const rows = await readOutlineProgressRows(session)
+    const result = await applyOutlineBatchItemInSession(session, proposal, item, rows)
+    await session.write(rel, JSON.stringify(proposal, null, 2) + '\n')
+    return { proposalId: proposal.id, proposalStatus: proposal.status, ...result, item: summarizeOutlineBatchItem(item) }
+  }, { kind: 'apply-outline-batch-item' })
+}
+
+/** Author-confirmed apply of every accepted item; conflicts are skipped per item. */
+export async function applyOutlineBatch(workspace, projectRef, input = {}) {
+  if (input.confirmed !== true) throw new LibraryError('confirmation-required', '应用批量章纲提议必须由作者明确确认。')
+  return withProjectTransaction(workspace, projectRef, async session => {
+    const { proposal, rel } = await readOutlineBatchProposal(session, String(input.proposalId || input.batchId || ''))
+    if (proposal.status === 'rejected' || proposal.status === 'cancelled') {
+      throw new LibraryError('proposal-closed', '这份批量章纲提议已关闭。')
+    }
+    const rows = await readOutlineProgressRows(session)
+    const results = []
+    for (const item of proposal.items || []) {
+      if (item.status !== 'accepted') continue
+      results.push(await applyOutlineBatchItemInSession(session, proposal, item, rows))
+    }
+    await session.write(rel, JSON.stringify(proposal, null, 2) + '\n')
+    return {
+      proposalId: proposal.id, proposalStatus: proposal.status, results,
+      appliedCount: results.filter(result => result.applied).length,
+    }
+  }, { kind: 'apply-outline-batch' })
 }

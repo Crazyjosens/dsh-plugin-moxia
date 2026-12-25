@@ -27,7 +27,7 @@ export function verifyUntouchedIntegrity(beforeRaw, afterRaw, patches = []) {
   const after = String(afterRaw ?? '').replace(/\r\n?/g, '\n')
   const spans = []
   for (const patch of patches || []) {
-    const find = String(patch?.find ?? '').replace(/\r\n?/g, '\n')
+    const find = String(patch?.find ?? patch?.excerpt ?? '').replace(/\r\n?/g, '\n')
     const replace = String(patch?.replace ?? '').replace(/\r\n?/g, '\n')
     const start = find ? before.indexOf(find) : -1
     if (start === -1 || before.indexOf(find, start + 1) !== -1) return { intact: false, reason: 'find-not-unique-in-before' }
@@ -72,7 +72,7 @@ export function assessPatchDiscipline({ draft, applied, mustFix = [] } = {}) {
   if (!integrity.intact) hardViolations.push({ code: 'untouched-region-modified', reason: integrity.reason || '非目标区域发生变化' })
 
   patches.forEach((patch, index) => {
-    const find = String(patch.find || '')
+    const find = String(patch.find ?? patch.excerpt ?? '')
     const replace = String(patch.replace || '')
     const lengthRatio = find.length > 0 ? Number((replace.length / find.length).toFixed(4)) : 0
     const withinLengthBand = Math.abs(lengthRatio - 1) <= 0.03

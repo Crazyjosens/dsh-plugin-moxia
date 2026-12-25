@@ -160,6 +160,28 @@ export function normalizeScope(value, fallback = '') {
   return s === '通用' ? '' : s
 }
 
+/**
+ * Optional paragraph anchor for a card excerpt (P1-3): points at a chapter
+ * block by its normalized-text hash so the author can tell when the quoted
+ * source paragraph has changed (stale) without deleting the reference.
+ */
+export function normalizeExcerptAnchor(value) {
+  if (value === undefined || value === null || value === '') return undefined
+  if (!isRecord(value)) throw new LibraryError('invalid-field', 'excerptAnchor 必须是对象。')
+  const chapterId = text(value.chapter_id, 20)
+  if (!/^ch_\d+$/.test(chapterId)) throw new LibraryError('invalid-field', 'excerptAnchor.chapter_id 必须是 ch_NNN 形式。')
+  const blockHash = text(value.block_hash, 128)
+  if (!/^[0-9a-f]{8,128}$/i.test(blockHash)) throw new LibraryError('invalid-field', 'excerptAnchor.block_hash 必须是十六进制哈希。')
+  const anchor = { chapter_id: chapterId, block_hash: blockHash.toLowerCase() }
+  const projectId = text(value.project_id, 100)
+  if (projectId) anchor.project_id = projectId
+  const project = text(value.project, 200)
+  if (project) anchor.project = project
+  const version = text(value.version, 20)
+  if (version) anchor.version = version
+  return anchor
+}
+
 function normalizeUseCount(value, fallback = 0) {
   if (value === undefined || value === null || value === '') return fallback
   const n = Number(value)
@@ -186,7 +208,7 @@ export function normalizeEditable(value, fallbackStatus, fallbackMeta) {
   const useCount = value.useCount !== undefined
     ? normalizeUseCount(value.useCount, fallbackUseCount)
     : (value.usageLog !== undefined ? usageLog.length : fallbackUseCount)
-  return {
+  const card = {
     title,
     type: text(value.type, LIMITS.type),
     tags: normalizeTags(value.tags),
@@ -203,6 +225,9 @@ export function normalizeEditable(value, fallbackStatus, fallbackMeta) {
     variation: text(value.variation, LIMITS.variation),
     excerpt: text(value.excerpt, LIMITS.excerpt),
   }
+  const anchor = normalizeExcerptAnchor(value.excerptAnchor !== undefined ? value.excerptAnchor : meta.excerptAnchor)
+  if (anchor) card.excerptAnchor = anchor
+  return card
 }
 
 /**

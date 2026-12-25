@@ -67,15 +67,26 @@ import {
   saveWorldSection,
   updateProjectMeta,
   withProjectRead,
+  applyWriteProposal,
+  cancelWriteProposal,
+  createWriteProposal,
+  listWriteProposals,
+  previewWriteProposal,
+  rejectWriteProposal,
 } from './project-store.js'
 import {
   assertChapterAcceptedForUsage,
   acceptedVersionOf,
+  applyOutlineBatch,
+  applyOutlineBatchItem,
+  decideOutlineBatchItem,
   deleteScene,
   diffChapterDrafts,
   finalizeChapter,
   getChapterDraft,
   getOutline,
+  listOutlineBatches,
+  previewOutlineBatch,
   reorderChapters,
   reorderScenes,
   rollbackChapterDraft,
@@ -102,8 +113,9 @@ import {
 import { deleteTechnique, listTechniques, saveTechnique } from './techniques-store.js'
 import { checkSkillConflicts, getSkillContent, listSkills, setProjectSkills } from './skill-store.js'
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
-import { acceptWorkbench, generateWorkbenchMemory, getWorkbenchState, resumeWorkbenchMemoryJobs, rollbackWorkbenchDraft, runPlanner, runWorkbenchRole, startWorkbench } from './workbench-core.js'
+import { acceptWorkbench, generateWorkbenchMemory, getWorkbenchState, resumeWorkbenchBudget, resumeWorkbenchMemoryJobs, rollbackWorkbenchDraft, runPlanner, runWorkbenchRole, startWorkbench, undoWorkbenchRevision } from './workbench-core.js'
 import { formatGenreExamplesForWriting, getLivingVoiceChecklistText } from './genre-examples-core.js'
+import { getUsageLedger } from './usage-ledger.js'
 import { createModelInvoker } from './model-bridge.js'
 import {
   getAuditStatus,
@@ -111,14 +123,17 @@ import {
   runChapterReview,
   runContinuityAudit,
   runEndingForeshadowCheck,
+  runStrictChapterCheck,
   runVolumeReconciliation,
 } from './audit-core.js'
+import { generateForecast, getForecast, listForecasts, selectForecastBranch } from './forecast.js'
 import { exportBook } from './export-core.js'
 import { analyzeText, buildDashboard } from './analytics-core.js'
 import {
   analyzeAuthorEditPreferences,
   checkStyleDrift,
   confirmAuthorPreference,
+  generateQuantitativeStyle,
   generateStyleProfile,
   getDetectorSettings,
   getStyleProfile,
@@ -216,6 +231,7 @@ const PROMPT = [
   '- Human gates: 故事内核、章纲、每10章审计、成稿验收由作者确认；世界观的“硬性规则”等 locked 核心设定不可擅自变更；角色卡必须保留“语言习惯”和“绝不会做的事”。正文版本 `05_drafts/ch_001/vN.md` 不可变，新修改只生成新版本；`characters_state.md`/`timeline.md`/`foreshadowing.csv` 是状态权威，写手和审稿只能提议，不能直接改 canon。',
   '- 角色边界：只有生物或智慧体才建角色卡（`02_characters/`）；普通物品、道具、地点、组织即使反复出场也不是角色，分别记到世界观的“重要物品”“地理与地点”“势力与组织”等条目或记忆物品台账。只有物品获得智慧/人格（AI 觉醒、器灵等）后才建角色卡。角色卡常用字段：角色地位（按作品的角色地位表，如 男主/女主/男二/女二/配角/龙套；空=未定级）、性别（可留空或自定义）、年龄、身份、别名；种族/物种、阵营/所属、代词/称呼为按需字段。日常文不需要特意填写种族或阵营。',
   '- Long-term memory candidates: author acceptance saves the immutable final version and returns immediately; memory extraction is a persisted background job under `.novel/memory-jobs/` (`queued/running/generated/failed/superseded`). A pending candidate under `.novel/proposals/` is never canon. Candidates can also be proposed with a payload JSON (summary/characters/events/openConflicts plus optional `characterStates`, `timeline`, `foreshadowing`, `items`) via `' + PROJECT_TOOL + ' propose-memory "<workspace>" "<projectId>" ch_001 --file "<payload.json>"`. Formal chapter summary/state/timeline/foreshadowing/items change only after the author confirms chapter finalization and applies the proposal in the UI. Never include unread events in memory proposals.',
+  '- Batch outline proposals: use `' + PROJECT_TOOL + ' propose-outline "<workspace>" "<projectId>" --file "<payload.json>"` (or `outline-batches` to list). A payload is `{ mode: "append"|"replace", startChapter, endChapter, batchKey?, correctionOf?, synopsis?, items: [{ chapter, evidence, source: { chapter | path, revision? }, before?, after }] }`. Each item must quote `evidence` as an exact substring of the cited existing `03_outline/` document; items without valid evidence/source are dropped and recorded under `dropped`. `replace` is only allowed when every chapter in the range is still pending (待规划/待写作, no draft). The command only writes `.novel/proposals/outline-batch-*.json`; per-item accept/reject and confirmed apply happen in the owner UI, which re-checks the before snapshot and marks conflicts. Setting-conflict corrections are limited to one round (`correctionOf` chain depth 1).',
   '- Project context: prefer only task-relevant sources assembled by `context` (default preferences + bound special Skills + world hard rules + involved characters/state + book/volume/chapter outline + previous summary/ending + foreshadowing/timeline/items + recommended cards + limits). Do not paste whole books. Keep the default `novel-creation-preferences` active; never disable it. Special Skills are active only when the user names them or the project binds them; conflicts must be surfaced to the author, not silently resolved.',
   '- Material use for a project: after author approval, record usage with `--project "<projectId>" --chapter-id "ch_001"` plus `--chapter "第1章"` so per-project cooldown and repetition tracking work. Materials are shared across works; bound usage records are not.',
   '- AI may propose plot/setting changes as text; the author applies them in the UI. Do not use `project-tool` to write canonical files. Respect existing `novel-creation-preferences`, `Chuangzuo.md`, and any user-defined special Skills.',
@@ -851,6 +867,17 @@ export function apply(ctx) {
       if (endpoint === 'memorySummarySave') return await serialize(async () => ({ ok: true, value: await saveMemorySummary(ws, projectId(), request) }))
       if (endpoint === 'memoryProposalApply') return await serialize(async () => ({ ok: true, value: await applyMemoryProposal(ws, projectId(), { proposalId: request.proposalId, confirmed: request.confirmed === true }) }))
       if (endpoint === 'memoryProposalReject') return await serialize(async () => ({ ok: true, value: await rejectMemoryProposal(ws, projectId(), request.proposalId) }))
+      if (endpoint === 'writeProposalCreate') return await serialize(async () => ({ ok: true, value: await createWriteProposal(ws, projectId(), request) }))
+      if (endpoint === 'writeProposalsList') return { ok: true, value: await listWriteProposals(ws, projectId()) }
+      if (endpoint === 'writeProposalPreview') return { ok: true, value: await previewWriteProposal(ws, projectId(), { proposalId: request.proposalId, manualReviewConfirmed: request.manualReviewConfirmed === true || request.reviewed === true }) }
+      if (endpoint === 'writeProposalApply') return await serialize(async () => ({ ok: true, value: await applyWriteProposal(ws, projectId(), { proposalId: request.proposalId, confirmed: request.confirmed === true, manualReviewConfirmed: request.manualReviewConfirmed === true || request.reviewed === true }) }))
+      if (endpoint === 'writeProposalReject') return await serialize(async () => ({ ok: true, value: await rejectWriteProposal(ws, projectId(), { proposalId: request.proposalId }) }))
+      if (endpoint === 'writeProposalCancel') return await serialize(async () => ({ ok: true, value: await cancelWriteProposal(ws, projectId(), { proposalId: request.proposalId }) }))
+      if (endpoint === 'outlineBatchesList') return { ok: true, value: await listOutlineBatches(ws, projectId()) }
+      if (endpoint === 'outlineBatchPreview') return { ok: true, value: await previewOutlineBatch(ws, projectId(), { proposalId: request.proposalId }) }
+      if (endpoint === 'outlineBatchDecide') return await serialize(async () => ({ ok: true, value: await decideOutlineBatchItem(ws, projectId(), { proposalId: request.proposalId, itemId: request.itemId, decision: request.decision }) }))
+      if (endpoint === 'outlineBatchApplyItem') return await serialize(async () => ({ ok: true, value: await applyOutlineBatchItem(ws, projectId(), { proposalId: request.proposalId, itemId: request.itemId, confirmed: request.confirmed === true }) }))
+      if (endpoint === 'outlineBatchApply') return await serialize(async () => ({ ok: true, value: await applyOutlineBatch(ws, projectId(), { proposalId: request.proposalId, confirmed: request.confirmed === true }) }))
       if (endpoint === 'techniquesList') return { ok: true, value: { techniques: await listTechniques(ws, { query: request.query, scope: request.scope }) } }
       if (endpoint === 'techniqueSave') return await serialize(async () => ({ ok: true, value: { technique: await saveTechnique(ws, isRecord(request.technique) ? request.technique : {}) } }))
       if (endpoint === 'techniqueDelete') return await serialize(async () => ({ ok: true, value: await deleteTechnique(ws, text(request.id, 80)) }))
@@ -859,7 +886,7 @@ export function apply(ctx) {
       if (endpoint === 'projectSkillsSet') return await serialize(async () => ({ ok: true, value: await setProjectSkills(ws, projectId(), { skills: request.skills }) }))
       if (endpoint === 'skillsCheck') return { ok: true, value: { conflicts: await checkSkillConflicts(ws, Array.isArray(request.names) ? request.names : []) } }
       if (endpoint === 'recommendCards') return { ok: true, value: await recommendCards(ws, projectId(), { chapter: request.chapter || '', query: request.query || '', emotion: request.emotion || '', limit: request.limit, cooldown: request.cooldown, includeRecent: request.includeRecent === true, allowOtherGenre: request.allowOtherGenre === true }) }
-      if (endpoint === 'writingContext') return { ok: true, value: await assembleWritingContext(ws, projectId(), { chapter: request.chapter || '', maxChars: request.maxChars, query: request.query || '', emotion: request.emotion || '', goals: request.goals || '', constraints: request.constraints || '', characters: request.characters, materialLimit: request.materialLimit, includePreviousDraft: request.includePreviousDraft === true, writeLog: request.writeLog !== false }) }
+      if (endpoint === 'writingContext') return { ok: true, value: await assembleWritingContext(ws, projectId(), { chapter: request.chapter || '', maxChars: request.maxChars, query: request.query || '', emotion: request.emotion || '', goals: request.goals || '', constraints: request.constraints || '', characters: request.characters, materialLimit: request.materialLimit, includePreviousDraft: request.includePreviousDraft === true, writeLog: request.writeLog !== false, scene: typeof request.scene === 'string' ? request.scene : '' }) }
 
       // -----------------------------------------------------------------
       // Round 3: five-role workbench, review center and audit reports
@@ -870,6 +897,7 @@ export function apply(ctx) {
           maxChars: request.maxChars, query: request.query, emotion: request.emotion,
           materialLimit: request.materialLimit, usedCardIds: request.usedCardIds,
           mode: request.mode, includePreviousDraft: request.includePreviousDraft === true,
+          budgetTokens: request.budgetTokens,
         }),
       }))
       if (endpoint === 'workbenchGet') {
@@ -885,6 +913,20 @@ export function apply(ctx) {
           runId: request.runId, action: request.action, invoke: createModelInvoker(ctx, sessionId), signal,
         }),
       }
+      if (endpoint === 'workbenchUndoRevision') return await serialize(async () => ({
+        ok: true,
+        value: await undoWorkbenchRevision(ws, projectId(), {
+          runId: request.runId, round: request.round, snapshotFile: request.snapshotFile, confirmed: request.confirmed === true,
+        }),
+      }))
+      if (endpoint === 'workbenchResumeBudget') return await serialize(async () => ({
+        ok: true,
+        value: await resumeWorkbenchBudget(ws, projectId(), {
+          runId: request.runId, addTokens: request.addTokens, limitTokens: request.limitTokens,
+          resume: request.resume === true, stop: request.stop === true, confirmed: request.confirmed === true,
+        }),
+      }))
+      if (endpoint === 'usageLedgerGet') return { ok: true, value: await getUsageLedger(ws, projectId()) }
       if (endpoint === 'workbenchPlanner') return {
         ok: true,
         value: await runPlanner(ws, projectId(), {
@@ -917,6 +959,13 @@ export function apply(ctx) {
         ok: true,
         value: await runChapterReview(ws, projectId(), { chapter: request.chapter, version: request.version || '', invoke: createModelInvoker(ctx, sessionId), signal }),
       }
+      if (endpoint === 'strictChapterCheck') return {
+        ok: true,
+        value: await runStrictChapterCheck(ws, projectId(), {
+          source: request.source, target: request.target, expected_version: request.expected_version,
+          invoke: createModelInvoker(ctx, sessionId), signal,
+        }),
+      }
       if (endpoint === 'reviewReports') return { ok: true, value: { reports: await listReviewReports(ws, projectId()) } }
       if (endpoint === 'auditStatus') return { ok: true, value: await getAuditStatus(ws, projectId()) }
       if (endpoint === 'continuityAudit') return {
@@ -930,6 +979,22 @@ export function apply(ctx) {
       if (endpoint === 'endingForeshadowCheck') return {
         ok: true,
         value: await runEndingForeshadowCheck(ws, projectId(), { withAi: request.withAi === true, invoke: createModelInvoker(ctx, sessionId), signal }),
+      }
+      if (endpoint === 'forecastGenerate') return {
+        ok: true,
+        value: await generateForecast(ws, projectId(), {
+          chapter: request.chapter || '', count: request.count, horizon: request.horizon,
+          intent: typeof request.intent === 'string' ? request.intent : '',
+          invoke: createModelInvoker(ctx, sessionId), signal,
+        }),
+      }
+      if (endpoint === 'forecastsList') return { ok: true, value: await listForecasts(ws, projectId()) }
+      if (endpoint === 'forecastGet') return { ok: true, value: await getForecast(ws, projectId(), { id: request.id }) }
+      if (endpoint === 'forecastSelect') return {
+        ok: true,
+        value: await selectForecastBranch(ws, projectId(), {
+          id: request.id, branchId: request.branchId, note: typeof request.note === 'string' ? request.note : '',
+        }),
       }
       if (endpoint === 'dashboardGet') {
         const project = await getProject(ws, projectId())
@@ -987,6 +1052,14 @@ export function apply(ctx) {
           samples: Array.isArray(request.samples) ? request.samples : [],
           chapterIds: Array.isArray(request.chapterIds) ? request.chapterIds : undefined,
           force: request.force === true,
+        }),
+      }))
+      if (endpoint === 'styleQuantitativeGenerate') return await serialize(async () => ({
+        ok: true,
+        value: await generateQuantitativeStyle(ws, projectId(), {
+          chapterIds: Array.isArray(request.chapterIds) ? request.chapterIds : undefined,
+          chapterScenes: isRecord(request.chapterScenes) ? request.chapterScenes : undefined,
+          chapterGenres: isRecord(request.chapterGenres) ? request.chapterGenres : undefined,
         }),
       }))
       if (endpoint === 'styleSubjectiveSave') return await serialize(async () => ({ ok: true, value: await updateStyleProfileSubjective(ws, projectId(), {

@@ -98,7 +98,9 @@ export function createModelInvoker(ctx, sessionId) {
       let blockText = ''
       let usage = null
       let finish = null
-      let retryable = false
+      let firstTokenMs = null
+      let outcome = null
+      const attemptStarted = Date.now()
       try {
         const stream = llm.stream({
           ...config,
@@ -108,8 +110,13 @@ export function createModelInvoker(ctx, sessionId) {
         })
         for await (const chunk of stream) {
           if (!isRecord(chunk)) continue
-          if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
-          else if (chunk.type === 'block-end' && chunk.block?.type === 'text' && typeof chunk.block.text === 'string') blockText += chunk.block.text
+          if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+            if (firstTokenMs === null && chunk.text.length > 0) firstTokenMs = Date.now() - attemptStarted
+            text += chunk.text
+          } else if (chunk.type === 'block-end' && chunk.block?.type === 'text' && typeof chunk.block.text === 'string') {
+            if (firstTokenMs === null && chunk.block.text.length > 0) firstTokenMs = Date.now() - attemptStarted
+            blockText += chunk.block.text
+          }
           else if (chunk.type === 'usage' && isRecord(chunk.usage)) usage = chunk.usage
           else if (chunk.type === 'finish') {
             finish = chunk.reason || null
@@ -129,9 +136,34 @@ export function createModelInvoker(ctx, sessionId) {
           error.retryable = true
           throw error
         }
-        attempts.push({ attempt, at: new Date().toISOString(), durationMs: Date.now() - started, usage, finish, ok: true })
+        outcome = { ok: true, text: resultText }
+      } catch (error) {
+        outcome = { ok: false, error }
+      }
+      const retryable = !outcome.ok && (outcome.error?.retryable === true || outcome.error?.empty === true)
+      const attemptRecord = {
+        attempt, at: new Date().toISOString(), durationMs: Date.now() - started, usage, finish,
+        ok: outcome.ok, firstTokenMs, ...(retryable ? { retryable } : {}),
+        ...(!outcome.ok ? { error: errorMessage(outcome.error) } : {}),
+      }
+      attempts.push(attemptRecord)
+      // P2-2 hook: the host can attach a ledger callback. It runs for every
+      // real stream attempt (including failed/retried ones with provider
+      // usage) and is outside the try block so its pause signal propagates.
+      if (typeof request.onUsage === 'function') {
+        await request.onUsage({
+          attemptNumber: attempt, usage, firstTokenMs, durationMs: attemptRecord.durationMs,
+          ok: outcome.ok, finish, error: outcome.ok ? '' : attemptRecord.error,
+          usageContext: isRecord(request.usageContext) ? request.usageContext : null,
+          modelRoute: {
+            provider: config.provider || route.provider, model: config.model || route.model,
+            reasoningEffort: config.reasoningEffort || reasoningEffort || '',
+          },
+        })
+      }
+      if (outcome.ok) {
         return {
-          text: resultText,
+          text: outcome.text,
           model: config.model || route.model,
           provider: config.provider || route.provider,
           usage,
@@ -143,20 +175,63 @@ export function createModelInvoker(ctx, sessionId) {
             startedAt, finishedAt: new Date().toISOString(), durationMs: Date.now() - started,
           },
         }
-      } catch (error) {
-        if (request.signal?.aborted) throw new LibraryError('cancelled', '模型调用已取消。')
-        retryable = error?.retryable === true || error?.empty === true
-        attempts.push({ attempt, at: new Date().toISOString(), durationMs: Date.now() - started, usage, finish, ok: false, error: errorMessage(error), retryable })
-        if (retryable && attempt < 2) continue
-        if (error?.empty === true) {
-          const wrapped = new LibraryError('model-empty-output', '模型未返回文本内容。')
-          wrapped.details = { attempts }
-          throw wrapped
-        }
-        const wrapped = new LibraryError('model-call-failed', `模型调用失败（${route.provider}/${route.model}）：${errorMessage(error)}`)
+      }
+      const error = outcome.error
+      if (request.signal?.aborted) throw new LibraryError('cancelled', '模型调用已取消。')
+      if (retryable && attempt < 2) continue
+      if (error?.empty === true) {
+        const wrapped = new LibraryError('model-empty-output', '模型未返回文本内容。')
         wrapped.details = { attempts }
         throw wrapped
       }
+      const wrapped = new LibraryError('model-call-failed', `模型调用失败（${route.provider}/${route.model}）：${errorMessage(error)}`)
+      wrapped.details = { attempts }
+      throw wrapped
     }
   }
+}
+
+/**
+ * Invoke a model and validate its structured output. Transport-level retries
+ * stay in createModelInvoker; this wrapper adds at most one corrective retry
+ * when the returned text does not satisfy the caller's structured contract.
+ * Invalid output is returned with valid=false and parsed diagnostics; callers
+ * must not treat it as an accepted suggestion.
+ */
+export async function invokeStructuredModel(invoke, request = {}, { parse, maxAttempts = 2 } = {}) {
+  if (typeof invoke !== 'function') throw new LibraryError('model-unavailable', '当前 DSH 没有可用的模型调用适配器。')
+  if (typeof parse !== 'function') throw new LibraryError('invalid-argument', '结构化输出校验器必须是函数。')
+  const baseUser = String(request.user || '')
+  const attempts = []
+  let currentRequest = { ...request }
+  let last = null
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const result = await invoke(currentRequest)
+    if (!isRecord(result) || typeof result.text !== 'string' || result.text.trim() === '') {
+      throw new LibraryError('model-empty-output', '模型未返回可用于结构化校验的文本。')
+    }
+    let parsed
+    try {
+      parsed = await parse(result.text)
+    } catch (error) {
+      parsed = { valid: false, errors: [errorMessage(error)] }
+    }
+    const valid = parsed?.valid === true
+    const errors = Array.isArray(parsed?.errors) ? parsed.errors.map(item => String(item)) : []
+    attempts.push({ attempt, valid, errors })
+    last = { ...result, parsed, valid, attempts: attempts.slice() }
+    if (valid) return last
+    if (attempt >= maxAttempts || currentRequest.signal?.aborted) return last
+    currentRequest = {
+      ...request,
+      user: [
+        baseUser,
+        '',
+        '## 系统校验反馈（上一次结构化输出未通过，最多再试一次）',
+        `校验错误：${errors.join('；') || '输出不符合约定结构。'}`,
+        '请只按约定 JSON 形状完整修正后重新输出；不要解释，不要 Markdown 代码围栏。',
+      ].join('\n'),
+    }
+  }
+  return last
 }

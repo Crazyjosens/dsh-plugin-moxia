@@ -7,20 +7,29 @@
  * Reports are saved under 06_review/ as review artifacts; canonical story files
  * are never modified.
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { LibraryError, isRecord } from './core.js'
-import { chapterNumber, getSection, parseMarkdownSections } from './project-format.js'
-import { getProject, withProjectRead, withProjectTransaction } from './project-store.js'
+import { chapterNumber, ensureCsvColumns, getSection, parseMarkdownSections, parseMarkdownTable } from './project-format.js'
+import { CHARACTER_STATE_HEADERS, ITEM_HEADERS, getProject, listCharacters, parseWorld, withProjectRead, withProjectTransaction } from './project-store.js'
 import { acceptedVersionOf, getChapterDraft, getOutline } from './project-outline.js'
 import { foreshadowWarnings, getMemory } from './project-memory.js'
 import { getActiveSkillsForProject } from './skill-store.js'
-import { invokeRoleModel } from './workbench-core.js'
+import { ROLE_CONFIGS, invokeRoleModel } from './workbench-core.js'
+import { invokeStructuredModel } from './model-bridge.js'
 import {
   REVIEWER_SYSTEM_PROMPT,
   buildReviewerUserPrompt,
   computeQualityGate,
   parseReviewerOutput,
   renderReviewMarkdown,
+  annotateReviewAnchors,
+  analyzeTextBlocks,
+  STRICT_CHAPTER_CHECK_SYSTEM_PROMPT,
+  buildStrictChapterCheckPrompt,
+  createChapterRevisionRef,
+  normalizeStrictChapterCheckInput,
+  normalizeStrictChapterCheckTarget,
+  parseStrictChapterCheckOutput,
 } from './review-core.js'
 import { parseCsv } from './project-format.js'
 import { detectAiTone } from './analytics-core.js'
@@ -57,6 +66,207 @@ async function getStyleGuideText(workspace, projectRef) {
   return withProjectRead(workspace, projectRef, async session => (await session.read('04_state/style_guide.md')) || '')
 }
 
+// ---------------------------------------------------------------------------
+// P2-5 strict chapter check: fixed immutable revision + author-selected entity.
+
+const STRICT_TABLE_START = '<!-- novel:managed-table:start -->'
+const STRICT_TABLE_END = '<!-- novel:managed-table:end -->'
+
+function hashStrictText(value) {
+  return createHash('sha256').update(String(value ?? '')).digest('hex')
+}
+
+function managedStrictTable(textValue) {
+  const text = String(textValue ?? '')
+  const start = text.indexOf(STRICT_TABLE_START)
+  if (start < 0) return text
+  const end = text.indexOf(STRICT_TABLE_END, start + STRICT_TABLE_START.length)
+  if (end < 0) return text
+  return text.slice(start + STRICT_TABLE_START.length, end)
+}
+
+function parseStrictStates(textValue) {
+  const parsed = parseMarkdownTable(managedStrictTable(textValue))
+  if (!parsed.headers.includes('character')) return []
+  return parsed.rows
+    .map(row => Object.fromEntries(CHARACTER_STATE_HEADERS.map(header => [header, row[header] || ''])))
+    .filter(row => row.character || row['姓名'])
+}
+
+function strictTargetIdentity(target) {
+  if (target.kind === 'character_state' || target.kind === 'relationship') return target.character_id
+  if (target.kind === 'item_owner') return target.item_id
+  return target.rules.map(rule => rule.section).join(',')
+}
+
+async function readStrictCheckTarget(session, targetInput) {
+  const target = normalizeStrictChapterCheckTarget(targetInput)
+  if (target.kind === 'character_state' || target.kind === 'relationship') {
+    const states = parseStrictStates((await session.read('04_state/characters_state.md')) || '')
+    const row = states.find(item => item.character === target.character_id)
+    if (!row) throw new LibraryError('target-not-found', `找不到角色状态：${target.character_id}`)
+    if (target.kind === 'character_state') {
+      const value = row[target.field_header] || ''
+      const snapshot = {
+        kind: target.kind, character_id: target.character_id, character_name: row['姓名'] || '',
+        field: target.field, field_header: target.field_header, value,
+      }
+      return { target, snapshot, version: hashStrictText(JSON.stringify(snapshot)) }
+    }
+    let otherName = ''
+    if (target.other_character_id) {
+      const other = (await listCharacters(session)).find(item => item.id === target.other_character_id)
+      if (!other) throw new LibraryError('target-not-found', `找不到关系对象角色：${target.other_character_id}`)
+      otherName = other.name
+    }
+    const snapshot = {
+      kind: target.kind, character_id: target.character_id, character_name: row['姓名'] || '',
+      other_character_id: target.other_character_id || '', other_character_name: otherName,
+      field: target.field, field_header: target.field_header, value: row[target.field_header] || '',
+    }
+    return { target, snapshot, version: hashStrictText(JSON.stringify(snapshot)) }
+  }
+  if (target.kind === 'item_owner') {
+    const csv = ensureCsvColumns((await session.read('04_state/memory/items.csv')) || '', ITEM_HEADERS)
+    const row = csv.rows.find(item => item.id === target.item_id)
+    if (!row) throw new LibraryError('target-not-found', `找不到重要物品：${target.item_id}`)
+    const characters = await listCharacters(session)
+    const from = characters.find(item => item.id === target.from_character_id)
+    const to = characters.find(item => item.id === target.to_character_id)
+    if (!from || !to) throw new LibraryError('target-not-found', '找不到物品转交的起始或目标角色。')
+    const owner = String(row.owner || '')
+    if (owner !== from.id && owner !== from.name) {
+      throw new LibraryError('item-owner-mismatch', `物品当前持有人“${owner || '空'}”与固定转交起点“${from.name}”不一致。`)
+    }
+    const snapshot = {
+      kind: target.kind, item_id: target.item_id, item: row.item || '',
+      from_character_id: from.id, from_character_name: from.name,
+      to_character_id: to.id, to_character_name: to.name,
+      current_owner: owner, location: row.location || '', status: row.status || '',
+    }
+    return { target, snapshot, version: hashStrictText(JSON.stringify(snapshot)) }
+  }
+  const world = parseWorld((await session.read('01_world.md')) || '')
+  const versions = {}
+  const rules = target.rules.map(rule => {
+    const section = world.sections.find(item => item.title === rule.section)
+    if (!section) throw new LibraryError('target-not-found', `找不到世界规则：${rule.section}`)
+    const snapshot = { section: section.title, content: section.content || '', locked: section.locked === true }
+    versions[rule.section] = hashStrictText(JSON.stringify(snapshot))
+    return snapshot
+  })
+  return { target, snapshot: { kind: 'world_rules', rules }, version: hashStrictText(JSON.stringify(rules)), versions }
+}
+
+/** Read the current snapshot/version of an author-selected strict-check target. */
+export async function getStrictChapterCheckTarget(workspace, projectRef, targetInput = {}) {
+  return withProjectRead(workspace, projectRef, async session => readStrictCheckTarget(session, targetInput))
+}
+
+function strictCheckToMarkdown(report) {
+  const lines = [
+    `# 严格章节检查：${report.chapterId} · ${report.source.version}`,
+    '',
+    `- 生成：${report.createdAt}`,
+    `- 修订：${report.source.revision_id}（sha256 ${report.source.content_hash}）`,
+    `- 目标：${report.target.kind}｜${strictTargetIdentity(report.target)}`,
+    `- 结论：${report.valid ? '契约有效' : '模型输出未通过契约校验，未采纳任何建议'}`,
+    '',
+    '## 问题',
+  ]
+  if (report.issues.length === 0) lines.push('- 无')
+  else for (const issue of report.issues) lines.push(`- ${issue}`)
+  lines.push('', '## 建议')
+  if (!report.suggestion) {
+    lines.push('- 无可靠建议（null）')
+  } else {
+    lines.push(`- 状态值：${report.suggestion.value}`)
+    lines.push(`- Unicode 码点位置：${report.suggestion.start}`)
+    lines.push(`- 原样引文：“${report.suggestion.quote}”`)
+    lines.push(`- 系统填写：${report.suggestion.chapter_id} / ${report.suggestion.revision_id} / ${report.suggestion.version} / ${report.suggestion.target_kind}:${report.suggestion.target_id}`)
+  }
+  if (report.errors?.length) lines.push('', '## 校验错误', ...report.errors.map(error => `- ${error}`))
+  return `${lines.join('\n')}\n`
+}
+
+/**
+ * Strict chapter check: immutable revision + author-selected entity snapshot.
+ * Model output is limited to issues + suggestion; identity/version fields are
+ * filled by this server function. Reports are stored under 06_review/ only.
+ */
+export async function runStrictChapterCheck(workspace, projectRef, input = {}) {
+  const normalized = normalizeStrictChapterCheckInput(input)
+  const chapterId = normalized.source.chapter_id
+  const draft = await getChapterDraft(workspace, projectRef, chapterId, normalized.source.version)
+  const actualSource = createChapterRevisionRef({ chapterId, version: draft.version, content: draft.content })
+  if (normalized.source.content_hash !== actualSource.content_hash) {
+    throw new LibraryError('stale-revision', `章修订内容哈希不一致：输入 ${normalized.source.content_hash}，当前 ${actualSource.content_hash}`)
+  }
+  if (normalized.source.revision_id !== actualSource.revision_id) {
+    throw new LibraryError('stale-revision', `章修订 ID 不一致：输入 ${normalized.source.revision_id}，当前 ${actualSource.revision_id}`)
+  }
+  const targetInfo = await getStrictChapterCheckTarget(workspace, projectRef, normalized.target)
+  if (normalized.target.kind === 'world_rules') {
+    for (const rule of normalized.target.rules) {
+      const current = targetInfo.versions?.[rule.section]
+      if (rule.expected_version !== current) {
+        const error = new LibraryError('expected-version-mismatch', `世界规则“${rule.section}”版本已变化：输入 ${rule.expected_version}，当前 ${current}`)
+        error.details = { section: rule.section, expected_version: rule.expected_version, current_version: current }
+        throw error
+      }
+    }
+  } else if (normalized.expected_version !== targetInfo.version) {
+    const error = new LibraryError('expected-version-mismatch', `目标实体版本已变化：输入 ${normalized.expected_version}，当前 ${targetInfo.version}`)
+    error.details = { expected_version: normalized.expected_version, current_version: targetInfo.version }
+    throw error
+  }
+  const user = buildStrictChapterCheckPrompt({
+    source: actualSource, target: normalized.target, snapshot: targetInfo.snapshot, content: draft.content,
+  })
+  const config = { ...ROLE_CONFIGS.reviewer, system: STRICT_CHAPTER_CHECK_SYSTEM_PROMPT, maxTokens: 3000 }
+  const result = await invokeStructuredModel(input.invoke, {
+    role: 'reviewer', system: config.system, user, temperature: config.temperature,
+    reasoning: config.reasoning, reasoningEffort: config.reasoningEffort, maxTokens: config.maxTokens,
+    signal: input.signal,
+  }, {
+    parse: text => parseStrictChapterCheckOutput(text, { content: draft.content }),
+  })
+  const parsed = isRecord(result.parsed) ? result.parsed : { valid: false, errors: ['模型输出缺少结构化校验结果。'], issues: [], suggestion: null }
+  const valid = result.valid === true && parsed.valid === true
+  const project = await getProject(workspace, projectRef)
+  const id = timestampId('strict')
+  const createdAt = new Date().toISOString()
+  const targetVersion = normalized.target.kind === 'world_rules' ? targetInfo.versions : targetInfo.version
+  const suggestion = valid && parsed.suggestion ? {
+    ...parsed.suggestion,
+    chapter_id: actualSource.chapter_id,
+    revision_id: actualSource.revision_id,
+    version: actualSource.version,
+    content_hash: actualSource.content_hash,
+    target_kind: normalized.target.kind,
+    target_id: strictTargetIdentity(normalized.target),
+    field: normalized.target.field || '',
+    target_version: targetVersion,
+  } : null
+  const report = {
+    formatVersion: 1, id, type: 'strict-chapter-check', projectId: project.id,
+    chapterId, createdAt, source: actualSource, target: normalized.target,
+    expected_version: normalized.target.kind === 'world_rules'
+      ? Object.fromEntries(normalized.target.rules.map(rule => [rule.section, rule.expected_version]))
+      : normalized.expected_version,
+    current_version: targetVersion, valid, errors: valid ? [] : (parsed.errors || []),
+    issues: valid ? parsed.issues : [], suggestion,
+    attempts: result.attempts || [], model: result.meta || {}, status: 'report-only',
+  }
+  const rel = `06_review/${chapterId}/strict-${id}.json`
+  const mdRel = `06_review/${chapterId}/strict-${id}.md`
+  await withProjectTransaction(workspace, projectRef, async session => {
+    await session.write(rel, JSON.stringify(report, null, 2) + '\n')
+    await session.write(mdRel, strictCheckToMarkdown(report))
+  }, { kind: 'strict-chapter-check-report' })
+  return { ...report, reportPath: rel, markdownPath: mdRel }
+}
+
 /**
  * Intelligent review center: review one saved immutable version, store report
  * under 06_review/ch_NNN/. Does not change chapter status or drafts.
@@ -87,16 +297,18 @@ export async function runChapterReview(workspace, projectRef, input = {}) {
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     modelResult = await invokeRoleModel(input.invoke, 'reviewer', user, input.signal)
     const text = cleanOutput(modelResult.text)
-    review = parseReviewerOutput(text)
+    review = parseReviewerOutput(text, { chapterId, draft: draft.content })
     attempts.push({ attempt, valid: review.valid, errors: review.errors })
     if (review.valid || attempt >= 2 || input.signal?.aborted) break
     user = `${baseUser}\n\n## 系统校验反馈（上一次审稿 JSON 无效，最多再试一次）\n${review.errors.join('；')}\n请重新输出完整合法的 JSON，保留六项 rubric 与 evidence，不要 Markdown 围栏。`
   }
+  review = annotateReviewAnchors(review, { text: draft.content, chapterId })
   const gate = computeQualityGate({ text: draft.content, review, chapterPlan: chapter.plan || {}, memory, styleGuide, characters: [], detectorOptions: { genre: project.genre || '' } })
   const id = timestampId('review')
   const createdAt = new Date().toISOString()
   const report = {
-    formatVersion: 2, id, type: 'chapter-review', projectId: project.id,
+    formatVersion: 3, id, type: 'chapter-review', projectId: project.id,
+    contentRev: analyzeTextBlocks(draft.content).content_rev,
     chapterId, chapterTitle: chapter.title, version: draft.version, draftFile: `05_drafts/${chapterId}/${draft.version}.md`,
     createdAt, review, gate, localDetection: gate.localDetection || localDetection, reviewAttempts: attempts,
     model: modelResult.meta || {}, status: 'report-only',

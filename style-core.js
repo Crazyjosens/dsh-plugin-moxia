@@ -921,6 +921,7 @@ export async function generateStyleProfile(workspace, projectRef, input = {}) {
       sourceFingerprint,
       sources,
       objective,
+      ...(existing && existing.sourceFingerprint === sourceFingerprint && isRecord(existing.quantitative) ? { quantitative: existing.quantitative } : {}),
       subjective: normalizeSubjectiveRecord(existing?.subjective),
       warnings,
       disclaimer: STYLE_DISCLAIMER,
@@ -928,6 +929,330 @@ export async function generateStyleProfile(workspace, projectRef, input = {}) {
     await session.write(STYLE_PROFILE_REL, `${JSON.stringify(profile, null, 2)}\n`)
     return { profile, reused: false }
   }, { kind: 'generate-style-profile', purpose: 'generate style profile' })
+}
+
+// ---------------------------------------------------------------------------
+// P3-2: quantitative style layer (author-accepted chapters only)
+
+export const QUANTITATIVE_STYLE_MIN_CHARS = 6000
+export const QUANTITATIVE_SCENE_MIN_CHARS = 800
+export const QUANTITATIVE_STYLE_METHOD = 'local-deterministic-quant-v1'
+const QUANTITATIVE_OVERRIDE_RELATIVE_THRESHOLD = 0.15
+const QUANTITATIVE_SCENE_KEYS = Object.freeze({ dialogue: '对话', fight: '打斗', ensemble: '群像' })
+const QUANTITATIVE_SCENE_ALIASES = Object.freeze({
+  '对话': 'dialogue', '对白': 'dialogue', dialogue: 'dialogue',
+  '打斗': 'fight', '战斗': 'fight', fight: 'fight', action: 'fight',
+  '群像': 'ensemble', ensemble: 'ensemble', '群戏': 'ensemble',
+})
+const QUANTITATIVE_ADJECTIVES = normalizePhraseList([
+  '温柔', '冰冷', '寒冷', '温暖', '炎热', '巨大', '渺小', '明亮', '昏暗', '安静', '嘈杂', '寂静', '喧闹',
+  '漂亮', '美丽', '英俊', '丑陋', '愤怒', '悲伤', '高兴', '快乐', '痛苦', '焦急', '紧张', '平静', '严肃',
+  '沉重', '轻松', '坚定', '犹豫', '疑惑', '惊讶', '恐惧', '雪白', '通红', '漆黑', '碧绿', '金黄', '认真',
+  '仔细', '缓慢', '迅速', '轻轻', '慢慢', '缓缓', '微微', '淡淡', '深深', '苍白', '红润', '湿润', '干燥',
+  '破旧', '崭新', '古老', '年轻', '苍老', '瘦削', '高大', '矮小', '宽阔', '狭窄', '深邃', '清澈', '浑浊',
+])
+const QUANTITATIVE_SUBJECTS = ['我们', '你们', '他们', '她们', '它们', '咱们', '大家', '众人', '我', '你', '您', '他', '她', '它']
+const QUANTITATIVE_STOP_HAN = new Set(Array.from('的了是在我你他她它们这那不和与就都也很还又被把给让到上下里中说说道着过地得一个吗呢吧啊呀么其之而或但却因所以于为对从向跟比能会要可没有'))
+
+function quantSceneKey(value) {
+  const raw = String(value ?? '').trim()
+  if (raw === '') return ''
+  return QUANTITATIVE_SCENE_ALIASES[raw] || QUANTITATIVE_SCENE_ALIASES[raw.toLowerCase()] || ''
+}
+
+function quantSceneLabels(value) {
+  const list = Array.isArray(value) ? value : [value]
+  const out = []
+  for (const item of list) {
+    const key = quantSceneKey(item)
+    if (key && !out.includes(key)) out.push(key)
+  }
+  return out
+}
+
+function quantSentenceLengths(text) {
+  return String(text ?? '').split(/[。！？!?…]+/u)
+    .map(fragment => nonSpaceLen(fragment.replace(/[“”「」『』（）()《》〈〉【】\n]/gu, '')))
+    .filter(length => length > 0)
+}
+
+function quantPercentile(sorted, ratio) {
+  if (sorted.length === 0) return 0
+  const position = (sorted.length - 1) * ratio
+  const lower = Math.floor(position)
+  const upper = Math.ceil(position)
+  if (lower === upper) return sorted[lower]
+  return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower)
+}
+
+function quantSentenceStats(lengths) {
+  const sorted = [...lengths].sort((a, b) => a - b)
+  const count = sorted.length
+  const mean = count > 0 ? sorted.reduce((sum, value) => sum + value, 0) / count : 0
+  const variance = count > 0 ? sorted.reduce((sum, value) => sum + (value - mean) ** 2, 0) / count : 0
+  const std = Math.sqrt(variance)
+  const shareOf = predicate => (count > 0 ? round4(sorted.filter(predicate).length / count) : 0)
+  return {
+    count,
+    mean: round4(mean),
+    std: round4(std),
+    cv: mean > 0 ? round4(std / mean) : 0,
+    min: count > 0 ? sorted[0] : 0,
+    p10: round4(quantPercentile(sorted, 0.1)),
+    p25: round4(quantPercentile(sorted, 0.25)),
+    median: round4(quantPercentile(sorted, 0.5)),
+    p75: round4(quantPercentile(sorted, 0.75)),
+    p90: round4(quantPercentile(sorted, 0.9)),
+    max: count > 0 ? sorted[count - 1] : 0,
+    buckets: {
+      short: shareOf(length => length <= 12),
+      medium: shareOf(length => length > 12 && length < 36),
+      long: shareOf(length => length >= 36),
+    },
+    bucketBounds: { shortMax: 12, longMin: 36 },
+  }
+}
+
+function quantSynonymCycle(text, windowChars = 200) {
+  const lastSeen = new Map()
+  let repeats = 0
+  let nearRepeats = 0
+  for (let index = 0; index + 1 < text.length; index += 1) {
+    const first = text[index]
+    const second = text[index + 1]
+    if (!/\p{Script=Han}/u.test(first) || !/\p{Script=Han}/u.test(second)) continue
+    if (QUANTITATIVE_STOP_HAN.has(first) || QUANTITATIVE_STOP_HAN.has(second)) continue
+    const bigram = first + second
+    if (lastSeen.has(bigram)) {
+      repeats += 1
+      if (index - lastSeen.get(bigram) <= windowChars) nearRepeats += 1
+    }
+    lastSeen.set(bigram, index)
+  }
+  return {
+    rate: repeats > 0 ? round4((repeats - nearRepeats) / repeats) : 0,
+    repeatedBigrams: repeats,
+    nearRepeats,
+    windowChars,
+    method: '实词（双字）重复中，间隔超过窗口才再次出现的比例；越高表示越倾向换词或延后重复。词表/窗口启发式，仅作观察。',
+  }
+}
+
+function quantSubjectOmission(text, characters) {
+  const narration = stripDialogue(text)
+  const sentences = narration.split(/[。！？!?…\n]+/u)
+    .map(sentence => sentence.replace(/[“”「」『』（）()《》〈〉【】\s]/gu, ''))
+    .filter(sentence => sentence.length >= 2 && /\p{Script=Han}/u.test(sentence))
+  const names = (Array.isArray(characters) ? characters : [])
+    .map(character => String(character?.name || '').trim()).filter(Boolean)
+  const markers = [...names, ...QUANTITATIVE_SUBJECTS].sort((a, b) => b.length - a.length)
+  let omitted = 0
+  for (const sentence of sentences) {
+    const head = Array.from(sentence).slice(0, 8).join('')
+    if (!markers.some(marker => head.includes(marker))) omitted += 1
+  }
+  return {
+    rate: sentences.length > 0 ? round4(omitted / sentences.length) : 0,
+    omitted,
+    narrationSentences: sentences.length,
+    method: '旁白句（剔除引号内对白）句首 8 字内未出现代词或角色名即计为主语省略。启发式，仅作观察。',
+  }
+}
+
+function computeQuantitativeMetrics(text, characters = []) {
+  const normalized = String(text ?? '').replace(/\r\n?/g, '\n').trim()
+  const analysis = analyzeText(normalized)
+  const nonSpace = analysis.nonSpaceChars || 0
+  const paragraphs = splitStyleParagraphs(normalized)
+  const paragraphLengths = paragraphs.map(paragraph => nonSpaceLen(paragraph))
+  const paragraphMean = paragraphLengths.length > 0 ? paragraphLengths.reduce((sum, value) => sum + value, 0) / paragraphLengths.length : 0
+  const paragraphVariance = paragraphLengths.length > 0 ? paragraphLengths.reduce((sum, value) => sum + (value - paragraphMean) ** 2, 0) / paragraphLengths.length : 0
+  const adjectiveCount = QUANTITATIVE_ADJECTIVES.reduce((sum, phrase) => sum + countPhraseHits(normalized, [phrase]), 0)
+  const leCount = (normalized.match(/了/gu) || []).length
+  const cycle = quantSynonymCycle(normalized)
+  const omission = quantSubjectOmission(normalized, characters)
+  return {
+    sentenceLength: quantSentenceStats(quantSentenceLengths(normalized)),
+    dialogueRatio: round4(Number(analysis.dialogueRatio) || 0),
+    adjectiveDensityPer1000: per1000(adjectiveCount, nonSpace),
+    adjectiveCount,
+    paragraphLengthVariance: {
+      mean: round4(paragraphMean),
+      variance: round4(paragraphVariance),
+      std: round4(Math.sqrt(paragraphVariance)),
+      paragraphCount: paragraphs.length,
+    },
+    leDensityPer1000: per1000(leCount, nonSpace),
+    leCount,
+    synonymCycleRate: cycle.rate,
+    synonymCycleDetail: { repeatedBigrams: cycle.repeatedBigrams, nearRepeats: cycle.nearRepeats, windowChars: cycle.windowChars },
+    subjectOmissionRate: omission.rate,
+    subjectOmissionDetail: { omitted: omission.omitted, narrationSentences: omission.narrationSentences },
+    nonSpaceChars: nonSpace,
+    methodNotes: {
+      sentenceLength: '按句末标点切分，统计非空白字符数（含标点）。',
+      dialogueRatio: '引号内对白字符占全文非空白字符比例（与文风档案 objective.dialogue.ratio 同源）。',
+      adjectiveDensityPer1000: '常见形容词词表命中次数 / 非空白字符 × 1000；词表启发式，仅作观察。',
+      paragraphLengthVariance: '各段非空白字符数的总体方差。',
+      leDensityPer1000: '「了」字数 / 非空白字符 × 1000。',
+      synonymCycleRate: cycle.method,
+      subjectOmissionRate: omission.method,
+    },
+  }
+}
+
+const QUANTITATIVE_OVERRIDE_FIELDS = [
+  ['sentenceLength.mean', metrics => metrics.sentenceLength.mean],
+  ['sentenceLength.cv', metrics => metrics.sentenceLength.cv],
+  ['sentenceLength.buckets.short', metrics => metrics.sentenceLength.buckets.short],
+  ['sentenceLength.buckets.long', metrics => metrics.sentenceLength.buckets.long],
+  ['dialogueRatio', metrics => metrics.dialogueRatio],
+  ['adjectiveDensityPer1000', metrics => metrics.adjectiveDensityPer1000],
+  ['paragraphLengthVariance.std', metrics => metrics.paragraphLengthVariance.std],
+  ['leDensityPer1000', metrics => metrics.leDensityPer1000],
+  ['synonymCycleRate', metrics => metrics.synonymCycleRate],
+  ['subjectOmissionRate', metrics => metrics.subjectOmissionRate],
+]
+
+function quantOverride(baseMetrics, sceneMetrics) {
+  const override = {}
+  for (const [key, read] of QUANTITATIVE_OVERRIDE_FIELDS) {
+    const baseline = read(baseMetrics)
+    const value = read(sceneMetrics)
+    if (!Number.isFinite(baseline) || !Number.isFinite(value)) continue
+    const scale = Math.max(Math.abs(baseline), 0.01)
+    if (Math.abs(value - baseline) / scale >= QUANTITATIVE_OVERRIDE_RELATIVE_THRESHOLD) {
+      override[key] = { value: round4(value), baseline: round4(baseline), delta: round4(value - baseline) }
+    }
+  }
+  return override
+}
+
+function buildQuantitativeLayer(samples, characters, opts = {}) {
+  const joined = samples.map(sample => sample.text).join('\n\n')
+  const metrics = computeQuantitativeMetrics(joined, characters)
+  const warnings = []
+  const scenes = {}
+  const chapterScenes = isRecord(opts.chapterScenes) ? opts.chapterScenes : {}
+  const grouped = new Map()
+  for (const sample of samples) {
+    for (const key of quantSceneLabels(chapterScenes[sample.chapterId])) {
+      if (!grouped.has(key)) grouped.set(key, [])
+      grouped.get(key).push(sample)
+    }
+  }
+  for (const key of Object.keys(QUANTITATIVE_SCENE_KEYS)) {
+    const group = grouped.get(key)
+    if (!group || group.length === 0) continue
+    const label = QUANTITATIVE_SCENE_KEYS[key]
+    const sceneText = group.map(sample => sample.text).join('\n\n')
+    const sceneChars = nonSpaceLen(sceneText)
+    if (sceneChars < QUANTITATIVE_SCENE_MIN_CHARS) {
+      warnings.push(`场景“${label}”样本仅 ${sceneChars} 字（低于 ${QUANTITATIVE_SCENE_MIN_CHARS} 字），未生成场景差异卡。`)
+      continue
+    }
+    const sceneMetrics = computeQuantitativeMetrics(sceneText, characters)
+    const override = quantOverride(metrics, sceneMetrics)
+    if (Object.keys(override).length === 0) {
+      warnings.push(`场景“${label}”与总体基线差异未超过 ${Math.round(QUANTITATIVE_OVERRIDE_RELATIVE_THRESHOLD * 100)}%，未写入 override。`)
+      continue
+    }
+    scenes[key] = {
+      scene: label,
+      sampleCount: group.length,
+      chapterIds: [...new Set(group.map(sample => sample.chapterId).filter(Boolean))],
+      chars: sceneChars,
+      override,
+      note: '只写与总体基线差异超过阈值的指标（value=场景值，baseline=总体基线，delta=差值）。',
+    }
+  }
+  const totalChars = samples.reduce((sum, sample) => sum + (Number(sample.chars) || nonSpaceLen(sample.text)), 0)
+  return {
+    formatVersion: 1,
+    method: QUANTITATIVE_STYLE_METHOD,
+    generatedAt: nowIso(),
+    minChars: QUANTITATIVE_STYLE_MIN_CHARS,
+    totalChars,
+    sampleCount: samples.length,
+    sourceFingerprint: sha256Hex(JSON.stringify(samples.map(sample => [sample.chapterId || '', sample.hash || sha256Hex(canonicalStyleText(sample.text))]))),
+    chapterIds: [...new Set(samples.map(sample => sample.chapterId).filter(Boolean))],
+    metrics,
+    scenes,
+    warnings,
+    notes: [
+      '量化风格层只从作者已验收章节计算，机器生成文本与未验收草稿永不进入；重算只能由作者显式触发。',
+      '所有数值是观察值而非硬性模板，只宜稀疏注入作参考；题材、场景与叙事目的都会造成合理差异。',
+      '形容词密度、同义词循环率、主语省略率均为透明词表/标点启发式，只作线索。',
+    ],
+    disclaimer: '本量化层由本地确定性脚本生成，不调用模型，不判断作者身份，不是硬性模板。',
+  }
+}
+
+/**
+ * P3-2 author-triggered quantitative style recompute. Only author-accepted
+ * chapter versions are read; raw/external/machine samples are rejected. Refuses
+ * (and writes nothing) when fewer than 6000 non-space author chars are available
+ * or when more than one genre is declared. Writes `profile.quantitative` into
+ * .novel/style/profile.json while preserving the existing objective/subjective
+ * layers untouched.
+ */
+export async function generateQuantitativeStyle(workspace, projectRef, input = {}) {
+  const opts = isRecord(input) ? input : {}
+  const project = await getProject(workspace, projectRef)
+  if (opts.includeAccepted === false || (Array.isArray(opts.samples) && opts.samples.length > 0)) {
+    throw new LibraryError('quantitative-author-samples-only', '量化风格层只从作者已验收章节计算；外部样本与机器生成文本永不回写风格卡。')
+  }
+  const requestedIds = (Array.isArray(opts.chapterIds) ? opts.chapterIds : (Array.isArray(opts.chapters) ? opts.chapters : []))
+    .filter(id => typeof id === 'string' && id.trim() !== '')
+  const collected = await collectStyleSamples(workspace, projectRef, {
+    includeAccepted: true,
+    ...(typeof opts.chapter === 'string' && opts.chapter.trim() !== '' ? { chapter: opts.chapter.trim() } : {}),
+    ...(requestedIds.length > 0 ? { chapters: requestedIds } : {}),
+    maxSamples: opts.maxSamples,
+    maxSampleChars: opts.maxSampleChars,
+    maxTotalChars: opts.maxTotalChars,
+  })
+  const samples = collected.samples.filter(sample => sample.origin === 'author' && sample.chapterId)
+  if (samples.length === 0) throw new LibraryError('no-style-samples', '没有可用于量化风格层的作者已验收章节（只接受作者验收版本）。')
+  const totalChars = samples.reduce((sum, sample) => sum + sample.chars, 0)
+  if (totalChars < QUANTITATIVE_STYLE_MIN_CHARS) {
+    throw new LibraryError('style-sample-too-small', `量化风格层至少需要 ${QUANTITATIVE_STYLE_MIN_CHARS} 字作者已验收样本；当前仅 ${totalChars} 字（还差 ${QUANTITATIVE_STYLE_MIN_CHARS - totalChars} 字），已拒绝计算且未写入风格档案。`)
+  }
+  const genres = new Set()
+  for (const token of String(project.genre || '').split(/[\/、,，|+＋\s]+/u)) if (token.trim()) genres.add(token.trim())
+  const chapterGenres = isRecord(opts.chapterGenres) ? opts.chapterGenres : {}
+  for (const sample of samples) {
+    const declared = chapterGenres[sample.chapterId]
+    if (typeof declared === 'string' && declared.trim()) genres.add(declared.trim())
+  }
+  if (genres.size > 1) {
+    throw new LibraryError('style-genres-mixed', `量化风格层检测到多个题材（${[...genres].join('、')}），拒绝混合计算；请只保留同一题材的已验收章节后重试，未写入风格档案。`)
+  }
+  let characters = []
+  try { characters = (await getCharacters(workspace, projectRef)).characters || [] } catch { characters = [] }
+  const quantitative = buildQuantitativeLayer(samples, characters, opts)
+  return withProjectTransaction(workspace, projectRef, async (session, meta) => {
+    const existing = await readJsonSession(session, STYLE_PROFILE_REL, 'invalid-style-profile', '文风档案')
+    const now = nowIso()
+    const base = isRecord(existing) ? existing : {}
+    const profile = {
+      formatVersion: STYLE_FORMAT_VERSION,
+      id: typeof base.id === 'string' && base.id ? base.id : `style_${randomUUID().slice(0, 12)}`,
+      projectId: meta.id,
+      createdAt: typeof base.createdAt === 'string' && base.createdAt ? base.createdAt : now,
+      updatedAt: now,
+      revision: (Number.isFinite(base.revision) ? base.revision : 0) + 1,
+      sourceFingerprint: typeof base.sourceFingerprint === 'string' ? base.sourceFingerprint : '',
+      sources: Array.isArray(base.sources) ? base.sources : samples.map(sourceMetadata),
+      objective: isRecord(base.objective) ? base.objective : null,
+      subjective: normalizeSubjectiveRecord(base.subjective),
+      quantitative,
+      warnings: Array.isArray(base.warnings) ? base.warnings : [...BASE_OBJECTIVE_WARNINGS],
+      disclaimer: typeof base.disclaimer === 'string' && base.disclaimer ? base.disclaimer : STYLE_DISCLAIMER,
+    }
+    await session.write(STYLE_PROFILE_REL, `${JSON.stringify(profile, null, 2)}\n`)
+    return { profile, quantitative, reused: false }
+  }, { kind: 'generate-quantitative-style', purpose: 'generate quantitative style layer' })
 }
 
 /** Read the persisted profile only; never recomputes. Returns null when absent. */
