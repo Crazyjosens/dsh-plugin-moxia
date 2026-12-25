@@ -2,6 +2,54 @@
 
 本项目的重要变更记录在此。版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [2.3.0] - 2026-12-25
+
+### 新增
+
+#### P1 检索、上下文与可靠性
+
+- 工作区本地全文检索（`retrieval.js`）：基于 Node 内置 SQLite FTS5 的可重建索引，覆盖素材卡、已定稿章节、正式记忆与 Skill，返回来源锚点；纯本地，不调模型、不联网，支持增量同步与重建。
+- 上下文稳定前缀排序与分层缓存（`context-cache.js`）：静态/半静态块按文件特征与内容哈希复用，专项 Skill 置于尾部，减少多章重复组装。
+- 块级引用与过期标记：摘要、候选记忆、素材卡锚点带块级引用，并实时计算 `stale` 标记。
+- 事务日志记录 owner pid/phase，异常退出后自动恢复死进程日志，并做路径重叠保护。
+- 工作台模型/读取 RPC 非阻塞化与 `activeCall` 原子守卫，上下文预算与核心角色配置升级。
+
+#### P2 写作安全与提案门禁
+
+- 锚定审稿撤销（`workbenchUndoRevision`）：按快照块锚点与哈希撤销本轮修订，只生成新的候选文件，不改正式草稿与正典。
+- 逐章三阶段 token 预算台账（`usage-ledger.js`）：`reserve → observe → release`，以服务商真实用量结算、校验缓存命中算术、不估算命中；账本为 sidecar，不写正典。
+- 受保护写入提案（`write-guard.js` + `writeProposal*`）：影响预览、版本切换/人工锁定/并发修改/关联上下文变化等冲突判定，作者确认后才写入。
+- 证据校验的批量章纲提案（`propose-outline` / `outlineBatch*`）：逐条附原文证据与修改前后快照，冲突或已有草稿不覆盖，支持逐条审阅与应用。
+- 严格章节检查契约（`strictChapterCheck`）：服务端持有身份与码点引用，避免模型串章或误引。
+- 隔离叙事推演（`forecast.js`）：多条剧情分支只存 `.novel/forecasts/`，选择分支只生成 `selected-branch-plan.md` 候选，不动 `03_outline/`；正典变化后标记推演 `stale`。
+
+#### P3 表达质量与作者偏好闭环
+
+- 分层表达线索与量化作者文风层（`data/ai-tone-tiers.json` + `styleQuantitativeGenerate`）；改进对话引号笔误容忍与续写检查。
+- 自建 5 题材原创正反对照库与「鲜活声线」审稿清单（`genre-examples.json` / `genre-examples-core.js`）：注入写作上下文与审稿参考仅作方法建议，不是固定模板，也不新增评分阻断项。
+- 作者修改偏好闭环（`preference-diff-core.js`）：四要素候选（证据 / 结论 / 场景 / 使用次数）、语义合并与场景并集、冲突留待作者确认、提示注入剥离与拒绝、生命周期干跑预演。
+- 最小修订纪律（`revision-discipline-core.js`）：未改动区域 SHA-256 一致校验、首尾句与 ±3% 长度带提示、裁决顺序、止损与作者确认的工作台回退（新草稿文件，不动正典）、剧情不变性启发式证据。
+
+#### P4 可选增强与界面作者门禁
+
+- 四层卷规划（`volume-planning.js`，卷 → 弧 → 场景 → 章纲）：候选只存 `.novel/volume-plans/`，附下游受影响的人物状态/伏笔行数与包体统计，不写 `03_outline/` 或 `04_state/`。
+- 角色关系图谱投影（`relationship-graph.js`）：从角色卡「角色关系」投影节点与边，提供 FNV-1a 快照哈希与拓扑差异；看板用无外部依赖的 SVG 力导向图展示并支持快照比对。
+- 把自己的 TXT 导入为新项目（`import-project.js` / `import-project.mjs`）与从完整备份恢复为新项目（`backup-tool.mjs preview-project / restore-project`）：先预览、校验使用权、拒绝已存在目标目录；导入章节存为不可变草稿 v1（`草稿`），不自动定稿。
+- 界面串接 P2-4 / P2-6 / P3 与作者门禁面板：工作台显示验收门禁与特批原因提示、修订安全与预算恢复（哈希撤销）、大纲页证据章纲批次与四层卷规划、隔离叙事推演与过期警告。
+
+### 变更
+
+- `project-tool.mjs` 新增 `search`、`propose-outline`、`outline-batches`、`forecast`、`volume-plan`、`graph`、`genre-examples` 等命令；`backup-tool.mjs` 新增 `preview-project` / `restore-project`。
+- 同步更新 [README.md](README.md)，面向普通用户说明上述功能与界面入口。
+
+### 修复
+
+- 不再在每次打开会话时自动弹出素材库侧栏标签。
+
+### 测试
+
+- 新增 18 个测试文件，覆盖工作区检索、原子事务恢复、块级引用、上下文前缀与缓存、续写风格、锚定审稿撤销、预算台账、写入守卫、章纲批次、严格章节检查、叙事推演、分层表达线索、量化文风、表达质量、导入/恢复为新项目、卷规划与关系图、作者门禁界面及工作台性能。
+
 ## [2.2.0] - 2026-12-24
 
 ### 新增
