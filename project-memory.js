@@ -5,8 +5,11 @@
  * live under .novel/proposals and never reach canon until the author confirms
  * both chapter finalization and proposal application.
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { LibraryError, isRecord } from './core.js'
+import { splitBlocksWithOffsets } from './retrieval.js'
 import {
   CHAPTER_STATUSES,
   FORESHADOW_STATUSES,
@@ -42,6 +45,88 @@ function clean(value, max = 20000) {
   const str = value.replace(/\r\n?/g, '\n').trim()
   if (str.length > max) throw new LibraryError('field-too-long', `内容超过 ${max} 个字符。`)
   return str
+}
+
+// ---------------------------------------------------------------------------
+// Block-level references (P1-3). A reference points at a paragraph of a
+// chapter version by the sha256 of its normalized text. When a later chapter
+// version no longer contains that paragraph the reference is only marked
+// stale — it is never deleted or rewritten.
+
+const REFERENCE_HASH = /^[0-9a-f]{8,128}$/i
+
+export function normalizeBlockText(textValue) {
+  return String(textValue ?? '').replace(/\r\n?/g, '\n').split('\n').map(line => line.replace(/[ \t]+$/g, '')).join('\n').trim()
+}
+
+export function chapterBlockHash(textValue) {
+  return createHash('sha256').update(normalizeBlockText(textValue)).digest('hex')
+}
+
+/** Split chapter text into blocks with stable hashes and exact offsets. */
+export function splitChapterBlocks(textValue) {
+  return splitBlocksWithOffsets(textValue).map(block => ({
+    block_hash: chapterBlockHash(block.text),
+    quote: block.text,
+    char_start: block.start,
+    char_end: block.end,
+  }))
+}
+
+export function normalizeReferences(list) {
+  if (list === undefined || list === null) return []
+  if (!Array.isArray(list)) throw new LibraryError('invalid-reference', 'references 必须是数组。')
+  if (list.length > 200) throw new LibraryError('invalid-reference', 'references 最多 200 条。')
+  return list.map((item, index) => {
+    if (!isRecord(item)) throw new LibraryError('invalid-reference', `references[${index}] 必须是对象。`)
+    const chapterId = String(item.chapter_id ?? item.chapterId ?? '').trim()
+    if (!/^ch_\d+$/.test(chapterId)) throw new LibraryError('invalid-reference', `references[${index}].chapter_id 必须是 ch_NNN 形式。`)
+    const blockHash = String(item.block_hash ?? item.blockHash ?? '').trim().toLowerCase()
+    if (!REFERENCE_HASH.test(blockHash)) throw new LibraryError('invalid-reference', `references[${index}].block_hash 无效。`)
+    const version = String(item.version ?? '').trim().slice(0, 20)
+    const quote = clean(item.quote === undefined || item.quote === null ? '' : String(item.quote), 4000)
+    const charStart = Number.isInteger(item.char_start) && item.char_start >= 0 ? item.char_start : 0
+    const charEnd = Number.isInteger(item.char_end) && item.char_end >= charStart ? item.char_end : charStart
+    return { chapter_id: chapterId, version, block_hash: blockHash, quote, char_start: charStart, char_end: charEnd, stale: item.stale === true }
+  })
+}
+
+function parseReferencesCell(cell) {
+  if (!cell) return []
+  try { return normalizeReferences(JSON.parse(cell)) } catch { return [] }
+}
+
+async function latestChapterBlocks(session, chapterId) {
+  const progress = csvRows((await session.read('04_state/chapter_progress.csv')) || '', PROGRESS_HEADERS)
+  const row = progress.find(item => item.id === chapterId)
+  const version = String(row?.current_version || row?.accepted_version || '').trim()
+  if (!version) return { version: '', blocks: [], hashes: new Set() }
+  const text = await session.read(`05_drafts/${chapterId}/${version}.md`)
+  if (text === null || text === undefined) return { version, blocks: [], hashes: new Set() }
+  const blocks = splitChapterBlocks(text)
+  return { version, blocks, hashes: new Set(blocks.map(block => block.block_hash)) }
+}
+
+async function annotateReferencesWithSession(session, references, cache = new Map()) {
+  const out = []
+  for (const ref of normalizeReferences(references)) {
+    let entry = cache.get(ref.chapter_id)
+    if (!entry) { entry = await latestChapterBlocks(session, ref.chapter_id); cache.set(ref.chapter_id, entry) }
+    const next = { ...ref }
+    if (!next.version && entry.version) next.version = entry.version
+    if (!next.quote || next.char_end <= next.char_start) {
+      const block = entry.blocks.find(item => item.block_hash === ref.block_hash)
+      if (block) { next.quote = block.quote; next.char_start = block.char_start; next.char_end = block.char_end }
+    }
+    next.stale = !entry.hashes.has(ref.block_hash)
+    out.push(next)
+  }
+  return out
+}
+
+/** Re-evaluate references against each chapter's latest draft version. */
+export async function annotateReferencesStale(workspace, projectRef, references) {
+  return withProjectRead(workspace, projectRef, async session => annotateReferencesWithSession(session, references))
 }
 
 function csvRows(textValue, headers) {
@@ -294,6 +379,7 @@ function applyChapterSummaryToFiles(cache, input, now) {
   if (input.characters !== undefined) summary.characters = Array.isArray(input.characters) ? input.characters.join(', ') : clean(input.characters, 2000)
   if (input.events !== undefined) summary.events = Array.isArray(input.events) ? input.events.join('；') : clean(input.events, 12000)
   if (input.openConflicts !== undefined) summary.open_conflicts = Array.isArray(input.openConflicts) ? input.openConflicts.join('；') : clean(input.openConflicts, 12000)
+  if (input.references !== undefined) summary.references = JSON.stringify(normalizeReferences(input.references))
   summary.version = row.current_version || ''
   summary.updated_at = now
   cache.set('04_state/memory/chapter_summaries.csv', stringifyCsv(CHAPTER_SUMMARY_HEADERS, rows))
@@ -491,7 +577,8 @@ export async function getMemory(workspace, projectRef, options = {}) {
       bookSummary: getSection(book.sections, '全书摘要'),
       bookSummarySections: book.sections,
       volumeSummaries: csvRows((await session.read('04_state/memory/volume_summaries.csv')) || '', VOLUME_SUMMARY_HEADERS),
-      chapterSummaries: csvRows((await session.read('04_state/memory/chapter_summaries.csv')) || '', CHAPTER_SUMMARY_HEADERS),
+      chapterSummaries: csvRows((await session.read('04_state/memory/chapter_summaries.csv')) || '', CHAPTER_SUMMARY_HEADERS)
+        .map(row => ({ ...row, references: parseReferencesCell(row.references) })),
       characterStates: parseStates((await session.read('04_state/characters_state.md')) || ''),
       stateHistory: options?.contextOnly === true ? [] : csvRows((await session.read('04_state/character_state_history.csv')) || '', HISTORY_HEADERS),
       foreshadowing,
@@ -514,6 +601,8 @@ function assertProposalPayload(proposal, chapter) {
   for (const key of ['characterStates', 'timeline', 'foreshadowing', 'items']) {
     if (payload[key] !== undefined && !Array.isArray(payload[key])) throw new LibraryError('invalid-proposal', `payload.${key} 必须是数组。`)
   }
+  // P1-3: optional block references. Old proposals without this field remain valid.
+  if (payload.references !== undefined) normalizeReferences(payload.references)
 }
 
 /**
@@ -565,6 +654,11 @@ export async function proposeChapterMemory(workspace, projectRef, input = {}) {
       }
     }
     const fileName = `.novel/proposals/memory-${chapter}-${proposal.id}.json`
+    if (payload.references !== undefined) {
+      // Fill quote/offsets when omitted and flag references that already point
+      // at text the latest chapter version no longer contains.
+      proposal.payload = { ...payload, references: await annotateReferencesWithSession(session, payload.references) }
+    }
     await session.write(fileName, JSON.stringify(proposal, null, 2) + '\n')
     return { ...proposal, fileName }
   }, { kind: 'propose-memory' })
@@ -633,6 +727,7 @@ export async function applyMemoryProposal(workspace, projectRef, input = {}) {
       characters: payload.characters || [],
       events: payload.events || [],
       openConflicts: payload.openConflicts || [],
+      references: payload.references,
     }, now)
     counts.summary = 1
     for (const [path, value] of cache.entries()) if (typeof value === 'string' && value !== await session.read(path)) await session.write(path, value)
@@ -659,4 +754,65 @@ export async function rejectMemoryProposal(workspace, projectRef, proposalId) {
     }
     throw new LibraryError('proposal-not-found', '找不到候选记忆。')
   }, { kind: 'reject-memory-proposal' })
+}
+
+/**
+ * Data-layer view of every block reference for a project (P1-3): formal
+ * chapter-summary references, proposal references and material-card excerpt
+ * anchors. Stale flags are computed against the latest chapter version; the
+ * stored references themselves are never rewritten or deleted here.
+ */
+export async function listReferenceReport(workspace, projectRef) {
+  return withProjectRead(workspace, projectRef, async (session, meta) => {
+    const cache = new Map()
+    const summaryRows = csvRows((await session.read('04_state/memory/chapter_summaries.csv')) || '', CHAPTER_SUMMARY_HEADERS)
+    const summaryReferences = []
+    for (const row of summaryRows) {
+      const refs = parseReferencesCell(row.references)
+      if (refs.length === 0) continue
+      summaryReferences.push({
+        chapter: row.chapter,
+        summaryVersion: row.version || '',
+        references: await annotateReferencesWithSession(session, refs, cache),
+      })
+    }
+    const proposalReferences = []
+    for (const entry of await session.list('.novel/proposals')) {
+      if (!entry.isFile || !entry.name.endsWith('.json')) continue
+      let value
+      try { value = JSON.parse((await session.read(`.novel/proposals/${entry.name}`)) || '{}') } catch { continue }
+      if (!value || value.type !== 'chapter-memory' || !isRecord(value.payload) || !Array.isArray(value.payload.references)) continue
+      proposalReferences.push({
+        proposalId: value.id,
+        chapter: value.chapter,
+        status: value.status,
+        references: await annotateReferencesWithSession(session, value.payload.references, cache),
+      })
+    }
+    const cardAnchors = []
+    let libraryRaw = null
+    try { libraryRaw = await readFile(join(workspace, '.dsh', 'novel-materials', 'library.json'), 'utf8') } catch {}
+    if (libraryRaw) {
+      try {
+        const library = JSON.parse(libraryRaw.replace(/^\uFEFF/, ''))
+        for (const card of Array.isArray(library?.cards) ? library.cards : []) {
+          if (!card || card.deletedAt || card.archivedAt || !isRecord(card.excerptAnchor)) continue
+          const anchor = card.excerptAnchor
+          if (anchor.project_id && anchor.project_id !== meta.id) continue
+          if (anchor.project && anchor.project !== meta.directory && anchor.project !== meta.id && anchor.project !== meta.title) continue
+          const chapterId = String(anchor.chapter_id || '')
+          if (!/^ch_\d+$/.test(chapterId)) continue
+          let entry = cache.get(chapterId)
+          if (!entry) { entry = await latestChapterBlocks(session, chapterId); cache.set(chapterId, entry) }
+          cardAnchors.push({
+            cardId: card.id,
+            title: card.title || '',
+            excerptAnchor: anchor,
+            stale: !entry.hashes.has(String(anchor.block_hash || '').toLowerCase()),
+          })
+        }
+      } catch { /* a malformed library is reported elsewhere; references stay readable */ }
+    }
+    return { projectId: meta.id, projectDirectory: meta.directory, summaryReferences, proposalReferences, cardAnchors }
+  })
 }

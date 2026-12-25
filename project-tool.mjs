@@ -13,6 +13,7 @@
  *   node project-tool.mjs recommend <workspace> <projectId> [--chapter ch_001] [--limit 5] [--query "..."] [--emotion "..."] [--include-recent]
  *   node project-tool.mjs propose-memory <workspace> <projectId> <chapterId> --file <payload.json>
  *   node project-tool.mjs proposals <workspace> <projectId>
+ *   node project-tool.mjs references <workspace> <projectId>
  *   node project-tool.mjs skills <workspace>
  *   node project-tool.mjs techniques <workspace> [--query "..."]
  *   node project-tool.mjs search <workspace> --query "..." [--scope card,chapter,memory,skill] [--project <id|目录名>] [--limit 10] [--rebuild]
@@ -20,7 +21,7 @@
 import { readFile } from 'node:fs/promises'
 import { LibraryError } from './core.js'
 import { listProjects } from './project-store.js'
-import { getMemory, proposeChapterMemory } from './project-memory.js'
+import { annotateReferencesStale, getMemory, listReferenceReport, proposeChapterMemory } from './project-memory.js'
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
 import { listSkills } from './skill-store.js'
 import { listTechniques } from './techniques-store.js'
@@ -98,8 +99,16 @@ async function run() {
   }
   if (command === 'proposals') {
     const memory = await getMemory(workspace, projectRef)
-    return { ok: true, pendingProposals: memory.pendingProposals, proposals: memory.proposals.map(item => ({ ...item, payload: undefined })) }
+    const proposals = []
+    for (const item of memory.proposals) {
+      const references = item.payload && Array.isArray(item.payload.references)
+        ? await annotateReferencesStale(workspace, projectRef, item.payload.references)
+        : undefined
+      proposals.push({ ...item, payload: undefined, ...(references ? { references } : {}) })
+    }
+    return { ok: true, pendingProposals: memory.pendingProposals, proposals }
   }
+  if (command === 'references') return { ok: true, ...(await listReferenceReport(workspace, projectRef)) }
   throw new LibraryError('usage', '未知命令。支持 list / context / recommend / propose-memory / proposals / skills / techniques / search。')
 }
 

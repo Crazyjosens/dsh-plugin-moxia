@@ -5,7 +5,7 @@
  * repair identifiers. The legacy permissive functions remain in core.js for
  * API compatibility, but all RPC/CLI paths use this module.
  */
-import { LIMITS, LibraryError, STAGES, TAG_VOCABULARY, isRecord, normalizeStage, normalizeTags } from './core.js'
+import { LIMITS, LibraryError, STAGES, TAG_VOCABULARY, isRecord, normalizeExcerptAnchor, normalizeStage, normalizeTags } from './core.js'
 
 export const SCHEMA_VERSION = 2
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -180,6 +180,7 @@ export function validateStoredCard(raw, index = 0, options = {}) {
   for (const [key, value] of [['createdAt', createdAt], ['updatedAt', updatedAt]]) {
     if (value !== '' && !validDate(value)) throw invalid('invalid-field', `${path}.${key} 不是有效时间。`, { path: `${path}.${key}` })
   }
+  const excerptAnchor = raw.excerptAnchor === undefined ? undefined : normalizeExcerptAnchor(raw.excerptAnchor)
   const card = {
     ...raw,
     id,
@@ -204,6 +205,8 @@ export function validateStoredCard(raw, index = 0, options = {}) {
     createdAt,
     updatedAt,
   }
+  if (excerptAnchor) card.excerptAnchor = excerptAnchor
+  else if ('excerptAnchor' in card) delete card.excerptAnchor
   return card
 }
 
@@ -291,7 +294,7 @@ export function migrateSourcesDocument(raw) {
  */
 export function validateContentPatch(patch) {
   if (!isRecord(patch)) throw invalid('invalid-card', '卡片修改内容必须是对象。')
-  const allowed = new Set(['title', 'type', 'tags', 'stage', 'level', 'status', 'scope', 'source', 'breakdown', 'variation', 'excerpt'])
+  const allowed = new Set(['title', 'type', 'tags', 'stage', 'level', 'status', 'scope', 'source', 'breakdown', 'variation', 'excerpt', 'excerptAnchor'])
   for (const key of Object.keys(patch)) {
     if (!allowed.has(key)) throw invalid('field-not-editable', `字段 ${key} 不能通过普通内容编辑修改。`, { path: key })
   }
@@ -318,6 +321,10 @@ export function validateContentPatch(patch) {
   if ('breakdown' in patch) out.breakdown = normalizeStoredBreakdown(patch.breakdown, 'breakdown')
   if ('variation' in patch) out.variation = strictString(patch.variation, 'variation', LIMITS.variation)
   if ('excerpt' in patch) out.excerpt = strictString(patch.excerpt, 'excerpt', LIMITS.excerpt)
+  if ('excerptAnchor' in patch) {
+    const anchor = normalizeExcerptAnchor(patch.excerptAnchor)
+    out.excerptAnchor = anchor || null
+  }
   return out
 }
 
@@ -325,7 +332,7 @@ export function validateNewCardInput(input, options = {}) {
   const { user = false, statusDefault = 'ready' } = options
   if (!isRecord(input)) throw invalid('invalid-card', '卡片内容必须是对象。')
   if (typeof input.title !== 'string' || input.title.trim() === '') throw invalid('invalid-field', 'title 不能为空。', { path: 'title' })
-  const content = validateContentPatch(Object.fromEntries(Object.entries(input).filter(([key]) => ['title', 'type', 'tags', 'stage', 'level', 'status', 'scope', 'source', 'breakdown', 'variation', 'excerpt'].includes(key))))
+  const content = validateContentPatch(Object.fromEntries(Object.entries(input).filter(([key]) => ['title', 'type', 'tags', 'stage', 'level', 'status', 'scope', 'source', 'breakdown', 'variation', 'excerpt', 'excerptAnchor'].includes(key))))
   content.status = content.status || statusDefault
   if (content.level === undefined) content.level = 'scene'
   if (user && input.rating !== undefined) {

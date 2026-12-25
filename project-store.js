@@ -43,7 +43,7 @@ export const SCENE_HEADERS = ['id', '章节', '顺序', '标题', '地点', '人
 // exempted from) the author acceptance gate, even when it is later revised.
 export const PROGRESS_HEADERS = ['id', 'status', 'actual_words', 'current_version', 'updated_at', 'finalized_version', 'finalized_at', 'accepted_version', 'accepted_at', 'acceptance_mode', 'skipped_gates', 'acceptance_reason']
 export const VOLUME_SUMMARY_HEADERS = ['volume', 'title', 'summary', 'key_events', 'open_conflicts', 'updated_at']
-export const CHAPTER_SUMMARY_HEADERS = ['chapter', 'title', 'summary', 'characters', 'events', 'open_conflicts', 'version', 'updated_at']
+export const CHAPTER_SUMMARY_HEADERS = ['chapter', 'title', 'summary', 'characters', 'events', 'open_conflicts', 'version', 'updated_at', 'references']
 export const ITEM_HEADERS = ['id', 'item', 'owner', 'location', 'status', 'chapter', 'notes']
 
 const WORLD_LOCK_MARKER = '<!-- novel:locked -->'
