@@ -140,6 +140,7 @@
 - [作品文件与长篇记忆](docs/projects.md)：每部作品的文件夹长什么样、候选记忆怎么应用
 - [数据安全与自动备份](docs/data-safety.md) / [完整备份与恢复](docs/backup-restore.md)
 - [命令行工具参考](docs/cli.md)：给 AI 和开发者的批量操作说明
+- [聊天桥](docs/chat-bridge.md)：在聊天里完成写作、入库、验收与记忆应用（需作者在聊天中明确确认）
 - [更新记录](CHANGELOG.md) / [贡献指南](CONTRIBUTING.md)
 
 ## 许可证与第三方

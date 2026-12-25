@@ -67,4 +67,4 @@ node project-tool.mjs skills "<workspace>"
 node project-tool.mjs techniques "<workspace>" --query "反转"
 ```
 
-> 正式数据只应以界面写入为准；不要手工编辑 `library.json`、`sources.json`、`小说素材.md`，也不要让脚本直接改作品目录里的正式 Markdown / CSV。数据格式和更多约定见 [projects.md](projects.md)、[data-safety.md](data-safety.md)、[workbench.md](workbench.md)。
+> 正式数据默认以界面写入为准；不要手工编辑 `library.json`、`sources.json`、`小说素材.md`，也不要让脚本直接改作品目录里的正式 Markdown / CSV。工作区规则允许时，聊天路径可用 `chat-bridge.mjs` 在作者明确确认后写入正典（锁、备份、门禁与界面一致），详见 [chat-bridge.md](chat-bridge.md)。数据格式和更多约定见 [projects.md](projects.md)、[data-safety.md](data-safety.md)、[workbench.md](workbench.md)。
