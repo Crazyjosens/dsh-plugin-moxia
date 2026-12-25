@@ -443,13 +443,121 @@ function cloneContextSections(sections) {
   }))
 }
 
+// ---------------------------------------------------------------------------
+// P1-2: lightweight token budget, protected/compressible sections and
+// validated compression results (no model call is made here).
+
 /**
- * Assemble only task-relevant project context under a character budget.
+ * Deterministic, transparent token estimate for a light local budget:
+ * every CJK/full-width character counts as 1 token, other non-whitespace
+ * characters count 4-per-token (rounded up), whitespace is free. It is a
+ * conservative budget unit, not a provider tokenizer.
+ */
+export function estimateContextTokens(textValue) {
+  const text = String(textValue ?? '')
+  let wide = 0
+  let other = 0
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index)
+    if (code === 9 || code === 10 || code === 13 || code === 32) continue
+    if ((code >= 0x2E80 && code <= 0x9FFF) || (code >= 0xF900 && code <= 0xFAFF)
+      || (code >= 0xFF00 && code <= 0xFFEF) || (code >= 0x3000 && code <= 0x303F)) {
+      wide += 1
+    } else {
+      other += 1
+    }
+  }
+  return wide + Math.ceil(other / 4)
+}
+
+function contextError(code, message, details) {
+  const error = new LibraryError(code, message)
+  error.details = details
+  return error
+}
+
+function truncateTextToTokenBudget(text, maxTokens, suffix) {
+  const source = String(text ?? '')
+  if (maxTokens <= 0) return ''
+  if (estimateContextTokens(source) <= maxTokens) return source
+  if (maxTokens <= estimateContextTokens(suffix) + 40) return ''
+  let low = 0
+  let high = source.length
+  let best = -1
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    // Never cut a surrogate pair in half.
+    let safeMid = mid
+    if (safeMid > 0) {
+      const code = source.charCodeAt(safeMid - 1)
+      if (code >= 0xD800 && code <= 0xDBFF) safeMid -= 1
+    }
+    const candidate = `${source.slice(0, safeMid).trimEnd()}${suffix}`
+    if (estimateContextTokens(candidate) <= maxTokens) { best = safeMid; low = mid + 1 }
+    else high = mid - 1
+  }
+  if (best < 60) return ''
+  return `${source.slice(0, best).trimEnd()}${suffix}`
+}
+
+/**
+ * Validate pre-computed (e.g. future model-assisted) compression candidates:
+ * each candidate may only reference an allowed source ID that already exists
+ * in this context, must be uniquely addressable by source+title, and may
+ * never rewrite a protected section. Unknown source IDs are rejected.
+ */
+function applyValidatedContextCompression(allSections, compression) {
+  if (compression === undefined || compression === null) return
+  const entries = Array.isArray(compression)
+    ? compression
+    : (isRecord(compression) && Array.isArray(compression.sections) ? compression.sections : null)
+  if (!entries) {
+    throw contextError('invalid-context-compression', '压缩结果必须提供 sections 数组。', {})
+  }
+  const allowedSources = [...new Set(allSections.map(section => section.source))]
+  for (const [index, entry] of entries.entries()) {
+    if (!isRecord(entry) || typeof entry.source !== 'string' || typeof entry.text !== 'string' || !entry.text.trim()) {
+      throw contextError('invalid-context-compression', `compression.sections[${index}] 必须是 { source, text, title? }。`, { index })
+    }
+    const source = entry.source.trim()
+    if (!allowedSources.includes(source)) {
+      throw contextError('unknown-context-source', `压缩结果引用了不在允许集合中的来源：${source}`, {
+        source, allowedSources,
+      })
+    }
+    let matches = allSections.filter(section => section.source === source)
+    if (typeof entry.title === 'string' && entry.title.trim()) {
+      matches = matches.filter(section => section.title === entry.title.trim())
+    }
+    if (matches.length !== 1) {
+      throw contextError('ambiguous-context-source', `压缩结果的来源 ${source} 匹配到 ${matches.length} 个片段，请同时提供唯一 title。`, {
+        source, titles: matches.map(section => section.title), allowedSources,
+      })
+    }
+    const section = matches[0]
+    if (section.budgetClass === 'protected') {
+      throw contextError('protected-section-immutable', `受保护片段不可压缩：${section.title}`, {
+        title: section.title, source, budgetClass: section.budgetClass,
+      })
+    }
+    section.text = entry.text.trim()
+    section.compressed = true
+  }
+}
+
+/**
+ * Assemble only task-relevant project context under a token budget
+ * (`maxTokens`, preferred) or the legacy character budget (`maxChars`).
  * Formal data is read, never modified. A provenance record lists what was
  * included or truncated so a wrong suggestion can be traced to its sources.
  */
 export async function assembleWritingContext(workspace, projectRef, input = {}) {
-  const maxChars = Number.isFinite(Number(input.maxChars)) ? Math.max(2000, Math.min(60000, Math.round(Number(input.maxChars)))) : 36000
+  const tokenMode = input.maxTokens !== undefined && input.maxTokens !== null && Number.isFinite(Number(input.maxTokens))
+  const budgetMode = tokenMode ? 'tokens' : 'chars'
+  const maxTokens = tokenMode ? Math.max(64, Math.min(200000, Math.round(Number(input.maxTokens)))) : null
+  const maxChars = tokenMode
+    ? null
+    : (Number.isFinite(Number(input.maxChars)) ? Math.max(2000, Math.min(60000, Math.round(Number(input.maxChars)))) : 36000)
   const project = await getProject(workspace, projectRef)
   const outline = await getOutline(workspace, projectRef)
   const memory = await getMemory(workspace, projectRef, { contextOnly: true })
@@ -652,55 +760,134 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
 
   // Budget allocation. Mandatory sections (default preference, locked core
   // settings, current chapter plan and writing constraints) are never dropped
-  // or silently truncated: if they do not fit we fail explicitly and ask for a
-  // larger budget or a deliberate reduction by the author.
+  // or silently truncated. In token mode every stable-prefix section is also
+  // protected, which guarantees the prefix stays byte-identical across
+  // adjacent chapters instead of depending on this chapter's dynamic length.
+  for (const section of allSections) {
+    section.budgetClass = section.mandatory || (tokenMode && section.tier === 'prefix') ? 'protected' : 'compressible'
+    section.compressed = false
+  }
+  applyValidatedContextCompression(allSections, input.compression)
+
   const sectionHeader = section => `\n\n## ${section.title}\n（来源：${section.source}）\n`
   const renderSection = section => `${sectionHeader(section)}${section.includedText}\n`
-  const effectiveBudget = Math.max(0, maxChars - 480)
-  const mandatorySections = allSections.filter(section => section.mandatory)
-  const requiredChars = mandatorySections.reduce((sum, section) => sum + sectionHeader(section).length + section.text.length, 0)
-  if (requiredChars > effectiveBudget) {
-    const titles = mandatorySections.map(section => section.title).join('、')
-    throw new LibraryError('context-budget-insufficient', `当前字符预算 ${maxChars} 不足以容纳必要的核心设定与创作约束（至少需要 ${requiredChars + 480} 字符，包含：${titles}）。系统不会静默丢弃它们；请提高 maxChars 或由作者精简这些内容。`)
-  }
-  let remaining = effectiveBudget - requiredChars
-  for (const section of mandatorySections) {
-    section.includedText = section.text
-    section.includedChars = section.text.length
-    section.truncated = false
-  }
-  const optional = allSections
-    .map((section, index) => ({ section, index }))
-    .filter(entry => !entry.section.mandatory)
-    .sort((a, b) => a.section.priority - b.section.priority || a.index - b.index)
-  for (const { section } of optional) {
-    const header = sectionHeader(section)
-    const available = remaining - header.length
-    if (available <= 80) { section.includedChars = 0; section.excludedByBudget = true; continue }
-    let body = section.text
-    if (body.length > available && section.keepWhole) {
-      section.includedChars = 0
-      section.excludedByBudget = true
-      continue
-    }
-    if (body.length > available) {
-      body = `${body.slice(0, Math.max(0, available - 28))}\n…[本节因上下文预算截断]`
-      section.truncated = true
-    }
-    section.includedText = body
-    section.includedChars = body.length
-    remaining -= header.length + body.length
-  }
-  const included = allSections.filter(section => section.includedChars > 0)
   // Stable prefix first (static -> semi-static), then the dynamic chapter
   // block, then special skills. The prefix header intentionally carries no
   // timestamp/chapter id so adjacent chapters share it byte-for-byte.
   const prefixHeader = `# 写作上下文：${project.title}\n\n> 稳定前缀：默认偏好、核心设定、文风档案、角色语言档案与全书/卷纲。同一作品相邻章节的这部分保持一致；变化只出现在动态部分。\n`
+  const dynamicHeader = `\n\n# 本章任务上下文（动态部分）\n\n> 自动组装时间：${new Date().toISOString()}；${tokenMode ? `token 预算：${maxTokens}` : `字符预算：${maxChars}`}${chapter ? `；章节：${chapter.id} ${chapter.title}` : ''}。\n> 本上下文只供本次写作参考。文件是权威来源；正式剧情、设定与定稿仍须作者确认。\n`
+  const mandatorySections = allSections.filter(section => section.mandatory)
+  if (!tokenMode) {
+    // Legacy character budget: kept for existing callers and saved logs.
+    const effectiveBudget = Math.max(0, maxChars - 480)
+    const requiredChars = mandatorySections.reduce((sum, section) => sum + sectionHeader(section).length + section.text.length, 0)
+    if (requiredChars > effectiveBudget) {
+      const titles = mandatorySections.map(section => section.title).join('、')
+      const protectedDetails = mandatorySections.map(section => ({
+        title: section.title, source: section.source, tier: section.tier, mandatory: true,
+        budgetClass: 'protected', chars: section.text.length,
+        tokens: estimateContextTokens(sectionHeader(section) + section.text),
+      }))
+      throw contextError(
+        'context-budget-insufficient',
+        `当前字符预算 ${maxChars} 不足以容纳必要的核心设定与创作约束（至少需要 ${requiredChars + 480} 字符，包含：${titles}）。系统不会静默丢弃它们；请提高 maxChars 或由作者精简这些内容。`,
+        {
+          budgetMode: 'chars', budgetChars: maxChars, requiredChars: requiredChars + 480,
+          requiredTokens: estimateContextTokens(prefixHeader) + estimateContextTokens(dynamicHeader)
+            + protectedDetails.reduce((sum, item) => sum + item.tokens, 0),
+          protectedSections: protectedDetails,
+        },
+      )
+    }
+    let remaining = effectiveBudget - requiredChars
+    for (const section of mandatorySections) {
+      section.includedText = section.text
+      section.includedChars = section.text.length
+      section.truncated = false
+    }
+    const optional = allSections
+      .map((section, index) => ({ section, index }))
+      .filter(entry => !entry.section.mandatory)
+      .sort((a, b) => a.section.priority - b.section.priority || a.index - b.index)
+    for (const { section } of optional) {
+      const header = sectionHeader(section)
+      const available = remaining - header.length
+      if (available <= 80) { section.includedChars = 0; section.excludedByBudget = true; continue }
+      let body = section.text
+      if (body.length > available && section.keepWhole) {
+        section.includedChars = 0
+        section.excludedByBudget = true
+        continue
+      }
+      if (body.length > available) {
+        body = `${body.slice(0, Math.max(0, available - 28))}\n…[本节因上下文预算截断]`
+        section.truncated = true
+      }
+      section.includedText = body
+      section.includedChars = body.length
+      remaining -= header.length + body.length
+    }
+  } else {
+    const fixedTokens = estimateContextTokens(prefixHeader) + estimateContextTokens(dynamicHeader) + 8
+    const sectionBudget = maxTokens - fixedTokens
+    const protectedSections = allSections.filter(section => section.budgetClass === 'protected')
+    const protectedDetails = protectedSections.map(section => ({
+      title: section.title, source: section.source, tier: section.tier, mandatory: section.mandatory === true,
+      budgetClass: 'protected', chars: section.text.length,
+      tokens: estimateContextTokens(sectionHeader(section)) + estimateContextTokens(section.text),
+    }))
+    const requiredSectionTokens = protectedDetails.reduce((sum, item) => sum + item.tokens, 0)
+    if (requiredSectionTokens > sectionBudget) {
+      const requiredTokens = fixedTokens + requiredSectionTokens
+      const titles = protectedDetails.map(item => `${item.title}（${item.tokens} tokens）`).join('、')
+      throw contextError(
+        'context-budget-insufficient',
+        `当前 token 预算 ${maxTokens} 不足以容纳受保护内容（至少需要 ${requiredTokens} tokens，包含：${titles}）。系统不会静默丢弃或截断必选内容与稳定前缀；请提高 maxTokens 或由作者精简这些内容。`,
+        {
+          budgetMode: 'tokens', budgetTokens: maxTokens, requiredTokens,
+          fixedOverheadTokens: fixedTokens, protectedSections: protectedDetails,
+          sections: allSections.map(section => ({
+            title: section.title, source: section.source, tier: section.tier, mandatory: section.mandatory === true,
+            budgetClass: section.budgetClass, chars: section.text.length, tokens: estimateContextTokens(section.text),
+          })),
+        },
+      )
+    }
+    let remaining = sectionBudget - requiredSectionTokens
+    for (const section of protectedSections) {
+      section.includedText = section.text
+      section.includedChars = section.text.length
+      section.truncated = false
+    }
+    const optional = allSections
+      .map((section, index) => ({ section, index }))
+      .filter(entry => entry.section.budgetClass !== 'protected')
+      .sort((a, b) => a.section.priority - b.section.priority || a.index - b.index)
+    for (const { section } of optional) {
+      const headerTokens = estimateContextTokens(sectionHeader(section))
+      const available = remaining - headerTokens
+      if (available < 120) { section.includedChars = 0; section.excludedByBudget = true; continue }
+      let body = section.text
+      if (estimateContextTokens(body) > available) {
+        if (section.keepWhole) { section.includedChars = 0; section.excludedByBudget = true; continue }
+        body = truncateTextToTokenBudget(body, available, '\n…[本节因上下文预算截断]')
+        if (!body) { section.includedChars = 0; section.excludedByBudget = true; continue }
+        section.truncated = true
+      }
+      section.includedText = body
+      section.includedChars = body.length
+      remaining -= headerTokens + estimateContextTokens(body)
+    }
+  }
+  for (const section of allSections) {
+    section.includedTokens = section.includedChars > 0 ? estimateContextTokens(section.includedText) : 0
+  }
+  const included = allSections.filter(section => section.includedChars > 0)
   const prefixText = prefixHeader + prefixSections.filter(section => section.includedChars > 0).map(renderSection).join('')
-  const dynamicHeader = `\n\n# 本章任务上下文（动态部分）\n\n> 自动组装时间：${new Date().toISOString()}；字符预算：${maxChars}${chapter ? `；章节：${chapter.id} ${chapter.title}` : ''}。\n> 本上下文只供本次写作参考。文件是权威来源；正式剧情、设定与定稿仍须作者确认。\n`
   const dynamicText = dynamicHeader + sections.filter(section => section.includedChars > 0).map(renderSection).join('')
   const tailText = tailSections.filter(section => section.includedChars > 0).map(renderSection).join('')
   const textValue = prefixText + dynamicText + tailText
+  const estimatedTokens = estimateContextTokens(textValue)
   const prefixHash = sha1(prefixText)
   const record = {
     formatVersion: 1,
@@ -710,7 +897,10 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     chapterId: chapter?.id || '',
     chapterTitle: chapter?.title || '',
     maxChars,
+    maxTokens,
+    budgetMode,
     actualChars: textValue.length,
+    estimatedTokens,
     defaultSkill: skills.defaultSkill ? skills.defaultSkill.name : null,
     specialSkills: skills.specialSkills.map(skill => skill.name),
     skillConflicts: skills.conflicts,
@@ -720,7 +910,13 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
       prefixHash, prefixChars: prefixText.length,
     },
     cardIds: recommended.recommendations.map(item => item.cardId),
-    sections: allSections.map(section => ({ title: section.title, source: section.source, tier: section.tier, priority: section.priority, mandatory: section.mandatory === true, includedChars: section.includedChars, truncated: section.truncated === true, excludedByBudget: section.excludedByBudget === true })),
+    sections: allSections.map(section => ({
+      title: section.title, source: section.source, tier: section.tier, priority: section.priority,
+      mandatory: section.mandatory === true, budgetClass: section.budgetClass,
+      includedChars: section.includedChars, tokens: section.includedTokens,
+      truncated: section.truncated === true, excludedByBudget: section.excludedByBudget === true,
+      compressed: section.compressed === true,
+    })),
     inputs: { query: input.query || '', emotion: input.emotion || '', goals: input.goals || '', constraints: input.constraints || '', scene: input.scene || '' },
   }
   let provenancePath = ''
@@ -732,8 +928,16 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     chapterId: chapter?.id || '',
     text: textValue,
     chars: textValue.length,
-    budget: maxChars,
-    included: included.map(section => ({ title: section.title, source: section.source, mandatory: section.mandatory === true, includedChars: section.includedChars, truncated: section.truncated === true })),
+    tokens: estimatedTokens,
+    budget: tokenMode ? null : maxChars,
+    budgetTokens: tokenMode ? maxTokens : null,
+    maxTokens,
+    budgetMode,
+    included: included.map(section => ({
+      title: section.title, source: section.source, mandatory: section.mandatory === true,
+      budgetClass: section.budgetClass, includedChars: section.includedChars, tokens: section.includedTokens,
+      truncated: section.truncated === true, compressed: section.compressed === true,
+    })),
     excluded: allSections.filter(section => section.includedChars === 0).map(section => ({ title: section.title, source: section.source })),
     cards: recommended.recommendations,
     skillConflicts: skills.conflicts,

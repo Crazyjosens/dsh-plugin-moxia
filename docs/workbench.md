@@ -53,6 +53,7 @@
 
 - **自适应输出预算**（`adaptiveConfig`）：写手 `max(6000, min(24000, ceil(max(计划字数, 当前稿字数×0.9)×1.7 + 1400)))`；校对 `max(6000, min(24000, ceil(当前稿字数×1.65 + 1200)))`。只为实际任务留足输出空间，不给每个小 JSON 调用套用超大预算。
 - **传输层有限重试**（`model-bridge.js`）：空输出或 `finish.kind === "max-tokens"`（截断）时，用同一路由、同一请求重试一次；截断或空输出不会作为稿件返回或保存。仍失败分别抛 `model-empty-output` / `model-call-failed`（含截断说明）。取消/中断不重试。
+- **派发前落账与人工核对**（`usage-ledger.js`）：真正调用流之前先写 `dispatched`，并继续保留预占；超时、中断、异常或服务商未返回可确认回执时转为 `dispatched_unknown` 并暂停为 `manual_recovery`。同一运行不会再自动派发未核对请求；作者在「用量与待核对请求」中通过 `usageResolve` 确认“未计费/失败”（释放预占）或“已计费”（按 `billedTokens` / 合法 `usage` 入账），请求行和审计字段保留。
 - **结构层有限重试**（`workbench-core.js`）：审稿 JSON、专项 JSON、记忆 JSON 或局部补丁契约校验失败时，带校验反馈最多再试一次（审稿由 `invokeReviewWithRetry`，其余由 `invokeValidated`）；仍非法则本次失败，不保存不合格工件。不存在无限重复生成。
 - **写手输出与元说明清洗**：写手提示词明确禁止输出标题、作者按、章节号、创作说明、提纲、总结，以及“本次使用小说 skill…”等元说明（工作台界面负责向作者说明所用 Skill）。保存前 `cleanOutput` 会剥离开头形如 `本次使用小说 skill：…` 的前导行（含其后可选的分隔线）及整篇代码围栏，只做这一可识别清洗，不做泛化删改。
 - **运行状态与审计**：`run.activeCall`（当前调用 `callId/action/role/label/startedAt`）、`run.modelCallCount`（累计调用次数）、`run.modelCalls`（保留最近 60 条：角色、路由、温度、推理档、`maxTokens`、`durationMs`、`usage`、`finish`、输入输出字符数、尝试记录及补丁/审稿重试等附加信息）、`run.lastError` 持久化在 `run.json`。`getWorkbenchState` 额外返回 `run.runtime = { mode, stage, activeCall, callCount, recordedCallCount, elapsedMs, modelDurationMs, lastError }` 供界面显示。
@@ -62,13 +63,13 @@
 入口：右侧边栏「墨匣 → 作品创作 → 创作工作台」。完整流程与模式差异见 `Chuangzuo.md` §2.1、§5。
 
 1. **章纲门禁**：选择章节；必须已有 `03_outline/ch_NNN.md` 的“章节目标”，否则拒绝启动（`chapter-plan-required`）。
-2. **上下文与素材**：`组装上下文 / 开始新运行` 生成 `.novel/workbench/wb_.../` 下的 `context.md`、`context.json`、`run.json`。上下文复用已保存并确认的资料——默认偏好、锁定的世界观硬性规则、本章详细章纲、文风档案（`.novel/style/profile.json`）、作者已确认的文风规则（仅 `active`，`.novel/style/preferences.json` / `.dsh/novel-materials/author-style-preferences.json`）、出场人物卡（含“语言习惯”等声线字段）与当前状态、上一章正式摘要与已验收结尾、未收伏笔、近期时间线、重要物品、卷摘要、文风锚点及本章目标与限制；默认只取 1–2 张推荐素材。必要段（默认偏好、锁定核心设定、当前章纲、写作目标与限制）预算不足会明确报错（`context-budget-insufficient`），不会静默丢弃。
+2. **上下文与素材**：`组装上下文 / 开始新运行` 生成 `.novel/workbench/wb_.../` 下的 `context.md`、`context.json`、`run.json`。上下文复用已保存并确认的资料——默认偏好、锁定的世界观硬性规则、本章详细章纲、文风档案（`.novel/style/profile.json`）、作者已确认的文风规则（仅 `active`，`.novel/style/preferences.json` / `.dsh/novel-materials/author-style-preferences.json`）、出场人物卡（含“语言习惯”等声线字段）与当前状态、上一章正式摘要与已验收结尾、未收伏笔、近期时间线、重要物品、卷摘要、文风锚点及本章目标与限制；默认只取 1–2 张推荐素材。上下文预算使用 `maxTokens`（默认 36000，可用 `maxChars` 兼容旧调用）：必选段（默认偏好、锁定核心设定、当前章纲、写作目标与限制）与稳定前缀均受保护，预算不足会明确报错（`context-budget-insufficient`），不会静默丢弃或截断。
    - 文风学习：`文风学习`页从作者已验收稿件（及确认有权使用的参考材料）做本地确定性统计，生成 `.novel/style/profile.json`；统计与作者主观偏好分开保存，只作观察基线/偏好，不是硬模板。偏好候选可来自作者在验收时相对 AI 底稿的真实人工修改（核对 `authorEdit` 的基线/验收版本与哈希，纯 AI 自动修改不算），作者点“确认”后（`active`）才进入写作与审稿上下文；未确认、已停用/撤销的不生效。
    - 人物声线档案保存在人物卡（`02_characters/`），已有资料时审稿直接读取，不另起独立声线采集角色。
 3. **策划**（可选）：生成故事内核/全书/分卷/章节/批次规划建议，保存到 `.novel/proposals/plan_*.md`，文件头标明“未确认提案”，不改正式大纲。任务说明要求一次策划覆盖所需连续章节即可，不逐章重复输出，也不调用子角色。
 4. **写手**：读取上下文，只输出正文；保存为工作台工件 `draft-v1.md`，**不是**正式草稿版本，作者验收前不进入 `05_drafts/`。章纲有 `planned_words` 时提示按约 85%–115%（最多不超过 120%）控制篇幅，写到章末钩子即止。
 5. **综合审稿 + 本地检测 + 质量门**（`action: "review"`）：
-   - 审稿前先用纯脚本 `detectAiTone(draft, { genre })` 做本地确定性检测，与文风档案、人物声线、作者偏好、前情摘要一起作为审稿证据；提示词明确“风格信号（`style_signal`）是主观写作风险，不得直接当作 AI 味扣分；只有 `kind=hard_error` 且 `severity=blocker/high` 的客观错误才必须处理”。
+   - 审稿前先用纯脚本 `detectAiTone` 做本地确定性检测，读取已保存的本书检测设置（`genre`、阈值、禁用规则、例外、自定义规则与本书字面 `whitelist`），与文风档案、人物声线、作者偏好、前情摘要一起作为审稿证据；提示词明确“风格信号（`style_signal`）是主观写作风险，不得直接当作 AI 味扣分；只有 `kind=hard_error` 且 `severity=blocker/high` 的客观错误才必须处理”。白名单只过滤风格提示，硬错误始终保留。
    - 审稿输出严格 JSON：6 项 Rubric（人物动机/信息增量/场景目标/伏笔/结尾钩子/AI 味）各 1–5 分 + 证据，个人偏好符合度 `preferencesScore` 1–5，问题列表（`severity` `blocker|high|medium|low`、`dimension`、`quote`、`problem`、`suggestion`），深层诊断 `deepDiagnostics`（行为动机真实性、台词替作者发言、人物声音区分度、情绪重复解释、冲突刻意程度、章节结构机械、过度追求钩子/反转/金句、场景详略），`strengths`、`summary`，改稿后定向复核时另含 `verifiedIssues`。每条问题必须有原文引用与修改建议；主观审美分歧最多列 `low`/`medium` 建议，只有确证的结构、连续性、人物一致性或硬错误才列 `high`/`blocker`。
    - 无效 JSON/缺分/缺引用→`review_invalid`（`gate.valid=false`、`verdict="needs_author"`），质量门不能自动通过。
    - 审稿报告保存为 `review-N.json`（`formatVersion: 2`，含 `review`、`gate`、`localDetection`、`specialists`、`focus: "full" | "affected_only"`、`mode`、`model`）与 `review-N.md`。
@@ -165,5 +166,5 @@
 
 - 每章默认推荐 1–2 张素材（传 `limit` 可显式调整）。
 - 上一章写作上下文只取 `finalized_version`/`accepted_version`（必要时兼容旧数据中状态为已定稿的 `current_version`）；若验收后又保存未验收草稿，仍只读旧验收版本并明确注明，未验收草稿不会进入下一章正式上下文。
-- 必要段包括默认偏好、锁定核心设定、当前章纲、写作目标与限制；预算不足抛 `context-budget-insufficient`，并在错误中列出必要段总字符与预算。
+- 必要段包括默认偏好、锁定核心设定、当前章纲、写作目标与限制；token 模式下稳定前缀同样受保护。预算不足抛 `context-budget-insufficient`，并在 `details` 中列出受保护段、所需预算与预算上限；`compression` 不允许改写受保护段或未知/歧义来源。
 - 带项目/章节上下文的素材正式使用记录，服务端检查章节已验收且当前版本为已验收版本；否则 `chapter-not-accepted`。旧式不带项目的使用记录保持兼容。

@@ -1715,6 +1715,9 @@ export const AI_TONE_LIMITS = Object.freeze({
   maxExceptionPhraseLength: 60,
   maxThresholdEntries: 80,
   maxDisabledRules: 80,
+  maxWhitelistEntries: 200,
+  maxWhitelistPhraseLength: 300,
+  maxWhitelistRuleIdLength: 80,
 })
 
 const TONE_SEVERITY_RANK = Object.freeze({ low: 1, medium: 2, high: 3, blocker: 4 })
@@ -1952,7 +1955,9 @@ function evaluateToneTiers(layout, config) {
       let info = null
       try { info = evaluateTierDensityRule(layout, rule) } catch { info = null }
       if (!info) continue
-      const hits = (info.hits || []).filter(hit => !isToneHitExcepted(rule.id, hit, config.exceptions))
+      const hits = (info.hits || []).filter(hit =>
+        !isToneHitExcepted(rule.id, hit, config.exceptions)
+        && !isToneHitWhitelisted(rule.id, hit, config.whitelistSpans))
       if (hits.length === 0) continue
       result.T3.push(makeTierFinding(layout, rule, hits, { count: hits.length, threshold: info.threshold ?? 1, message: info.message }))
       continue
@@ -1960,6 +1965,7 @@ function evaluateToneTiers(layout, config) {
     let hits
     try { hits = collectTierRegexHits(layout, rule, dialogueSpans) } catch { continue }
     hits = hits.filter(hit => !isToneHitExcepted(rule.id, hit, config.exceptions))
+    hits = hits.filter(hit => !isToneHitWhitelisted(rule.id, hit, config.whitelistSpans))
     if (hits.length === 0) continue
     if (rule.tier === 'T1') {
       result.T1.push(makeTierFinding(layout, rule, hits, { count: hits.length, threshold: 1 }))
@@ -2285,6 +2291,62 @@ function isToneHitExcepted(ruleId, hit, exceptions) {
   for (const entry of exceptions) {
     if (entry.ruleId && entry.ruleId !== '*' && entry.ruleId !== ruleId) continue
     for (const phrase of entry.phrases) if (matched.includes(phrase)) return true
+  }
+  return false
+}
+
+/**
+ * Book-level literal whitelist: words, half-sentences or whole sentences the
+ * author explicitly keeps. Plain literals only (no regex). An optional ruleId
+ * scopes the exemption to one rule; empty/'*' scopes it to every style rule.
+ * Used only for style findings, never for hard errors.
+ */
+export function normalizeToneWhitelist(raw) {
+  const out = []
+  const seen = new Set()
+  if (!Array.isArray(raw)) return out
+  for (const item of raw.slice(0, AI_TONE_LIMITS.maxWhitelistEntries)) {
+    const record = isRecord(item) ? item : { text: item }
+    const text = toText(record.text).trim().slice(0, AI_TONE_LIMITS.maxWhitelistPhraseLength)
+    if (!text) continue
+    const rawRule = toText(record.ruleId).trim().slice(0, AI_TONE_LIMITS.maxWhitelistRuleIdLength)
+    const ruleId = rawRule === '*' ? '' : rawRule
+    const key = `${ruleId}\u0000${text}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      id: typeof record.id === 'string' ? record.id.trim().slice(0, 80) : '',
+      text, ruleId,
+      reason: toText(record.reason).trim().slice(0, 200),
+    })
+  }
+  return out
+}
+
+function collectWhitelistOccurrences(textValue, whitelist) {
+  const spans = []
+  const matchedEntries = new Set()
+  for (let entryIndex = 0; entryIndex < whitelist.length; entryIndex += 1) {
+    const entry = whitelist[entryIndex]
+    let from = 0
+    while (from <= textValue.length) {
+      const index = textValue.indexOf(entry.text, from)
+      if (index === -1) break
+      spans.push({ start: index, end: index + entry.text.length, ruleId: entry.ruleId || '' })
+      matchedEntries.add(entryIndex)
+      from = index + Math.max(1, entry.text.length)
+    }
+  }
+  return { spans, matchedEntries: matchedEntries.size }
+}
+
+function isToneHitWhitelisted(ruleId, hit, spans) {
+  if (!Array.isArray(spans) || spans.length === 0) return false
+  const start = hit.start
+  const end = hit.start + hit.length
+  for (const span of spans) {
+    if (span.ruleId && span.ruleId !== ruleId) continue
+    if (start < span.end && end > span.start) return true
   }
   return false
 }
@@ -3138,6 +3200,7 @@ export function normalizeDetectorOptions(options = {}) {
     effectiveThresholds,
     disabledRules,
     exceptions: normalizeToneExceptions(source.exceptions),
+    whitelist: normalizeToneWhitelist(source.whitelist),
     customRules,
     rejectedCustomRules,
     warnings,
@@ -3148,6 +3211,11 @@ function evaluateToneRule(rule, layout, config) {
   let hits
   try { hits = normalizeToneHits(rule.collect(layout) || []) } catch { return null }
   hits = hits.filter(hit => !isToneHitExcepted(rule.id, hit, config.exceptions))
+  // The author's literal whitelist exempts style findings only. Hard errors
+  // (meta text, truncation, placeholders, format corruption) are never hidden.
+  if (rule.kind !== 'hard_error') {
+    hits = hits.filter(hit => !isToneHitWhitelisted(rule.id, hit, config.whitelistSpans))
+  }
   if (hits.length === 0) return null
   const threshold = rule.kind === 'hard_error' && rule.threshold
     ? { minCount: rule.threshold.default, ...(rule.threshold.densityDefault !== undefined ? { minDensity: rule.threshold.densityDefault } : {}) }
@@ -3215,6 +3283,8 @@ export function detectAiTone(text, options = {}) {
   const input = toText(text)
   const config = normalizeDetectorOptions(options)
   const layout = buildToneLayout(input)
+  const whitelistOccurrences = collectWhitelistOccurrences(input, config.whitelist || [])
+  config.whitelistSpans = whitelistOccurrences.spans
   const findings = []
   if (layout.paragraphs.length > 0) {
     for (const rule of RULE_SPECS) {
@@ -3277,6 +3347,12 @@ export function detectAiTone(text, options = {}) {
     method: AI_TONE_METHOD,
     chars: toneCharLength(input),
     summary: { totalFindings: findings.length, hardErrorCount, styleFindingCount, highestSeverity },
+    whitelist: {
+      entries: (config.whitelist || []).length,
+      matchedEntries: whitelistOccurrences.matchedEntries,
+      spans: whitelistOccurrences.spans.length,
+      scope: 'style_findings_only',
+    },
     findings,
     tiers: {
       formatVersion: 1,

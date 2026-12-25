@@ -101,6 +101,18 @@ export function createModelInvoker(ctx, sessionId) {
       let firstTokenMs = null
       let outcome = null
       const attemptStarted = Date.now()
+      // Persist the in-flight marker before the provider stream is opened.
+      // The callback is awaited and deliberately outside the try/catch below:
+      // if persisting itself fails, no request is sent.
+      if (typeof request.onDispatched === 'function') {
+        await request.onDispatched({
+          attemptNumber: attempt, at: new Date().toISOString(),
+          modelRoute: {
+            provider: config.provider || route.provider, model: config.model || route.model,
+            reasoningEffort: config.reasoningEffort || reasoningEffort || '',
+          },
+        })
+      }
       try {
         const stream = llm.stream({
           ...config,
@@ -120,11 +132,16 @@ export function createModelInvoker(ctx, sessionId) {
           else if (chunk.type === 'usage' && isRecord(chunk.usage)) usage = chunk.usage
           else if (chunk.type === 'finish') {
             finish = chunk.reason || null
-            if (finish?.kind === 'error') throw new Error(finish.failure?.message || finish.failure?.code || '模型调用失败')
+            if (finish?.kind === 'error') {
+              const error = new Error(finish.failure?.message || finish.failure?.code || '模型调用失败')
+              error.outcomeKnown = true
+              throw error
+            }
             if (finish?.kind === 'aborted') throw new Error('模型调用被取消或中断')
             if (finish?.kind === 'max-tokens') {
               const error = new Error('模型输出达到 token 限制并被截断，未保存不完整内容；请提高 maxTokens 或缩短输出')
               error.retryable = true
+              error.outcomeKnown = true
               throw error
             }
           }
@@ -134,6 +151,7 @@ export function createModelInvoker(ctx, sessionId) {
           const error = new Error('模型未返回文本内容。')
           error.empty = true
           error.retryable = true
+          error.outcomeKnown = true
           throw error
         }
         outcome = { ok: true, text: resultText }
@@ -141,6 +159,7 @@ export function createModelInvoker(ctx, sessionId) {
         outcome = { ok: false, error }
       }
       const retryable = !outcome.ok && (outcome.error?.retryable === true || outcome.error?.empty === true)
+      const outcomeKnown = outcome.ok || outcome.error?.outcomeKnown === true
       const attemptRecord = {
         attempt, at: new Date().toISOString(), durationMs: Date.now() - started, usage, finish,
         ok: outcome.ok, firstTokenMs, ...(retryable ? { retryable } : {}),
@@ -153,7 +172,7 @@ export function createModelInvoker(ctx, sessionId) {
       if (typeof request.onUsage === 'function') {
         await request.onUsage({
           attemptNumber: attempt, usage, firstTokenMs, durationMs: attemptRecord.durationMs,
-          ok: outcome.ok, finish, error: outcome.ok ? '' : attemptRecord.error,
+          ok: outcome.ok, outcomeKnown, finish, error: outcome.ok ? '' : attemptRecord.error,
           usageContext: isRecord(request.usageContext) ? request.usageContext : null,
           modelRoute: {
             provider: config.provider || route.provider, model: config.model || route.model,

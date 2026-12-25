@@ -33,6 +33,7 @@ import {
 } from './review-core.js'
 import { parseCsv } from './project-format.js'
 import { detectAiTone } from './analytics-core.js'
+import { getDetectorSettings } from './style-core.js'
 
 function cleanOutput(textValue) {
   return String(textValue ?? '').replace(/^\s*```(?:json|markdown|md|text)?\s*\n?/i, '').replace(/\n?\s*```\s*$/i, '').trim()
@@ -282,7 +283,9 @@ export async function runChapterReview(workspace, projectRef, input = {}) {
   const prefs = await preferencesText(workspace, projectRef)
   const styleGuide = await getStyleGuideText(workspace, projectRef)
   const project = await getProject(workspace, projectRef)
-  const localDetection = detectAiTone(draft.content, { genre: project.genre || '' })
+  const detectorSettings = await getDetectorSettings(workspace, projectRef).catch(() => ({}))
+  const detectorOptions = { ...detectorSettings, genre: project.genre || detectorSettings.genre || '' }
+  const localDetection = detectAiTone(draft.content, detectorOptions)
   const summaries = (memory.chapterSummaries || []).slice(-2).map(row => `${row.chapter}：${row.summary}`).join('\n')
   const baseUser = buildReviewerUserPrompt({
     draft: draft.content, chapterPlan: chapter.plan || {}, preferences: prefs, memorySummary: summaries,
@@ -303,7 +306,7 @@ export async function runChapterReview(workspace, projectRef, input = {}) {
     user = `${baseUser}\n\n## 系统校验反馈（上一次审稿 JSON 无效，最多再试一次）\n${review.errors.join('；')}\n请重新输出完整合法的 JSON，保留六项 rubric 与 evidence，不要 Markdown 围栏。`
   }
   review = annotateReviewAnchors(review, { text: draft.content, chapterId })
-  const gate = computeQualityGate({ text: draft.content, review, chapterPlan: chapter.plan || {}, memory, styleGuide, characters: [], detectorOptions: { genre: project.genre || '' } })
+  const gate = computeQualityGate({ text: draft.content, review, chapterPlan: chapter.plan || {}, memory, styleGuide, characters: [], detectorOptions })
   const id = timestampId('review')
   const createdAt = new Date().toISOString()
   const report = {

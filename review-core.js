@@ -605,7 +605,9 @@ export function computeQualityGate({ text, review, chapterPlan = {}, memory = {}
     return {
       valid: false, verdict: 'needs_author', score: null, threshold: GATE_THRESHOLD, weights: GATE_WEIGHTS,
       hard, structuralScore: null, editorialScore: null, blockers: [{ severity: 'blocker', dimension: '审稿格式', quote: '', problem: '审稿结果格式无效，质量门不能自动判定通过。', suggestion: '重新审稿或由作者人工判断。' }],
-      mustFix: [], preferencesScore: review?.preferencesScore ?? null, note: '审稿 JSON 未通过校验，不能进入自动通过与校对流程。',
+      mustFix: [], preferencesScore: review?.preferencesScore ?? null,
+      localDetection: hard.localDetection,
+      note: '审稿 JSON 未通过校验，不能进入自动通过与校对流程。',
     }
   }
   const structural = normalize(review.rubric, RUBRIC_ITEMS.filter(item => item.structural).map(item => item.key))

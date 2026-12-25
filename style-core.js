@@ -19,7 +19,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { LibraryError, isRecord } from './core.js'
-import { analyzeText, normalizeDetectorOptions, stripDialogueQuotes } from './analytics-core.js'
+import {
+  analyzeText, normalizeDetectorOptions, normalizeToneWhitelist, stripDialogueQuotes,
+} from './analytics-core.js'
 import { writeJsonAtomic } from './atomic-write.js'
 import {
   CHARACTER_FIELDS,
@@ -60,7 +62,7 @@ export const STYLE_LIMITS = Object.freeze({
   maxConfirmedRules: 200,
 })
 
-export const PREFERENCE_STATUSES = Object.freeze(['pending', 'active', 'disabled', 'revoked'])
+export const PREFERENCE_STATUSES = Object.freeze(['pending', 'active', 'disabled', 'revoked', 'forgotten', 'superseded'])
 export const PREFERENCE_SOURCES = Object.freeze(['author-edit', 'manual', 'author-confirmed'])
 export const PREFERENCE_CONFIDENCES = Object.freeze(['low', 'medium', 'high'])
 
@@ -1310,6 +1312,19 @@ function preferencesDocObject(doc, preferences, revision, updatedAt) {
   return { formatVersion: STYLE_FORMAT_VERSION, revision, updatedAt, preferences }
 }
 
+function normalizePreferenceInvalidations(raw) {
+  if (!Array.isArray(raw)) return []
+  return raw.filter(isRecord).map(item => ({
+    action: item.action === 'replace' ? 'replace' : 'forget',
+    at: typeof item.at === 'string' ? item.at : '',
+    by: 'author',
+    reason: typeof item.reason === 'string' ? item.reason.slice(0, 300) : '',
+    scope: item.scope === 'global' ? 'global' : 'project',
+    ...(typeof item.replacedBy === 'string' && item.replacedBy ? { replacedBy: item.replacedBy.slice(0, 80) } : {}),
+    ...(typeof item.replacedId === 'string' && item.replacedId ? { replacedId: item.replacedId.slice(0, 80) } : {}),
+  })).slice(-STYLE_LIMITS.maxPreferenceHistory)
+}
+
 function normalizeStoredPreference(item, fallbackScope, code = 'invalid-style-preferences') {
   const id = typeof item?.id === 'string' ? item.id.trim() : ''
   if (!id) throw new LibraryError(code, '文风偏好条目缺少 id，未修改原文件。')
@@ -1347,6 +1362,12 @@ function normalizeStoredPreference(item, fallbackScope, code = 'invalid-style-pr
     useCount: Number.isFinite(Number(item.useCount)) && Number(item.useCount) >= 0 ? Math.floor(Number(item.useCount)) : 0,
     unusedCycles: Number.isFinite(Number(item.unusedCycles)) && Number(item.unusedCycles) >= 0 ? Math.floor(Number(item.unusedCycles)) : 0,
     conflictWith: Array.isArray(item.conflictWith) ? item.conflictWith.filter(id => typeof id === 'string').slice(0, 10) : [],
+    invalidations: normalizePreferenceInvalidations(item.invalidations),
+    ...(typeof item.supersededBy === 'string' && item.supersededBy ? { supersededBy: item.supersededBy.slice(0, 80) } : {}),
+    ...(typeof item.supersededAt === 'string' && item.supersededAt ? { supersededAt: item.supersededAt } : {}),
+    ...(typeof item.forgottenAt === 'string' && item.forgottenAt ? { forgottenAt: item.forgottenAt } : {}),
+    ...(typeof item.invalidatedReason === 'string' && item.invalidatedReason ? { invalidatedReason: item.invalidatedReason.slice(0, 300) } : {}),
+    ...(typeof item.replaces === 'string' && item.replaces ? { replaces: item.replaces.slice(0, 80) } : {}),
     ...(item.permanent === true ? { permanent: true } : {}),
     ...(typeof item.originProjectId === 'string' && item.originProjectId !== '' ? { originProjectId: item.originProjectId } : {}),
   }
@@ -2126,6 +2147,9 @@ export async function confirmAuthorPreference(workspace, projectRef, input = {})
       return { preference: current, active: mergedActivePreferences(projectDoc.preferences, globalDoc.preferences), profile }
     }
     if (current.status === 'revoked') throw new LibraryError('preference-revoked', '已撤销的偏好不能直接确认；请先恢复状态，或重新提出候选。')
+    if (current.status === 'forgotten' || current.status === 'superseded') {
+      throw new LibraryError('preference-invalidated', '该偏好已遗忘或被新结论替换，不能重新确认；请新建候选偏好。')
+    }
     const rawNextText = editedText !== null ? editedText : current.text
     const sanitizedNext = sanitizePreferenceText(rawNextText)
     if (!sanitizedNext.ok) throw new LibraryError('injection-rejected', '偏好内容为空或包含疑似指令注入文本，已拒绝启用。')
@@ -2191,6 +2215,9 @@ export async function updateAuthorPreference(workspace, projectRef, input = {}) 
     const location = locatePreference(projectDoc, globalDoc, id, scopeHint)
     if (!location) throw new LibraryError('preference-not-found', `找不到偏好：${id}`)
     const current = location.list === 'project' ? projectDoc.preferences[location.index] : globalDoc.preferences[location.index]
+    if (current.status === 'forgotten' || current.status === 'superseded') {
+      throw new LibraryError('preference-invalidated', '该偏好已遗忘或被新结论替换，不能再编辑。')
+    }
     const originalProjectPrefs = projectDoc.preferences
     const originalGlobalPrefs = globalDoc.preferences
     if (Object.keys(patch).length === 0) {
@@ -2227,6 +2254,9 @@ export async function setAuthorPreferenceStatus(workspace, projectRef, input = {
     const location = locatePreference(projectDoc, globalDoc, id, scopeHint)
     if (!location) throw new LibraryError('preference-not-found', `找不到偏好：${id}`)
     const current = location.list === 'project' ? projectDoc.preferences[location.index] : globalDoc.preferences[location.index]
+    if (current.status === 'forgotten' || current.status === 'superseded') {
+      throw new LibraryError('preference-invalidated', '该偏好已遗忘或被新结论替换，不能再更改状态。')
+    }
     const originalProjectPrefs = projectDoc.preferences
     const originalGlobalPrefs = globalDoc.preferences
     if (current.status === opts.status) {
@@ -2252,6 +2282,155 @@ export async function setAuthorPreferenceStatus(workspace, projectRef, input = {
 }
 
 /**
+ * Author-confirmed forget: the preference leaves the active set immediately
+ * (so it is no longer retrieved into writing context), while its record,
+ * evidence and history are retained as invalidated for later audit.
+ */
+export async function forgetAuthorPreference(workspace, projectRef, input = {}) {
+  const opts = isRecord(input) ? input : {}
+  if (opts.confirmed !== true) {
+    throw new LibraryError('confirmation-required', '遗忘作者偏好必须由作者明确确认（confirmed: true）。')
+  }
+  const id = typeof opts.id === 'string' ? opts.id.trim() : ''
+  if (id === '') throw new LibraryError('invalid-preference-id', '缺少偏好 ID。')
+  const reason = typeof opts.reason === 'string' ? opts.reason.trim().slice(0, 300) : ''
+  if (!reason) throw new LibraryError('invalid-field', '遗忘偏好必须填写原因（reason），以便审计。')
+  return withProjectTransaction(workspace, projectRef, async (session, meta) => {
+    const projectDoc = await readPreferencesFromSession(session)
+    const globalDoc = await readGlobalPreferencesDoc(workspace)
+    const scopeHint = opts.scope === 'project' || opts.scope === 'global' ? opts.scope : null
+    const location = locatePreference(projectDoc, globalDoc, id, scopeHint)
+    if (!location) throw new LibraryError('preference-not-found', `找不到偏好：${id}`)
+    const current = location.list === 'project' ? projectDoc.preferences[location.index] : globalDoc.preferences[location.index]
+    if (current.status === 'superseded') {
+      throw new LibraryError('preference-invalidated', '该偏好已被新结论替换，不能再次遗忘。')
+    }
+    if (current.status === 'forgotten') {
+      const audit = (current.invalidations || []).filter(item => item.action === 'forget').slice(-1)[0] || null
+      return {
+        preference: current,
+        active: mergedActivePreferences(projectDoc.preferences, globalDoc.preferences),
+        profile: null,
+        receipt: audit ? { ...audit, id: current.id } : { action: 'forget', id: current.id, scope: current.scope, at: current.forgottenAt || '', reason: current.invalidatedReason || '', previousStatus: '' },
+      }
+    }
+    const now = nowIso()
+    const previousStatus = current.status
+    const auditEntry = { action: 'forget', at: now, by: 'author', reason, scope: current.scope }
+    const updated = applyPreferenceChange(current, {
+      status: 'forgotten',
+      forgottenAt: now,
+      invalidatedReason: reason,
+      invalidations: [...(Array.isArray(current.invalidations) ? current.invalidations : []), auditEntry].slice(-STYLE_LIMITS.maxPreferenceHistory),
+    }, 'forget', now)
+    const originalProjectPrefs = projectDoc.preferences
+    const originalGlobalPrefs = globalDoc.preferences
+    const projectPrefs = location.list === 'project' ? originalProjectPrefs.map(preference => preference.id === id ? updated : preference) : originalProjectPrefs
+    const globalPrefs = location.list === 'global' ? originalGlobalPrefs.map(preference => preference.id === id ? updated : preference) : originalGlobalPrefs
+    if (location.list === 'global') {
+      await writeJsonAtomic(globalPreferencesPath(workspace), preferencesDocObject(globalDoc, globalPrefs, globalDoc.revision + 1, now))
+    } else {
+      await session.write(STYLE_PREFERENCES_REL, `${JSON.stringify(preferencesDocObject(projectDoc, projectPrefs, projectDoc.revision + 1, now), null, 2)}\n`)
+    }
+    const profile = await syncProfileConfirmations(session, meta, projectPrefs, globalPrefs, { createIfMissing: false })
+    const active = mergedActivePreferences(projectPrefs, globalPrefs)
+    return {
+      preference: updated, active, profile,
+      receipt: { action: 'forget', id, scope: current.scope, at: now, reason, by: 'author', previousStatus, activeIds: active.map(item => item.id) },
+    }
+  }, { kind: 'forget-author-preference', purpose: 'forget an author style preference with audit trail' })
+}
+
+/**
+ * Author-confirmed replace: one atomic transaction marks the old conclusion
+ * superseded and activates a new conclusion, so the two can never both be
+ * active. The old record (plus evidence/history) stays for audit.
+ */
+export async function replaceAuthorPreference(workspace, projectRef, input = {}) {
+  const opts = isRecord(input) ? input : {}
+  if (opts.confirmed !== true) {
+    throw new LibraryError('confirmation-required', '替换作者偏好必须由作者明确确认（confirmed: true）。')
+  }
+  const id = typeof opts.id === 'string' ? opts.id.trim() : ''
+  if (id === '') throw new LibraryError('invalid-preference-id', '缺少被替换偏好的 ID。')
+  const reason = typeof opts.reason === 'string' ? opts.reason.trim().slice(0, 300) : ''
+  if (!reason) throw new LibraryError('invalid-field', '替换偏好必须填写原因（reason），以便审计。')
+  if (typeof opts.text !== 'string' || cleanPreferenceText(opts.text) === '') {
+    throw new LibraryError('invalid-preference-text', '新结论内容不能为空。')
+  }
+  const sanitized = sanitizePreferenceText(opts.text)
+  if (!sanitized.ok) throw new LibraryError('injection-rejected', '新结论包含疑似指令注入文本，已拒绝保存。')
+  const nextText = cleanPreferenceText(sanitized.text)
+  const nextNormalized = normalizePreferenceText(nextText)
+  if (nextNormalized === '') throw new LibraryError('invalid-preference-text', '新结论内容不能为空。')
+  if (opts.scope !== undefined && opts.scope !== null && opts.scope !== '' && opts.scope !== 'project' && opts.scope !== 'global') {
+    throw new LibraryError('invalid-field', 'scope 只能是 project 或 global。')
+  }
+  return withProjectTransaction(workspace, projectRef, async (session, meta) => {
+    const projectDoc = await readPreferencesFromSession(session)
+    const globalDoc = await readGlobalPreferencesDoc(workspace)
+    const scopeHint = opts.scope === 'project' || opts.scope === 'global' ? opts.scope : null
+    const location = locatePreference(projectDoc, globalDoc, id, scopeHint)
+    if (!location) throw new LibraryError('preference-not-found', `找不到偏好：${id}`)
+    const current = location.list === 'project' ? projectDoc.preferences[location.index] : globalDoc.preferences[location.index]
+    if (['forgotten', 'superseded', 'revoked'].includes(current.status)) {
+      throw new LibraryError('preference-invalidated', '已遗忘、已被替换或已撤销的偏好不能作为替换对象；请直接新建候选偏好。')
+    }
+    if (current.normalizedText === nextNormalized) {
+      throw new LibraryError('invalid-preference-text', '新结论与旧结论内容相同，无需替换。')
+    }
+    const duplicate = [...projectDoc.preferences, ...globalDoc.preferences].some(preference =>
+      preference.id !== id && (preference.status === 'pending' || preference.status === 'active') && preference.normalizedText === nextNormalized)
+    if (duplicate) throw new LibraryError('duplicate-preference', '已有内容相同的待确认或已启用偏好，请直接编辑或启用那一条。')
+    const targetScope = scopeHint || (current.scope === 'global' ? 'global' : 'project')
+    const category = opts.category !== undefined ? cleanPreferenceCategory(opts.category) : current.category
+    const now = nowIso()
+    const newId = `pref_${randomUUID().replace(/-/gu, '').slice(0, 16)}`
+    const updatedOld = applyPreferenceChange(current, {
+      status: 'superseded',
+      supersededBy: newId,
+      supersededAt: now,
+      invalidatedReason: reason,
+      invalidations: [...(Array.isArray(current.invalidations) ? current.invalidations : []), {
+        action: 'replace', at: now, by: 'author', reason, scope: current.scope, replacedBy: newId,
+      }].slice(-STYLE_LIMITS.maxPreferenceHistory),
+    }, 'replace', now)
+    const newRecord = {
+      id: newId, text: nextText, normalizedText: nextNormalized, category,
+      scene: preferenceSceneFor(category, '', current.scene),
+      useCount: 0, unusedCycles: 0, conflictWith: [],
+      scope: targetScope, status: 'active', source: 'author-confirmed',
+      confidence: PREFERENCE_CONFIDENCES.includes(opts.confidence) ? opts.confidence : current.confidence,
+      evidence: [], createdAt: now, updatedAt: now, confirmedAt: now,
+      revision: 1, history: [], replaces: current.id, invalidations: [],
+      originProjectId: meta.id,
+    }
+    const originalProjectPrefs = projectDoc.preferences
+    const originalGlobalPrefs = globalDoc.preferences
+    let projectPrefs = originalProjectPrefs.map(preference => preference.id === id ? updatedOld : preference)
+    let globalPrefs = originalGlobalPrefs.map(preference => preference.id === id ? updatedOld : preference)
+    if (targetScope === 'global') globalPrefs = [...globalPrefs, newRecord]
+    else projectPrefs = [...projectPrefs, newRecord]
+    if (JSON.stringify(globalPrefs) !== JSON.stringify(originalGlobalPrefs)) {
+      await writeJsonAtomic(globalPreferencesPath(workspace), preferencesDocObject(globalDoc, globalPrefs, globalDoc.revision + 1, now))
+    }
+    if (JSON.stringify(projectPrefs) !== JSON.stringify(originalProjectPrefs)) {
+      await session.write(STYLE_PREFERENCES_REL, `${JSON.stringify(preferencesDocObject(projectDoc, projectPrefs, projectDoc.revision + 1, now), null, 2)}\n`)
+    }
+    const profile = await syncProfileConfirmations(session, meta, projectPrefs, globalPrefs, { createIfMissing: false })
+    const active = mergedActivePreferences(projectPrefs, globalPrefs)
+    return {
+      preference: newRecord, replaced: updatedOld, active, profile,
+      receipt: {
+        action: 'replace', id: current.id, replacedId: current.id, newId,
+        scope: targetScope, oldScope: current.scope, at: now, reason, by: 'author',
+        activeIds: active.map(item => item.id),
+      },
+    }
+  }, { kind: 'replace-author-preference', purpose: 'replace an author style preference with an audit trail' })
+}
+
+/**
  * Restore the previous history snapshot of a preference. A never-confirmed
  * pending candidate (no history) is removed instead. Confirmed items revert to
  * the state they had before confirmation (usually pending).
@@ -2267,6 +2446,9 @@ export async function undoAuthorPreference(workspace, projectRef, input = {}) {
     const location = locatePreference(projectDoc, globalDoc, id, scopeHint)
     if (!location) throw new LibraryError('preference-not-found', `找不到偏好：${id}`)
     const current = location.list === 'project' ? projectDoc.preferences[location.index] : globalDoc.preferences[location.index]
+    if (current.status === 'forgotten' || current.status === 'superseded') {
+      throw new LibraryError('preference-invalidated', '已遗忘或被新结论替换的偏好不能撤销上一次修改；如需恢复请新建候选偏好。')
+    }
     const originalProjectPrefs = projectDoc.preferences
     const originalGlobalPrefs = globalDoc.preferences
     const history = Array.isArray(current.history) ? current.history : []
@@ -2585,6 +2767,63 @@ export async function checkStyleDrift(workspace, projectRef, input = {}) {
 // ---------------------------------------------------------------------------
 // Local detector settings persisted in .novel/style/detector-settings.json
 
+const MAX_WHITELIST_ENTRIES = 200
+const MAX_WHITELIST_HISTORY = 100
+
+function storedWhitelist(raw, previous = []) {
+  const previousList = Array.isArray(previous) ? previous.filter(isRecord) : []
+  const previousByKey = new Map(previousList.map(item => [`${item.ruleId || ''}\u0000${item.text || ''}`, item]))
+  const normalized = normalizeToneWhitelist(Array.isArray(raw) ? raw : [])
+  const now = nowIso()
+  return normalized.slice(0, MAX_WHITELIST_ENTRIES).map(entry => {
+    const prev = previousByKey.get(`${entry.ruleId || ''}\u0000${entry.text}`)
+    return {
+      id: entry.id || prev?.id || `wl_${randomUUID().replace(/-/gu, '').slice(0, 12)}`,
+      text: entry.text,
+      ruleId: entry.ruleId || '',
+      reason: entry.reason || prev?.reason || '',
+      createdAt: typeof prev?.createdAt === 'string' && prev.createdAt ? prev.createdAt : now,
+      createdBy: 'author',
+    }
+  })
+}
+
+function storedWhitelistHistory(raw) {
+  if (!Array.isArray(raw)) return []
+  return raw.filter(isRecord).slice(-MAX_WHITELIST_HISTORY).map(item => ({
+    id: typeof item.id === 'string' ? item.id.slice(0, 80) : '',
+    action: ['add', 'remove', 'clear', 'update'].includes(item.action) ? item.action : 'update',
+    at: typeof item.at === 'string' ? item.at : '',
+    by: 'author',
+    text: typeof item.text === 'string' ? item.text.slice(0, 300) : '',
+    ruleId: typeof item.ruleId === 'string' ? item.ruleId.slice(0, 80) : '',
+    reason: typeof item.reason === 'string' ? item.reason.slice(0, 200) : '',
+    ...(Number.isFinite(item.count) ? { count: Math.floor(item.count) } : {}),
+  }))
+}
+
+function whitelistDiffHistory(previous, next, at) {
+  const prevByKey = new Map(previous.map(item => [`${item.ruleId || ''}\u0000${item.text}`, item]))
+  const nextByKey = new Map(next.map(item => [`${item.ruleId || ''}\u0000${item.text}`, item]))
+  const history = []
+  for (const [key, item] of nextByKey) {
+    const prev = prevByKey.get(key)
+    if (!prev) {
+      history.push({ id: item.id, action: 'add', at, by: 'author', text: item.text, ruleId: item.ruleId || '', reason: item.reason || '' })
+    } else if ((prev.reason || '') !== (item.reason || '')) {
+      history.push({ id: item.id, action: 'update', at, by: 'author', text: item.text, ruleId: item.ruleId || '', reason: item.reason || '' })
+    }
+  }
+  for (const [key, item] of prevByKey) {
+    if (nextByKey.has(key)) continue
+    history.push({ id: item.id, action: 'remove', at, by: 'author', text: item.text, ruleId: item.ruleId || '', reason: item.reason || '' })
+  }
+  if (previous.length > 0 && next.length === 0) {
+    history.push({ action: 'clear', at, by: 'author', text: '', ruleId: '', reason: '作者清空本书字面白名单', count: previous.length })
+  }
+  return history
+}
+
 function detectorSettingsDefaults(genre = '') {
   return {
     formatVersion: STYLE_FORMAT_VERSION,
@@ -2593,6 +2832,8 @@ function detectorSettingsDefaults(genre = '') {
     disabledRules: [],
     exceptions: [],
     customRules: [],
+    whitelist: [],
+    whitelistHistory: [],
     updatedAt: '',
     revision: 0,
   }
@@ -2632,6 +2873,8 @@ function settingsFromStored(stored, projectGenre = '') {
     disabledRules: validated.disabledRules,
     exceptions: validated.exceptions,
     customRules: validated.customRules,
+    whitelist: storedWhitelist(stored.whitelist),
+    whitelistHistory: storedWhitelistHistory(stored.whitelistHistory),
     updatedAt: typeof stored.updatedAt === 'string' ? stored.updatedAt : '',
     revision: Number.isFinite(stored.revision) ? stored.revision : 0,
   }
@@ -2639,7 +2882,7 @@ function settingsFromStored(stored, projectGenre = '') {
 
 /**
  * Read the project's local detector settings. Shape:
- *   { formatVersion, genre, thresholds, disabledRules, exceptions, customRules, updatedAt, revision }
+ *   { formatVersion, genre, thresholds, disabledRules, exceptions, customRules, whitelist, whitelistHistory, updatedAt, revision }
  * thresholds stores author overrides only; genre presets are applied by
  * detectAiTone at run time. Missing file yields defaults (genre = project genre).
  */
@@ -2658,6 +2901,7 @@ export async function getDetectorSettings(workspace, projectRef) {
  *   disabledRules: string[]
  *   exceptions: [{ ruleId?: string, phrases: string[] }]
  *   customRules: [{ id?, label?, patterns: (string|object)[], threshold?, suggestion?, severity?, category? }]
+ *   whitelist: [{ text, ruleId?, reason? } | string]  (book-literal, author-owned)
  * Unsafe/invalid custom regexes are rejected with LibraryError('invalid-custom-rule').
  */
 export async function saveDetectorSettings(workspace, projectRef, input = {}) {
@@ -2670,6 +2914,19 @@ export async function saveDetectorSettings(workspace, projectRef, input = {}) {
   }
   for (const key of ['disabledRules', 'exceptions', 'customRules']) {
     if (opts[key] !== undefined && !Array.isArray(opts[key])) throw new LibraryError('invalid-detector-settings', `${key} 必须是数组。`)
+  }
+  if (opts.whitelist !== undefined && !Array.isArray(opts.whitelist)) {
+    throw new LibraryError('invalid-detector-settings', 'whitelist 必须是数组（字符串或 { text, ruleId?, reason? }）。')
+  }
+  if (Array.isArray(opts.whitelist)) {
+    for (const [index, entry] of opts.whitelist.entries()) {
+      if (typeof entry !== 'string' && (!isRecord(entry) || typeof entry.text !== 'string')) {
+        throw new LibraryError('invalid-detector-settings', `whitelist[${index}] 必须是字面字符串或 { text, ruleId?, reason? }。`)
+      }
+      if (isRecord(entry) && entry.ruleId !== undefined && typeof entry.ruleId !== 'string') {
+        throw new LibraryError('invalid-detector-settings', `whitelist[${index}].ruleId 必须是字符串。`)
+      }
+    }
   }
   if (Array.isArray(opts.disabledRules) && opts.disabledRules.some(item => typeof item !== 'string')) {
     throw new LibraryError('invalid-detector-settings', 'disabledRules 必须是规则 ID 字符串数组。')
@@ -2692,6 +2949,7 @@ export async function saveDetectorSettings(workspace, projectRef, input = {}) {
       disabledRules: opts.disabledRules !== undefined ? opts.disabledRules : existing?.disabledRules,
       exceptions: opts.exceptions !== undefined ? opts.exceptions : existing?.exceptions,
       customRules: opts.customRules !== undefined ? opts.customRules : existing?.customRules,
+      whitelist: opts.whitelist !== undefined ? opts.whitelist : existing?.whitelist,
     }
     const validated = normalizeDetectorOptions({
       genre: '',
@@ -2704,6 +2962,13 @@ export async function saveDetectorSettings(workspace, projectRef, input = {}) {
       const first = validated.rejectedCustomRules[0]
       throw new LibraryError('invalid-custom-rule', `自定义规则校验失败（${first.reason}${first.id ? `，规则 ${first.id}` : ''}${first.index >= 0 ? `，第 ${first.index + 1} 条` : ''}），未保存。`)
     }
+    const now = nowIso()
+    const previousWhitelist = storedWhitelist(existing?.whitelist)
+    const nextWhitelist = storedWhitelist(merged.whitelist, previousWhitelist)
+    const nextHistory = [
+      ...storedWhitelistHistory(existing?.whitelistHistory),
+      ...whitelistDiffHistory(previousWhitelist, nextWhitelist, now),
+    ].slice(-MAX_WHITELIST_HISTORY)
     const stored = {
       formatVersion: STYLE_FORMAT_VERSION,
       genre: String(merged.genre ?? '').trim().slice(0, 40),
@@ -2711,8 +2976,10 @@ export async function saveDetectorSettings(workspace, projectRef, input = {}) {
       disabledRules: validated.disabledRules,
       exceptions: validated.exceptions,
       customRules: validated.customRules,
+      whitelist: nextWhitelist,
+      whitelistHistory: nextHistory,
       revision: (existing && Number.isFinite(existing.revision) ? existing.revision : 0) + 1,
-      updatedAt: nowIso(),
+      updatedAt: now,
     }
     await session.write(STYLE_DETECTOR_SETTINGS_REL, `${JSON.stringify(stored, null, 2)}\n`)
     return { ...settingsFromStored(stored, meta.genre), warnings: validated.warnings }

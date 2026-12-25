@@ -3333,6 +3333,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           const [editRunId, setEditRunId] = useState('')
           const [driftChapter, setDriftChapter] = useState('')
           const [detectorText, setDetectorText] = useState('{}')
+          const [whitelistDraft, setWhitelistDraft] = useState({ text: '', ruleId: '', reason: '' })
           const [lastLearning, setLastLearning] = useState(null)
           const [lifecycle, setLifecycle] = useState(null)
           const field = (label, control, hint) => h('label', { className: 'nml-field' }, h('span', { className: 'nml-label' }, label), control, hint ? h('span', { className: 'nml-hint' }, hint) : null)
@@ -3397,7 +3398,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           const ruleAction = async (rule, action, extra = {}) => {
             if (action === 'confirm' && !window.confirm('确认把这条候选规则写入正式文风档案，并用于后续创作上下文吗？')) return
             if (action === 'revoke' && !window.confirm('确认撤销这条文风偏好？撤销后不会再进入写作上下文，仍可查看历史。')) return
-            await runStyle(`rule:${action}:${rule.id}`, () => callChecked('styleRuleAction', { projectId, id: rule.id, scope: rule.scope || 'project', action, ...extra }), action === 'confirm' ? '偏好已确认并写入正式文风档案。' : action === 'revoke' ? '偏好已撤销。' : action === 'disable' ? '偏好已停用。' : action === 'enable' ? '偏好已恢复启用。' : action === 'undo' ? '已撤销上一次修改。' : '偏好已更新。')
+            await runStyle(`rule:${action}:${rule.id}`, () => callChecked('styleRuleAction', { projectId, id: rule.id, scope: rule.scope || 'project', action, ...extra }), action === 'confirm' ? '偏好已确认并写入正式文风档案。' : action === 'revoke' ? '偏好已撤销。' : action === 'disable' ? '偏好已停用。' : action === 'enable' ? '偏好已恢复启用。' : action === 'undo' ? '已撤销上一次修改。' : action === 'forget' ? '偏好已遗忘：不再进入写作上下文，历史记录与原因仍保留，可供审计。' : action === 'replace' ? '旧结论已标记失效，新结论已启用；两者不会同时生效。' : '偏好已更新。')
           }
           const refreshLifecycle = async () => {
             const plan = await callChecked('stylePreferenceLifecyclePlan', { projectId })
@@ -3461,7 +3462,8 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           const profile = center.profile
           const objective = profile && isRecord(profile.objective) ? profile.objective : {}
           const rules = center.rules || []
-          const statusLabel = { pending: '待确认候选', active: '已启用', disabled: '已停用', revoked: '已撤销' }
+          const statusLabel = { pending: '待确认候选', active: '已启用', disabled: '已停用', revoked: '已撤销', forgotten: '已遗忘', superseded: '已被替换' }
+          const invalidatedStatus = status => status === 'forgotten' || status === 'superseded'
           const drift = center.drift
           return h(Fragment, null,
             h('p', { className: 'nml-hint' }, '本地统计；不调用模型，不把统计当硬模板。'),
@@ -3525,14 +3527,31 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   )
                 ) : h(Fragment, null,
                   h('div', null, rule.text),
-                  h('div', { className: 'nml-hint' }, `来源：${rule.source || 'author'} · 修订 ${rule.revision ?? 1} · 置信度 ${rule.confidence || 'low'} · 使用 ${rule.useCount || 0} 次 / 未用周期 ${rule.unusedCycles || 0}${rule.evidence?.length ? ' · 附修改证据' : ''}`),
+                  h('div', { className: 'nml-hint' }, `来源：${rule.source || 'author'} · 修订 ${rule.revision ?? 1} · 置信度 ${rule.confidence || 'low'} · 使用 ${rule.useCount || 0} 次 / 未用周期 ${rule.unusedCycles || 0}${rule.evidence?.length ? ' · 附修改证据' : ''}${rule.invalidatedReason ? ` · 失效原因：${rule.invalidatedReason}` : ''}${rule.supersededBy ? ` · 被 ${rule.supersededBy} 替换` : ''}${rule.replaces ? ` · 替换了 ${rule.replaces}` : ''}`),
                   h('div', { className: 'nml-card-actions' },
                     rule.status === 'pending' ? h('button', { type: 'button', className: 'nml-btn nml-btn-primary nml-btn-small', disabled: !!busyKey, onClick: () => ruleAction(rule, 'confirm') }, '确认并写入档案') : null,
-                    rule.status !== 'revoked' ? h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: !!busyKey, onClick: () => setEditing({ id: rule.id, text: rule.text, category: rule.category || '' }) }, '编辑') : null,
+                    !['revoked', 'forgotten', 'superseded'].includes(rule.status) ? h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: !!busyKey, onClick: () => setEditing({ id: rule.id, text: rule.text, category: rule.category || '' }) }, '编辑') : null,
                     rule.status === 'active' ? h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: !!busyKey, onClick: () => ruleAction(rule, 'disable') }, '停用') : null,
                     rule.status === 'disabled' ? h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: !!busyKey, onClick: () => ruleAction(rule, 'enable') }, '重新启用') : null,
-                    rule.status !== 'revoked' ? h('button', { type: 'button', className: 'nml-btn nml-btn-danger nml-btn-small', disabled: !!busyKey, onClick: () => ruleAction(rule, 'revoke') }, '撤销') : null,
-                    rule.status !== 'pending' ? h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: !!busyKey, onClick: () => ruleAction(rule, 'undo') }, '撤销上次修改') : null
+                    !invalidatedStatus(rule.status) ? h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: !!busyKey, onClick: () => {
+                      const nextText = window.prompt(`用新结论替换这条偏好（旧结论会标记失效并保留审计，不再生效）：\n\n${rule.text}\n\n请输入新结论：`, rule.text)
+                      if (nextText === null) return
+                      if (!nextText.trim() || nextText.trim() === rule.text) { setError('新结论不能为空，也不能与旧结论相同。'); return }
+                      const reason = window.prompt('请填写替换原因（必填，写入审计记录）：', '')
+                      if (reason === null) return
+                      if (!reason.trim()) { setError('替换偏好必须填写原因。'); return }
+                      if (!window.confirm(`确认用新结论替换并让旧结论失效吗？\n\n旧：${rule.text}\n新：${nextText.trim()}\n原因：${reason.trim()}`)) return
+                      ruleAction(rule, 'replace', { text: nextText.trim(), reason: reason.trim() })
+                    } }, '用新结论替换') : null,
+                    !['revoked', 'forgotten', 'superseded'].includes(rule.status) ? h('button', { type: 'button', className: 'nml-btn nml-btn-danger nml-btn-small', disabled: !!busyKey, onClick: () => {
+                      const reason = window.prompt('遗忘后这条偏好将不再进入写作上下文，但历史记录与原因仍保留、可审计。\n\n请填写遗忘原因（必填）：', '')
+                      if (reason === null) return
+                      if (!reason.trim()) { setError('遗忘偏好必须填写原因。'); return }
+                      if (!window.confirm(`确认遗忘这条偏好吗？\n\n${rule.text}\n原因：${reason.trim()}`)) return
+                      ruleAction(rule, 'forget', { reason: reason.trim() })
+                    } }, '遗忘') : null,
+                    !['revoked', 'forgotten', 'superseded'].includes(rule.status) ? h('button', { type: 'button', className: 'nml-btn nml-btn-danger nml-btn-small', disabled: !!busyKey, onClick: () => ruleAction(rule, 'revoke') }, '撤销') : null,
+                    !['pending', 'forgotten', 'superseded'].includes(rule.status) ? h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: !!busyKey, onClick: () => ruleAction(rule, 'undo') }, '撤销上次修改') : null
                   )
                 )
               )
@@ -3587,10 +3606,47 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               drift.renweiFingerprint ? h('details', null, h('summary', null, 'Renwei 文风指纹补充（固定版本直接适配；只作人工对照，不阻断）'), h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '12px', maxHeight: '220px', overflow: 'auto' } }, JSON.stringify({ current: drift.renweiFingerprint.metrics, baseline: drift.renweiFingerprint.baselineMetrics, notes: drift.renweiFingerprint.notes, usage: drift.renweiFingerprint.usage }, null, 2))) : null
             ) : drift && !drift.available ? h('p', { className: 'nml-hint' }, drift.reason || '尚无基线。') : null,
 
-            h('h3', { className: 'nml-section-title' }, '五、本地检测设置（高级；禁用规则/例外/自定义规则）'),
+            h('h3', { className: 'nml-section-title' }, '五、本地检测设置（高级；本书字面白名单/禁用规则/例外/自定义规则）'),
+            h('div', { className: 'nml-source-item' },
+              h('div', { className: 'nml-source-head' }, h('strong', null, '本书字面白名单（仅本作生效）'), h('span', { className: 'nml-badge' }, '仅过滤风格提示')),
+              h('p', { className: 'nml-hint' }, '把认可的用词、半句或整句加入后，命中的本地风格提示会在进入审稿与质量门前被过滤；元说明、截断、占位符、乱码等硬错误不受影响，也不会影响其他作品。清空后提示恢复。'),
+              ((center.detectorSettings && center.detectorSettings.whitelist) || []).length ? ((center.detectorSettings && center.detectorSettings.whitelist) || []).map(item => {
+                const key = item.id || `${item.ruleId || ''}:${item.text}`
+                return h('div', { key: 'wl-' + key, className: 'nml-source-item' },
+                  h('div', null, `“${item.text}”${item.ruleId ? ` · 仅规则 ${item.ruleId}` : ' · 全部风格规则'}${item.reason ? ` · ${item.reason}` : ''}`),
+                  h('div', { className: 'nml-hint' }, `加入于 ${item.createdAt || '—'} · 作者确认`),
+                  h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: !!busyKey, onClick: () => {
+                    const next = ((center.detectorSettings && center.detectorSettings.whitelist) || []).filter(entry => (entry.id || `${entry.ruleId || ''}:${entry.text}`) !== key)
+                    runStyle('whitelist-remove', () => callChecked('styleDetectorSave', { projectId, settings: { whitelist: next } }), '已从本书白名单移除该片段；相关风格提示会重新出现。')
+                  } }, '移出白名单'))
+                )
+              }) : h('p', { className: 'nml-hint' }, '还没有本书字面白名单。'),
+              h('div', { className: 'nml-form-grid' },
+                field('字面片段（词/半句/整句，不支持正则）', textInput(whitelistDraft.text, value => setWhitelistDraft(previous => ({ ...previous, text: value })), '例如：嘴角勾起一抹', 300)),
+                field('仅绑定规则 ID（可选；留空=全部风格规则）', textInput(whitelistDraft.ruleId, value => setWhitelistDraft(previous => ({ ...previous, ruleId: value })), '例如：cliche-lexicon', 80)),
+                field('保留原因（可选，记入变更记录）', textInput(whitelistDraft.reason, value => setWhitelistDraft(previous => ({ ...previous, reason: value })), '例如：这是角色固定口癖', 200))
+              ),
+              h('div', { className: 'nml-card-actions' },
+                h('button', { type: 'button', className: 'nml-btn nml-btn-primary nml-btn-small', disabled: !!busyKey || !whitelistDraft.text.trim(), onClick: async () => {
+                  const text = whitelistDraft.text.trim()
+                  if (!text) { setError('请填写要保留的字面片段。'); return }
+                  const entry = { text, ...(whitelistDraft.ruleId.trim() ? { ruleId: whitelistDraft.ruleId.trim() } : {}), ...(whitelistDraft.reason.trim() ? { reason: whitelistDraft.reason.trim() } : {}) }
+                  await runStyle('whitelist-add', () => callChecked('styleDetectorSave', { projectId, settings: { whitelist: [...((center.detectorSettings && center.detectorSettings.whitelist) || []), entry] } }), '已加入本书字面白名单；后续本地风格提示会忽略该片段。')
+                  setWhitelistDraft({ text: '', ruleId: '', reason: '' })
+                } }, '加入本书白名单'),
+                h('button', { type: 'button', className: 'nml-btn nml-btn-danger nml-btn-small', disabled: !!busyKey || !((center.detectorSettings && center.detectorSettings.whitelist) || []).length, onClick: () => {
+                  if (!window.confirm('确认清空本书字面白名单吗？清空后相关风格提示会恢复；变更记录仍保留。')) return
+                  runStyle('whitelist-clear', () => callChecked('styleDetectorSave', { projectId, settings: { whitelist: [] } }), '本书白名单已清空；相关风格提示恢复。')
+                } }, '清空白名单')
+              ),
+              ((center.detectorSettings && center.detectorSettings.whitelistHistory) || []).length ? h('details', null,
+                h('summary', null, `白名单变更记录（${(center.detectorSettings.whitelistHistory || []).length} 条）`),
+                (center.detectorSettings.whitelistHistory || []).slice(-20).reverse().map((entry, index) => h('div', { key: 'wlh-' + index, className: 'nml-hint' }, `${entry.at || '—'} · ${({ add: '加入', remove: '移除', clear: '清空', update: '更新' })[entry.action] || entry.action}${entry.text ? ` · “${entry.text}”` : ''}${entry.ruleId ? ` · 规则 ${entry.ruleId}` : ''}${entry.reason ? ` · ${entry.reason}` : ''}`))
+              ) : null
+            ),
             h('details', null,
               h('summary', null, '展开 JSON 设置（题材、阈值、禁用规则、例外、自定义规则）'),
-              h('p', { className: 'nml-hint' }, '规则 ID、thresholds、disabledRules、exceptions、customRules 均保存在当前作品的 .novel/style/detector-settings.json；单次命中不会判为 AI 味，风格信号不会自动阻断验收。'),
+              h('p', { className: 'nml-hint' }, '规则 ID、thresholds、disabledRules、exceptions、customRules、whitelist 均保存在当前作品的 .novel/style/detector-settings.json；单次命中不会判为 AI 味，风格信号不会自动阻断验收。'),
               textArea(detectorText, setDetectorText, 8, 30000),
               h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn', disabled: !!busyKey, onClick: saveDetector }, busyKey === 'detector' ? '保存中…' : '保存检测设置'))
             )
@@ -5454,17 +5510,17 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   setNotice(action === 'write' ? '写手已生成候选初稿（尚未保存为正式草稿）' : action === 'review' ? (value.gate && value.gate.verdict === 'pass' ? `审稿完成，质量门通过；仍需校对与作者验收。${specialistCount ? `本次按需追加 ${specialistCount} 项专项复核。` : ''}` : value.gate && value.gate.verdict === 'revise' ? `审稿完成，质量门要求修改；可生成本轮局部补丁（本模式最多 ${maxRounds} 轮）。${specialistCount ? `已按需追加 ${specialistCount} 项专项复核。` : ''}` : '审稿输出无效，质量门不能通过，请重审。') : action === 'revise' ? '局部修改稿已生成：未涉及问题的正文逐字保留，请查看差异并重新审稿。' : '校对完成，请作者审阅并确认验收。')
                 } catch (err) { setError(errorText(err, '')); await refreshWbSilently(run.chapterId, run.id) } finally { setWbWaiting('') }
               }
-              const parseWbMaxChars = () => {
-                const n = Number(form.wbMaxChars)
+              const parseWbMaxTokens = () => {
+                const n = Number(form.wbMaxTokens)
                 return Number.isFinite(n) && n > 0 ? Math.max(2000, Math.min(60000, Math.round(n))) : 36000
               }
               const startWbRun = async includePreviousDraft => {
                 if (!form.wbChapter || wbBusy) return
                 setBusy(true); setError(''); setNotice('')
                 try {
-                  const value = await callChecked('workbenchStart', { projectId, chapter: form.wbChapter, mode: form.wbMode || 'fast', goals: form.wbGoals || '', constraints: form.wbConstraints || '', maxChars: parseWbMaxChars(), includePreviousDraft: includePreviousDraft === true })
+                  const value = await callChecked('workbenchStart', { projectId, chapter: form.wbChapter, mode: form.wbMode || 'fast', goals: form.wbGoals || '', constraints: form.wbConstraints || '', maxTokens: parseWbMaxTokens(), includePreviousDraft: includePreviousDraft === true })
                   await loadWbFor(form.wbChapter, value.run.id)
-                  setNotice(`已组装本章上下文与推荐 1–2 张素材（${value.run.modeLabel || modeLabels[value.run.mode] || value.run.mode}，上下文 ${value.run.contextChars}/${value.run.contextBudget} 字符），等待写手生成候选正文。`)
+                  setNotice(`已组装本章上下文与推荐 1–2 张素材（${value.run.modeLabel || modeLabels[value.run.mode] || value.run.mode}，上下文 ${value.run.contextChars} 字符 / ${value.run.contextTokens ?? '—'} tokens，预算 ${value.run.contextBudget ?? '—'} ${value.run.contextBudgetUnit === 'tokens' ? 'tokens' : '字符'}），等待写手生成候选正文。`)
                 } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
               }
               const requestStartWbRun = () => {
@@ -5519,7 +5575,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 field('章节（必须先有章节目标，作者确认章纲后才进入写作）', select(form.wbChapter || '', value => { setField('wbChapter', value); setWbPlan(null) }, chapterChoices.length ? chapterChoices : [['', '（尚无章节）']])),
                 field('创作模式（默认快速；不会因计划字数多自动升级）', select(form.wbMode || 'fast', value => setField('wbMode', value), [['fast', '快速模式（日常/连写默认：一次综合审稿，必要时一轮局部修改）'], ['standard', '标准模式（重要章节：必要时按需专项复核）'], ['refined', '精细模式（关键剧情/高潮/结局/作者明确要求精修）']]), '快速模式不启动多智能体剧组；标准/精细仅在确有 blocker/high 的声线、连续性或结构问题时按需追加对应专项复核。全部保留质量门、校对与作者验收。'),
                 field('本章写作目标补充（可选；默认使用章纲目标）', textArea(form.wbGoals || '', value => setField('wbGoals', value), 2)),
-                field('上下文预算（字符，默认 36000，可调范围 2000–60000；预算不足会明确报错而不是丢掉核心设定）', h('input', { className: 'nml-input', type: 'number', min: 2000, max: 60000, step: 1000, value: form.wbMaxChars ?? '36000', onChange: event => setField('wbMaxChars', event.target.value) })),
+                field('上下文预算（token，默认 36000，可调范围 2000–60000；按受保护/可压缩分层，必选内容或稳定前缀超出预算会报错而不是截断）', h('input', { className: 'nml-input', type: 'number', min: 2000, max: 60000, step: 1000, value: form.wbMaxTokens ?? '36000', onChange: event => setField('wbMaxTokens', event.target.value) })),
                 field('本章限制（可选）', textArea(form.wbConstraints || '', value => setField('wbConstraints', value), 2)),
                 h('div', { className: 'nml-card-actions' },
                   h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: wbBusy || !form.wbChapter, onClick: requestStartWbRun }, '组装上下文 / 开始新运行'),
@@ -5542,8 +5598,48 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                     h('strong', null, `正在生成：${run.activeCall?.label || (wbWaiting === 'write' ? '写手初稿' : wbWaiting === 'review' ? '综合审稿' : wbWaiting === 'revise' ? '局部修改稿' : wbWaiting === 'proofread' ? '校对稿' : '模型调用')}（已用时 ${formatElapsed(run.activeCall?.startedAt ? Date.now() - Date.parse(run.activeCall.startedAt) : 0)}）`),
                     h('div', { className: 'nml-hint' }, '模型在后台运行期间可以自由切换会话、作品或右侧页签；每 1.4 秒自动刷新进度，写完后新稿会自动出现在下方。')
                   ) : null,
-                  h('p', { className: 'nml-hint' }, `模型调用 ${run.runtime?.callCount ?? run.modelCalls?.length ?? 0} 次 · 累计耗时 ${formatElapsed(run.runtime?.elapsedMs ?? 0)} · 模型用时 ${formatElapsed(run.runtime?.modelDurationMs ?? 0)}${run.activeCall ? ` · 当前调用已用 ${formatElapsed(Date.now() - Date.parse(run.activeCall.startedAt || Date.now()))}` : ''} · 修改轮次 ${run.revisionRound || 0}/${maxRounds} · 上下文 ${run.contextChars}/${run.contextBudget} 字符`),
+                  h('p', { className: 'nml-hint' }, `模型调用 ${run.runtime?.callCount ?? run.modelCalls?.length ?? 0} 次 · 累计耗时 ${formatElapsed(run.runtime?.elapsedMs ?? 0)} · 模型用时 ${formatElapsed(run.runtime?.modelDurationMs ?? 0)}${run.activeCall ? ` · 当前调用已用 ${formatElapsed(Date.now() - Date.parse(run.activeCall.startedAt || Date.now()))}` : ''} · 修改轮次 ${run.revisionRound || 0}/${maxRounds} · 上下文 ${run.contextChars} 字符 / ${run.contextTokens ?? '—'} tokens · 预算 ${run.contextBudget ?? '—'} ${run.contextBudgetUnit === 'tokens' ? 'tokens' : '字符'}`),
                   run.lastError ? h('div', { className: 'nml-error', role: 'alert' }, `上次调用失败：${run.lastError.role || run.lastError.action || ''} · ${run.lastError.message || '未知错误'}`) : null,
+                  (wb.usage?.unresolvedRequests || []).length ? h('div', { className: 'nml-error', role: 'alert', style: { marginTop: '8px' } },
+                    h('strong', null, `待核对的模型请求（${wb.usage.unresolvedRequests.length} 条）：已派发、结果未知`),
+                    h('p', { className: 'nml-hint' }, '这些请求可能已经到达服务商，只是没有收到回执（例如进程崩溃、超时或网络中断）。系统不会自动重试，也不会重复记费或释放预占；请先核对服务商后台账单，再逐条手动确认结果。确认后如运行处于暂停，请在下方“仅解除暂停”后重试。'),
+                    wb.usage.unresolvedRequests.map(item => h('div', { key: 'usage-unknown-' + item.requestKey, className: 'nml-source-item' },
+                      h('strong', null, `${item.action || item.role || '模型调用'} · ${item.requestKey}`),
+                      h('div', { className: 'nml-hint' }, `状态：已派发、结果未知（dispatched_unknown） · 预占 ${item.reservedTokens ?? item.estimateTokens ?? 0} tokens · 派发时间 ${item.dispatchedAt || item.createdAt || '—'}${item.unknownReason ? ` · ${item.unknownReason}` : ''}`),
+                      h('div', { className: 'nml-card-actions' },
+                        h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: wbBusy, onClick: () => {
+                          const note = window.prompt('确认服务商后台没有为这次请求计费（或调用已明确失败）？\n\n请填写核对依据（可选）：', '')
+                          if (note === null) return
+                          if (!window.confirm(`确认 ${item.requestKey} 未计费/失败，释放预占 ${item.reservedTokens ?? 0} tokens 吗？该请求不会再自动重发。`)) return
+                          runSafetyAction(() => callChecked('usageResolve', { projectId, runId: run.id, requestKey: item.requestKey, chapterId: run.chapterId, outcome: 'failed', note, confirmed: true }), '已确认该请求未计费/失败，预占额度已释放；请按需解除暂停后重试。')
+                        } }, '核对为未计费/失败'),
+                        h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: wbBusy, onClick: () => {
+                          const raw = window.prompt('确认服务商后台已为这次请求计费？\n\n请输入账单上的总 token 数（prompt + completion）：', '')
+                          if (raw === null) return
+                          const billed = Number(raw)
+                          if (!Number.isFinite(billed) || billed < 0) { setError('请输入大于等于 0 的有效 token 数。'); return }
+                          const note = window.prompt('请填写核对依据（可选，例如账单截图时间/备注）：', '')
+                          if (note === null) return
+                          if (!window.confirm(`确认 ${item.requestKey} 已计费 ${Math.floor(billed)} tokens，并按该数量记入本章用量吗？`)) return
+                          runSafetyAction(() => callChecked('usageResolve', { projectId, runId: run.id, requestKey: item.requestKey, chapterId: run.chapterId, outcome: 'billed', billedTokens: Math.floor(billed), note, confirmed: true }), `已按 ${Math.floor(billed)} tokens 记入用量并释放预占；请按需解除暂停后重试。`)
+                        } }, '核对为已计费')
+                      )
+                    ))
+                  ) : null,
+                  (!run.currentDraftFile && run.paused) ? h('div', { className: 'nml-notice', role: 'status' },
+                    h('strong', null, '运行已暂停'),
+                    h('div', null, `原因 ${run.paused.reason || '—'} · ${run.paused.message || ''}${run.paused.stopped ? ' · 已标记停止' : ''}`),
+                    h('div', { className: 'nml-card-actions' },
+                      h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-primary', disabled: wbBusy, onClick: () => {
+                        if (!window.confirm('确认解除当前暂停状态吗？未自动发起模型调用；未核对的“已派发、结果未知”请求仍会被拦截。')) return
+                        runSafetyAction(() => callChecked('workbenchResumeBudget', { projectId, runId: run.id, resume: true, confirmed: true }), '已解除暂停状态，未自动发起模型调用；请按需重试。')
+                      } }, '仅解除暂停'),
+                      h('button', { type: 'button', className: 'nml-btn nml-btn-danger nml-btn-small', disabled: wbBusy, onClick: () => {
+                        if (!window.confirm('确认标记停止这次暂停的运行吗？之后不再从本次暂停断点恢复。')) return
+                        runSafetyAction(() => callChecked('workbenchResumeBudget', { projectId, runId: run.id, stop: true, confirmed: true }), '该暂停运行已标记停止；候选稿与断点记录仍保留。')
+                      } }, '停止本次暂停')
+                    )
+                  ) : null,
                   h('p', { className: 'nml-hint' }, `推荐素材 ${run.recommendedCardIds?.length || 0} 张${run.recommendedCards?.length ? '：' + run.recommendedCards.map(card => card.title).join('、') : ''}。正式使用记录只在作者验收后写入。`),
                   h('div', { className: 'nml-card-actions' },
                     h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: wbBusy || !!run.currentDraftFile, onClick: () => runAction('write') }, wbWaiting === 'write' ? '写手中…' : '① 写手生成候选正文'),

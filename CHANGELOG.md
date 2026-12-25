@@ -6,6 +6,10 @@
 
 ### 新增
 
+- P1-1 用量安全（`usage-ledger.js` / `model-bridge.js` / `workbench-core.js`）：请求在真正打开模型流之前先落 `dispatched`；超时、中断、异常或缺少服务商回执时转为 `dispatched_unknown` 并保持预占，同一运行不会再自动派发。`reserveBudget` 拦截未核对请求；作者可在「用量与待核对请求」通过 `usageResolve` 核对为“未计费/失败”以释放预占，或按账单填写已计费 token 后入账。恢复运行前会再次检查未核对请求；请求历史与审计字段保留。
+- P1-2 上下文 token 预算（`recommend-core.js`）：`assembleWritingContext` 新增 `maxTokens` 主路径（保留 `maxChars` 兼容），并导出 `estimateContextTokens`。token 模式下必选段与稳定前缀为 `protected`，其余为可压缩段；必选内容超出预算时抛出带明细的 `context-budget-insufficient`，不会静默截断或丢弃。`compression` 候选只允许引用已有来源，受保护片段、未知来源与歧义来源会被拒绝。工作台上下文预算默认 36000 token。
+- P1-3 本书字面白名单（`analytics-core.js` / `style-core.js` / `workbench-core.js` / `audit-core.js`）：`detectAiTone` 新增 `whitelist`（可绑定 `ruleId`）与 `whitelistHistory`，仅过滤命中片段重叠的风格提示，元说明、截断、占位符等硬错误不受影响。白名单按作品保存在 `.novel/style/detector-settings.json`，支持增删、清空与历史审计；工作台、审稿中心与质量门的本地检测都会读取已保存设置。
+- P1-4 作者偏好失效审计（`style-core.js`）：新增 `forgetAuthorPreference` / `replaceAuthorPreference`，记录原因、作用域、时间、`invalidations`、`supersededBy` / `replaces` 等审计字段；原记录、证据与历史保留，已遗忘或被替换的条目不能重新启用、编辑、撤销或再次替换。`styleRuleAction` 支持 `forget` / `replace`，文风学习界面提供“遗忘”“用新结论替换”，替换前后不会同时生效。
 - 本地退化检测补强（参照 9.8k Star 的 zenstory-ai/oh-story `check-degeneration.js`，MIT，仅改写保守子集）：`detectAiTone` 新增 `placeholder-leak`、`model-refusal-leak`、`markdown-bold-residue`、`engineering-meta-leak` 四条规则。占位符与段首英文助手开场为 high 级硬错误，Markdown 粗体与旁白工程词为 medium（提示但不拦门禁）；旁白规则豁免成对对话引号内的内容，作者可用 `disabledRules` / `exceptions` 关闭或加白名单。来源与许可见 `THIRD_PARTY_NOTICES.md`。
 
 ## [2.3.0] - 2026-12-25

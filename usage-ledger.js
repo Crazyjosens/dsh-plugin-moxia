@@ -20,6 +20,44 @@ export const PAUSE_REASONS = Object.freeze([
 const MAX_REQUESTS = 2000
 const MAX_PAUSES = 100
 
+function isUnresolvedStatus(status) {
+  return status === 'dispatched' || status === 'dispatched_unknown'
+}
+
+function unresolvedLabel(request) {
+  return `${request?.runId || '?'} / ${request?.requestKey || '?'}`
+}
+
+function manualRecoveryPause({ runId, chapterId, request, message = '' }) {
+  return makePause({
+    runId, chapterId, reason: 'manual_recovery', requestKey: request.requestKey, action: request.action,
+    message: message || `模型请求“${unresolvedLabel(request)}”已派发但结果未知，系统不会自动重试或重复计费。请在用量台账中核对服务商账单，手动确认“未计费/失败”或“已计费”后再继续。`,
+    detail: {
+      requestKey: request.requestKey, status: 'dispatched_unknown',
+      estimateTokens: request.estimateTokens, reservedTokens: request.reservedTokens,
+      dispatchedAt: request.dispatchedAt || '', dispatchedUnknownAt: request.dispatchedUnknownAt || '',
+      unknownReason: request.unknownReason || '',
+    },
+  })
+}
+
+function markUnknownInLedger(ledger, request, reason = '') {
+  if (!request || !['reserved', 'dispatched', 'dispatched_unknown'].includes(request.status)) return false
+  if (request.status === 'dispatched_unknown') return false
+  const now = new Date().toISOString()
+  request.status = 'dispatched_unknown'
+  request.dispatchedUnknownAt = now
+  request.unknownReason = String(reason || '模型请求已派发但结果未确认').slice(0, 300)
+  if (!request.dispatchedAt) request.dispatchedAt = now
+  return true
+}
+
+function appendPauseOnce(ledger, pause) {
+  const duplicate = ledger.pauses.slice(-5).some(item =>
+    item.reason === pause.reason && item.runId === pause.runId && item.requestKey === pause.requestKey)
+  if (!duplicate) appendPause(ledger, pause)
+}
+
 function cleanNumber(value) {
   const number = Number(value)
   return Number.isFinite(number) && number >= 0 ? number : null
@@ -246,8 +284,31 @@ export async function reserveBudget(workspace, projectRef, input = {}) {
         chapter.reservedTokens += next - (existing.reservedTokens || 0)
         existing.reservedTokens = next
         existing.estimateTokens = Math.max(existing.estimateTokens || 0, estimate)
+        return { ok: true, duplicate: true, request: existing, chapter: chapterStatus(chapter, chapterId) }
+      }
+      if (isUnresolvedStatus(existing.status)) {
+        // Process restart/crash recovery: an in-flight request from a previous
+        // process is never resent automatically. Keep its hold and wait for an
+        // explicit author reconciliation.
+        markUnknownInLedger(ledger, existing, '进程重启或超时后的在途请求，结果未确认')
+        const pause = manualRecoveryPause({ runId, chapterId, request: existing })
+        appendPauseOnce(ledger, pause)
+        return {
+          ok: false, duplicate: true, reason: 'dispatched_unknown', request: existing,
+          pause, chapter: chapterStatus(chapter, chapterId),
+        }
       }
       return { ok: true, duplicate: true, request: existing, chapter: chapterStatus(chapter, chapterId) }
+    }
+    const blocking = ledger.requests.find(item => item.runId === runId && isUnresolvedStatus(item.status))
+    if (blocking) {
+      markUnknownInLedger(ledger, blocking, '同一运行的上一次模型请求结果未知，未自动继续')
+      const pause = manualRecoveryPause({ runId, chapterId, request: blocking })
+      appendPauseOnce(ledger, pause)
+      return {
+        ok: false, duplicate: false, reason: 'dispatched_unknown', blockingRequest: blocking,
+        pause, chapter: chapterStatus(chapter, chapterId),
+      }
     }
     const status = chapterStatus(chapter, chapterId)
     if (status.limitTokens !== null && (status.overBudget || estimate > status.remainingTokens)) {
@@ -269,6 +330,148 @@ export async function reserveBudget(workspace, projectRef, input = {}) {
     chapter.reservedTokens += estimate
     return { ok: true, duplicate: false, request, chapter: chapterStatus(chapter, chapterId) }
   }, 'usage-reserve')
+  return { ...outcome.result, ledger: outcome.ledger }
+}
+
+/**
+ * Persist the in-flight marker before a real transport stream is started. The
+ * hold stays reserved. If the process dies or no outcome arrives, recovery
+ * treats this row as dispatched_unknown instead of retrying.
+ */
+export async function markRequestDispatched(workspace, projectRef, input = {}) {
+  const { runId, requestKey } = requestKeyOf(input.runId, input.requestKey)
+  const chapterId = String(input.chapterId || '')
+  const outcome = await withLedgerTransaction(workspace, projectRef, ledger => {
+    const chapter = ensureChapter(ledger, chapterId)
+    const request = findRequest(ledger, runId, requestKey)
+    if (!request) return { ok: false, reason: 'request-not-found', chapter: chapterStatus(chapter, chapterId) }
+    if (request.status === 'dispatched') {
+      return { ok: true, duplicate: true, request, chapter: chapterStatus(chapter, chapterId) }
+    }
+    if (request.status !== 'reserved') {
+      return { ok: false, duplicate: true, reason: 'request-already-settled', request, chapter: chapterStatus(chapter, chapterId) }
+    }
+    request.status = 'dispatched'
+    request.dispatchedAt = new Date().toISOString()
+    if (Number.isInteger(input.attemptNumber)) request.dispatchedAttempt = input.attemptNumber
+    return { ok: true, duplicate: false, request, chapter: chapterStatus(chapter, chapterId) }
+  }, 'usage-dispatched')
+  return { ...outcome.result, ledger: outcome.ledger }
+}
+
+/**
+ * Mark a request that was (or may have been) sent, but whose outcome is not
+ * known: crash, timeout, abort, transport error or missing provider receipt.
+ * The reserved hold is intentionally kept; no retry and no second charge.
+ * When `onlyIfDispatched` is true (used by cleanup paths), a merely reserved
+ * request is left alone so pre-dispatch failures can still be released safely.
+ */
+export async function markRequestDispatchedUnknown(workspace, projectRef, input = {}) {
+  const { runId, requestKey } = requestKeyOf(input.runId, input.requestKey)
+  const chapterId = String(input.chapterId || '')
+  const outcome = await withLedgerTransaction(workspace, projectRef, ledger => {
+    const chapter = ensureChapter(ledger, chapterId)
+    const request = findRequest(ledger, runId, requestKey)
+    if (!request) return { ok: false, reason: 'request-not-found', chapter: chapterStatus(chapter, chapterId) }
+    if (input.onlyIfDispatched === true && request.status !== 'dispatched') {
+      return { ok: false, reason: 'not-dispatched', request, chapter: chapterStatus(chapter, chapterId) }
+    }
+    if (request.status === 'dispatched_unknown') {
+      return { ok: true, duplicate: true, request, chapter: chapterStatus(chapter, chapterId) }
+    }
+    if (!['reserved', 'dispatched'].includes(request.status)) {
+      return { ok: false, duplicate: true, reason: 'request-already-settled', request, chapter: chapterStatus(chapter, chapterId) }
+    }
+    markUnknownInLedger(ledger, request, input.reason)
+    const pause = manualRecoveryPause({ runId, chapterId, request })
+    appendPauseOnce(ledger, pause)
+    return { ok: true, duplicate: false, request, pause, chapter: chapterStatus(chapter, chapterId) }
+  }, 'usage-dispatched-unknown')
+  return { ...outcome.result, ledger: outcome.ledger }
+}
+
+/**
+ * Author-confirmed reconciliation of a dispatched_unknown request:
+ *   outcome 'failed' -> release the hold (provider not billed / call failed)
+ *   outcome 'billed' -> charge the author-verified actual tokens from
+ *                      `usage` or `billedTokens`, then release the hold.
+ * The original request row and its audit fields are never deleted.
+ */
+export async function resolveBudgetRequest(workspace, projectRef, input = {}) {
+  if (input.confirmed !== true) {
+    throw new LibraryError('confirmation-required', '核对并结算结果未知的模型请求必须由作者明确确认（confirmed: true）。')
+  }
+  const { runId, requestKey } = requestKeyOf(input.runId, input.requestKey)
+  const chapterId = String(input.chapterId || '')
+  const outcomeKind = input.outcome
+  if (!['failed', 'billed'].includes(outcomeKind)) {
+    throw new LibraryError('invalid-resolution', '核对结果只能是 failed（未计费/失败）或 billed（已计费）。')
+  }
+  let verifiedUsage = null
+  let billedTokens = null
+  if (outcomeKind === 'billed') {
+    if (input.usage !== undefined && input.usage !== null) {
+      const normalized = normalizeProviderUsage(input.usage)
+      if (!normalized.valid) {
+        throw new LibraryError('invalid-usage', `服务商用量字段无效或不完整（${normalized.invalidReason || 'usage_incomplete'}），未结算。`)
+      }
+      verifiedUsage = normalized
+      billedTokens = normalized.totalTokens
+    } else {
+      const value = cleanNumber(input.billedTokens)
+      if (value === null) throw new LibraryError('invalid-usage', '确认已计费时需要提供 billedTokens 或合法的 usage 对象。')
+      billedTokens = Math.floor(value)
+      verifiedUsage = {
+        status: 'author_confirmed', valid: true, invalidReason: '',
+        inputTokens: null, outputTokens: null, totalTokens: billedTokens,
+        cacheHitTokens: null, cacheMissTokens: null, cacheHitSource: '',
+      }
+    }
+  }
+  const note = String(input.note || '').trim().slice(0, 300)
+  const outcome = await withLedgerTransaction(workspace, projectRef, ledger => {
+    const chapter = ensureChapter(ledger, chapterId)
+    const request = findRequest(ledger, runId, requestKey)
+    if (!request) throw new LibraryError('request-not-found', '找不到要核对的用量请求。')
+    if (!isUnresolvedStatus(request.status)) {
+      throw new LibraryError('request-not-unresolved', '该模型请求已经不是“已派发、结果未知”状态，不能重复结算。')
+    }
+    markUnknownInLedger(ledger, request, '作者核对前已按在途请求处理')
+    const now = new Date().toISOString()
+    const held = request.reservedTokens || 0
+    chapter.reservedTokens = Math.max(0, (chapter.reservedTokens || 0) - held)
+    request.reservedTokens = 0
+    if (outcomeKind === 'failed') {
+      request.status = 'released'
+      request.releasedAt = now
+      request.resolution = { outcome: 'failed', by: 'author', at: now, note }
+      return { ok: true, resolved: true, outcome: 'failed', request, chapter: chapterStatus(chapter, chapterId) }
+    }
+    request.status = 'observed'
+    request.observedTokens = billedTokens
+    request.actualTokens = billedTokens
+    request.observedAt = now
+    request.usageStatus = 'author_confirmed'
+    request.usage = {
+      status: verifiedUsage.status, invalidReason: '',
+      inputTokens: verifiedUsage.inputTokens, outputTokens: verifiedUsage.outputTokens, totalTokens: billedTokens,
+      cacheHitTokens: verifiedUsage.cacheHitTokens, cacheMissTokens: verifiedUsage.cacheMissTokens,
+      cacheHitSource: verifiedUsage.cacheHitSource,
+    }
+    request.resolution = { outcome: 'billed', by: 'author', at: now, note, billedTokens }
+    chapter.usedTokens = (chapter.usedTokens || 0) + billedTokens
+    chapter.updatedAt = now
+    const status = chapterStatus(chapter, chapterId)
+    if (status.overBudget) {
+      const pause = makePause({
+        runId, chapterId, reason: 'budget_exhausted', requestKey, action: request.action,
+        detail: { actualTokens: billedTokens, ...status },
+      })
+      appendPauseOnce(ledger, pause)
+      return { ok: false, resolved: true, duplicate: false, reason: 'budget_exhausted', pause, request, chapter: status }
+    }
+    return { ok: true, resolved: true, outcome: 'billed', request, chapter: status }
+  }, 'usage-resolve')
   return { ...outcome.result, ledger: outcome.ledger }
 }
 
@@ -358,6 +561,11 @@ export async function releaseBudget(workspace, projectRef, input = {}) {
     const chapter = ensureChapter(ledger, chapterId)
     const request = findRequest(ledger, runId, requestKey)
     if (!request) return { ok: true, duplicate: true, released: false, chapter: chapterStatus(chapter, chapterId) }
+    if (isUnresolvedStatus(request.status)) {
+      // A sent request with an unknown outcome must be reconciled by the
+      // author; cleanup must never turn it into a free retry/release.
+      return { ok: true, released: false, reason: 'dispatched_unknown', request, chapter: chapterStatus(chapter, chapterId) }
+    }
     if (request.status === 'reserved') {
       chapter.reservedTokens = Math.max(0, (chapter.reservedTokens || 0) - (request.reservedTokens || 0))
       request.reservedTokens = 0
@@ -405,8 +613,18 @@ export async function getUsageLedger(workspace, projectRef) {
   return withProjectRead(workspace, projectRef, async (session, meta) => {
     const ledger = parseLedger(await session.read(ledgerRel(meta.id)), meta.id)
     const chapters = Object.fromEntries(Object.keys(ledger.chapters).map(id => [id, chapterStatus(ledger.chapters[id], id)]))
-    return { ...ledger, chapterStatus: chapters }
+    const unresolvedRequests = ledger.requests.filter(item => isUnresolvedStatus(item.status)).map(item => ({
+      ...item, displayStatus: 'dispatched_unknown', dispatched: item.status === 'dispatched',
+    }))
+    return { ...ledger, chapterStatus: chapters, unresolvedRequests }
   })
+}
+
+/** List requests that still need an explicit author reconciliation. */
+export async function listUnresolvedUsageRequests(workspace, projectRef, input = {}) {
+  const ledger = await getUsageLedger(workspace, projectRef)
+  return ledger.unresolvedRequests.filter(item =>
+    (!input.runId || item.runId === input.runId) && (!input.chapterId || item.chapterId === input.chapterId))
 }
 
 export function budgetStatusFromLedger(ledger, chapterId) {

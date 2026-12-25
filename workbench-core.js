@@ -46,11 +46,14 @@ import {
 } from './review-core.js'
 import { detectAiTone } from './analytics-core.js'
 import { readStoreSnapshot, withStoreTransaction } from './transaction-store.js'
-import { getStyleProfile, listAuthorPreferences, voiceCompleteness } from './style-core.js'
+import { getDetectorSettings, getStyleProfile, listAuthorPreferences, voiceCompleteness } from './style-core.js'
 import {
   assessPatchDiscipline, assessPlotInvariance, assessRevisionStopLoss, REVISION_PRIORITY_ORDER,
 } from './revision-discipline-core.js'
-import { addChapterBudget, observeUsage, releaseBudget, reserveBudget, setChapterBudget } from './usage-ledger.js'
+import {
+  addChapterBudget, getUsageLedger, listUnresolvedUsageRequests, markRequestDispatched,
+  markRequestDispatchedUnknown, observeUsage, releaseBudget, reserveBudget, setChapterBudget,
+} from './usage-ledger.js'
 
 /**
  * Three creation modes share the same gates and file-first workflow. Mode only
@@ -850,7 +853,9 @@ export async function startWorkbench(workspace, projectRef, input = {}) {
   }
   const context = await assembleWritingContext(workspace, projectRef, {
     chapter: chapterId,
-    maxChars: input.maxChars,
+    ...(input.maxTokens !== undefined && input.maxTokens !== null
+      ? { maxTokens: input.maxTokens }
+      : (input.maxChars !== undefined && input.maxChars !== null ? { maxChars: input.maxChars } : { maxTokens: 36000 })),
     query: input.query || '',
     emotion: input.emotion || '',
     goals: input.goals || '',
@@ -893,7 +898,10 @@ export async function startWorkbench(workspace, projectRef, input = {}) {
     constraints: String(input.constraints || ''),
     plannedWords: chapter.planned_words || 0,
     contextChars: context.chars,
-    contextBudget: context.budget,
+    contextTokens: context.tokens ?? null,
+    contextBudget: context.budgetMode === 'tokens' ? context.budgetTokens : context.budget,
+    contextBudgetUnit: context.budgetMode || 'chars',
+    contextBudgetTokens: context.budgetMode === 'tokens' ? context.budgetTokens : null,
     contextProvenancePath: context.provenancePath,
     recommendedCardIds: recommendedIds,
     usedCardIds,
@@ -917,7 +925,11 @@ export async function startWorkbench(workspace, projectRef, input = {}) {
     const dir = runDirectory(id)
     await session.write(`${dir}/run.json`, JSON.stringify(run, null, 2) + '\n')
     await session.write(`${dir}/context.md`, context.text)
-    await session.write(`${dir}/context.json`, JSON.stringify({ provenancePath: context.provenancePath, chars: context.chars, budget: context.budget, included: context.included, excluded: context.excluded, cards: context.cards, usedCardIds, generatedAt: now }, null, 2) + '\n')
+    await session.write(`${dir}/context.json`, JSON.stringify({
+      provenancePath: context.provenancePath, chars: context.chars, tokens: context.tokens ?? null,
+      budget: context.budget, budgetTokens: context.budgetTokens ?? null, budgetMode: context.budgetMode || 'chars',
+      included: context.included, excluded: context.excluded, cards: context.cards, usedCardIds, generatedAt: now,
+    }, null, 2) + '\n')
   }, { kind: 'workbench-start' })
   if (budgetTokens !== null) await setChapterBudget(workspace, projectRef, { chapterId, limitTokens: budgetTokens })
   return { run, context }
@@ -1053,6 +1065,12 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
   const mode = normalizeWritingMode(run.mode, { fallback: 'fast' })
   const maxRounds = WRITING_MODES[mode].maxRevisionRounds
   const project = await getProject(workspace, projectRef)
+  // Saved per-book detector settings (thresholds/disabled rules/exceptions/
+  // literal whitelist/custom rules) must reach both the local evidence shown
+  // to the reviewer and the quality gate, so an author whitelist takes effect
+  // before local findings enter either.
+  const detectorSettings = await getDetectorSettings(workspace, projectRef).catch(() => ({}))
+  const detectorOptions = { ...detectorSettings, genre: project.genre || detectorSettings.genre || '' }
   const continuation = isContinuationProject(project, contextText)
   let config
   let user
@@ -1089,7 +1107,7 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
     const refs = await reviewReferenceContext(workspace, projectRef, reviewCharacters, reviewChapterPlan)
     reviewStyleProfile = refs.styleProfile
     reviewVoiceProfiles = refs.voiceProfiles
-    reviewLocalDetection = detectAiTone(draft, { genre: project.genre || '' })
+    reviewLocalDetection = detectAiTone(draft, detectorOptions)
     reviewSummaries = (memory.chapterSummaries || []).slice(-2).map(row => `${row.chapter}：${row.summary}`).join('\n')
     revisionContext = run.pendingVerification || null
     user = buildReviewerUserPrompt({
@@ -1140,7 +1158,11 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
   if (typeof input.invoke === 'function') {
     let usageSequence = 0
     budgetedInvoke = async request => {
-      const requestKey = `${action}:${++usageSequence}`
+      // Unique per logical invocation: a resumed/repeated step must never
+      // collide with an older settled row and look like an already-charged
+      // duplicate. Attempt markers share this prefix via "#attempt-N".
+      const requestKey = `${action}:${run.modelCallCount || 0}:${++usageSequence}:${randomUUID().slice(0, 8)}`
+      const attemptKeyOf = attemptNumber => attemptNumber > 1 ? `${requestKey}#attempt-${attemptNumber}` : requestKey
       const estimateTokens = Math.ceil((String(request.system || '').length + String(request.user || '').length) / 2)
         + Math.min(Number(request.maxTokens) || 0, 4000)
       const reserved = await reserveBudget(workspace, projectRef, {
@@ -1148,27 +1170,71 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
         action: request.role || action, role: request.role || '',
       })
       if (!reserved.ok) {
-        const pauseError = new LibraryError('budget-paused', reserved.pause.message)
-        pauseError.details = { pause: reserved.pause }
+        const pauseError = new LibraryError(
+          'budget-paused',
+          reserved.pause?.message || (reserved.reason === 'dispatched_unknown'
+            ? '上次已派发的模型请求结果未知，系统不会自动重试；请先核对服务商账单。'
+            : '模型请求因预算不足而暂停。'),
+        )
+        pauseError.details = { pause: reserved.pause, reason: reserved.reason }
         throw pauseError
       }
-      let observed = false
+      // Every real attempt key that has been reserved. Failed/no-usage attempts
+      // are settled in onUsage; anything that escapes without a receipt is
+      // reconciled in finally so no hold is silently released or re-sent.
+      const attemptKeys = new Set([requestKey])
+      const handled = new Set()
+      const pauseFor = (pause) => {
+        const pauseError = new LibraryError('budget-paused', pause?.message || '模型请求等待作者核对或追加预算。')
+        pauseError.details = { pause, reason: pause?.reason || '' }
+        return pauseError
+      }
       try {
         return await input.invoke({
           ...request,
           usageContext: { runId, requestKey, chapterId: run.chapterId, action: request.role || action },
+          onDispatched: async event => {
+            const attemptNumber = Number.isInteger(event?.attemptNumber) ? event.attemptNumber : 1
+            const attemptKey = attemptKeyOf(attemptNumber)
+            attemptKeys.add(attemptKey)
+            if (attemptNumber > 1 && !handled.has(attemptKey)) {
+              const retryReserve = await reserveBudget(workspace, projectRef, {
+                runId, requestKey: attemptKey, chapterId: run.chapterId, estimateTokens: 0,
+                action: request.role || action, role: request.role || '',
+              })
+              if (!retryReserve.ok) throw pauseFor(retryReserve.pause)
+            }
+            const marked = await markRequestDispatched(workspace, projectRef, {
+              runId, requestKey: attemptKey, chapterId: run.chapterId, attemptNumber,
+            })
+            if (marked.ok === false && marked.reason === 'request-not-found') {
+              throw new LibraryError('usage-ledger-missing', '模型请求未能先写入用量台账，已阻止发送。')
+            }
+          },
           onUsage: async event => {
             const attemptNumber = Number.isInteger(event.attemptNumber) ? event.attemptNumber : 1
-            const attemptKey = attemptNumber > 1 ? `${requestKey}#attempt-${attemptNumber}` : requestKey
+            const attemptKey = attemptKeyOf(attemptNumber)
+            attemptKeys.add(attemptKey)
+            if (handled.has(attemptKey)) return
+            // A real stream attempt ended without a definitive provider receipt:
+            // crash/timeout/abort/transport error. Mark it dispatched_unknown,
+            // keep the hold and wait for explicit author reconciliation.
+            if (event.ok === false && !isRecord(event.usage) && event.outcomeKnown !== true) {
+              handled.add(attemptKey)
+              const unknown = await markRequestDispatchedUnknown(workspace, projectRef, {
+                runId, requestKey: attemptKey, chapterId: run.chapterId,
+                reason: event.error || (request.signal?.aborted ? '模型调用被取消' : '模型调用失败，未收到用量回执'),
+              })
+              if (unknown?.pause) throw pauseFor(unknown.pause)
+              return
+            }
             if (attemptNumber > 1) {
               const retryReserve = await reserveBudget(workspace, projectRef, {
                 runId, requestKey: attemptKey, chapterId: run.chapterId, estimateTokens: 0,
                 action: request.role || action, role: request.role || '',
               })
               if (!retryReserve.ok) {
-                const pauseError = new LibraryError('budget-paused', retryReserve.pause.message)
-                pauseError.details = { pause: retryReserve.pause }
-                throw pauseError
+                throw pauseFor(retryReserve.pause)
               }
             }
             const observedResult = await observeUsage(workspace, projectRef, {
@@ -1177,16 +1243,21 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
               attribution: 'step', modelRoute: event.modelRoute,
               action: request.role || action, role: request.role || '',
             })
+            handled.add(attemptKey)
             if (!observedResult.ok) {
-              const pauseError = new LibraryError('budget-paused', observedResult.pause.message)
-              pauseError.details = { pause: observedResult.pause }
-              throw pauseError
+              throw pauseFor(observedResult.pause)
             }
-            if (attemptNumber === 1 && observedResult.usageStatus === 'valid') observed = true
           },
         })
       } finally {
-        if (!observed) await releaseBudget(workspace, projectRef, { runId, requestKey, chapterId: run.chapterId }).catch(() => undefined)
+        for (const attemptKey of attemptKeys) {
+          if (handled.has(attemptKey)) continue
+          await markRequestDispatchedUnknown(workspace, projectRef, {
+            runId, requestKey: attemptKey, chapterId: run.chapterId, onlyIfDispatched: true,
+            reason: '模型调用异常结束，未收到最终结果',
+          }).catch(() => undefined)
+          await releaseBudget(workspace, projectRef, { runId, requestKey: attemptKey, chapterId: run.chapterId }).catch(() => undefined)
+        }
       }
     }
   }
@@ -1243,7 +1314,7 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
       const gate = computeQualityGate({
         text: draft, review: reviewParsed, chapterPlan: reviewChapterPlan || {},
         memory: reviewMemory || { foreshadowing: [] }, styleGuide, characters: reviewCharacters,
-        detectorOptions: { genre: project.genre || '' }, styleProfile: reviewStyleProfile,
+        detectorOptions, styleProfile: reviewStyleProfile,
       })
       now = new Date().toISOString()
       const saved = await withProjectTransaction(workspace, projectRef, async session => {
@@ -1517,6 +1588,16 @@ export async function resumeWorkbenchBudget(workspace, projectRef, input = {}) {
     }, { kind: 'workbench-budget-stopped', autoBackup: false })
     return { stopped: true, run: stopped, checkpoint: pause.checkpoint || null }
   }
+  // An in-flight request whose outcome is unknown must be reconciled by the
+  // author before the run can continue: no automatic retry, no double charge.
+  const unresolved = await listUnresolvedUsageRequests(workspace, projectRef, { runId })
+  if (unresolved.length > 0) {
+    const keys = unresolved.map(item => item.requestKey).join('、')
+    throw new LibraryError(
+      'dispatched-unknown',
+      `本运行还有 ${unresolved.length} 个已派发但结果未知的模型请求（${keys}）。请先在“用量与待核对请求”中核对服务商账单，确认“未计费/失败”或“已计费”后，再解除暂停。`,
+    )
+  }
   let budget = null
   if (input.addTokens !== undefined && input.addTokens !== null) {
     if (pause.reason !== 'budget_exhausted' && input.resume !== true) {
@@ -1591,7 +1672,7 @@ export async function runPlanner(workspace, projectRef, input = {}) {
 
 export async function getWorkbenchState(workspace, projectRef, input = {}) {
   const chapterId = String(input.chapterId || '')
-  return withProjectRead(workspace, projectRef, async (session, project) => {
+  const state = await withProjectRead(workspace, projectRef, async (session, project) => {
     const runs = []
     for (const entry of await session.list('.novel/workbench')) {
       if (!entry.isDirectory) continue
@@ -1649,6 +1730,18 @@ export async function getWorkbenchState(workspace, projectRef, input = {}) {
     }
     return { projectId: project.id, runs, run, contextText, draft, review, proofread, finalText }
   })
+  if (state.run) {
+    try {
+      const ledger = await getUsageLedger(workspace, projectRef)
+      state.usage = {
+        chapter: ledger.chapterStatus[state.run.chapterId] || null,
+        unresolvedRequests: (ledger.unresolvedRequests || []).filter(item => item.runId === state.run.id),
+      }
+    } catch {
+      state.usage = { chapter: null, unresolvedRequests: [] }
+    }
+  }
+  return state
 }
 
 const activeMemoryJobs = new Map()

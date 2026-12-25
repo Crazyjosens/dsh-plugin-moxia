@@ -1499,6 +1499,8 @@ test('getDetectorSettings/saveDetectorSettings validate and persist genre, thres
       disabledRules: [],
       exceptions: [],
       customRules: [],
+      whitelist: [],
+      whitelistHistory: [],
       updatedAt: '',
       revision: 0,
     })

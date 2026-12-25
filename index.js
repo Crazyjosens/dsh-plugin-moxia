@@ -120,7 +120,7 @@ import { checkSkillConflicts, getSkillContent, listSkills, setProjectSkills } fr
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
 import { acceptWorkbench, generateWorkbenchMemory, getWorkbenchState, resumeWorkbenchBudget, resumeWorkbenchMemoryJobs, rollbackWorkbenchDraft, runPlanner, runWorkbenchRole, startWorkbench, undoWorkbenchRevision } from './workbench-core.js'
 import { formatGenreExamplesForWriting, getLivingVoiceChecklistText } from './genre-examples-core.js'
-import { getUsageLedger } from './usage-ledger.js'
+import { getUsageLedger, resolveBudgetRequest } from './usage-ledger.js'
 import { createModelInvoker } from './model-bridge.js'
 import {
   getAuditStatus,
@@ -138,12 +138,14 @@ import {
   analyzeAuthorEditPreferences,
   checkStyleDrift,
   confirmAuthorPreference,
+  forgetAuthorPreference,
   generateQuantitativeStyle,
   generateStyleProfile,
   getDetectorSettings,
   getStyleProfile,
   listAuthorPreferences,
   planPreferenceLifecycle,
+  replaceAuthorPreference,
   saveDetectorSettings,
   setAuthorPreferenceStatus,
   undoAuthorPreference,
@@ -947,7 +949,7 @@ export function apply(ctx) {
       if (endpoint === 'projectSkillsSet') return await serialize(async () => ({ ok: true, value: await setProjectSkills(ws, projectId(), { skills: request.skills }) }))
       if (endpoint === 'skillsCheck') return { ok: true, value: { conflicts: await checkSkillConflicts(ws, Array.isArray(request.names) ? request.names : []) } }
       if (endpoint === 'recommendCards') return { ok: true, value: await recommendCards(ws, projectId(), { chapter: request.chapter || '', query: request.query || '', emotion: request.emotion || '', limit: request.limit, cooldown: request.cooldown, includeRecent: request.includeRecent === true, allowOtherGenre: request.allowOtherGenre === true }) }
-      if (endpoint === 'writingContext') return { ok: true, value: await assembleWritingContext(ws, projectId(), { chapter: request.chapter || '', maxChars: request.maxChars, query: request.query || '', emotion: request.emotion || '', goals: request.goals || '', constraints: request.constraints || '', characters: request.characters, materialLimit: request.materialLimit, includePreviousDraft: request.includePreviousDraft === true, writeLog: request.writeLog !== false, scene: typeof request.scene === 'string' ? request.scene : '' }) }
+      if (endpoint === 'writingContext') return { ok: true, value: await assembleWritingContext(ws, projectId(), { chapter: request.chapter || '', maxChars: request.maxChars, maxTokens: request.maxTokens, query: request.query || '', emotion: request.emotion || '', goals: request.goals || '', constraints: request.constraints || '', characters: request.characters, materialLimit: request.materialLimit, includePreviousDraft: request.includePreviousDraft === true, writeLog: request.writeLog !== false, scene: typeof request.scene === 'string' ? request.scene : '', compression: request.compression }) }
 
       // -----------------------------------------------------------------
       // Round 3: five-role workbench, review center and audit reports
@@ -955,7 +957,7 @@ export function apply(ctx) {
         ok: true,
         value: await startWorkbench(ws, projectId(), {
           chapter: request.chapter, goals: request.goals, constraints: request.constraints,
-          maxChars: request.maxChars, query: request.query, emotion: request.emotion,
+          maxChars: request.maxChars, maxTokens: request.maxTokens, query: request.query, emotion: request.emotion,
           materialLimit: request.materialLimit, usedCardIds: request.usedCardIds,
           mode: request.mode, includePreviousDraft: request.includePreviousDraft === true,
           budgetTokens: request.budgetTokens,
@@ -988,6 +990,14 @@ export function apply(ctx) {
         }),
       }))
       if (endpoint === 'usageLedgerGet') return { ok: true, value: await getUsageLedger(ws, projectId()) }
+      if (endpoint === 'usageResolve') return await serialize(async () => ({
+        ok: true,
+        value: await resolveBudgetRequest(ws, projectId(), {
+          runId: request.runId, requestKey: request.requestKey, chapterId: request.chapterId,
+          outcome: request.outcome, usage: request.usage, billedTokens: request.billedTokens,
+          note: request.note, confirmed: request.confirmed === true,
+        }),
+      }))
       if (endpoint === 'workbenchPlanner') return {
         ok: true,
         value: await runPlanner(ws, projectId(), {
@@ -1162,6 +1172,13 @@ export function apply(ctx) {
           const status = action === 'disable' ? 'disabled' : action === 'enable' ? 'active' : 'revoked'
           value = await setAuthorPreferenceStatus(ws, projectId(), { id, scope, status })
         } else if (action === 'undo') value = await undoAuthorPreference(ws, projectId(), { id, scope })
+        else if (action === 'forget') value = await forgetAuthorPreference(ws, projectId(), {
+          id, scope, confirmed: true, reason: request.reason,
+        })
+        else if (action === 'replace') value = await replaceAuthorPreference(ws, projectId(), {
+          id, scope, confirmed: true, reason: request.reason, text: request.text,
+          ...(typeof request.category === 'string' ? { category: request.category } : {}),
+        })
         else throw new LibraryError('invalid-action', '未知文风偏好操作。')
         return { ok: true, value }
       })
