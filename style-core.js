@@ -19,7 +19,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { LibraryError, isRecord } from './core.js'
-import { analyzeText, normalizeDetectorOptions } from './analytics-core.js'
+import { analyzeText, normalizeDetectorOptions, stripDialogueQuotes } from './analytics-core.js'
 import { writeJsonAtomic } from './atomic-write.js'
 import {
   CHARACTER_FIELDS,
@@ -240,18 +240,7 @@ const SUMMARY_END_MARKERS = [
 const FUNCTION_HAN = new Set(Array.from('的了着过地得是在有和与就都也又还才只很太更最不没别未无之其此该每各某等'))
 
 function stripDialogue(value) {
-  let out = ''
-  const stack = []
-  for (const ch of String(value ?? '')) {
-    const closer = DIALOGUE_CLOSERS.get(ch)
-    if (closer) { stack.push(closer); continue }
-    if (stack.length > 0) {
-      if (ch === stack[stack.length - 1]) stack.pop()
-      continue
-    }
-    out += ch
-  }
-  return out
+  return stripDialogueQuotes(value)
 }
 
 function topTerms(text, terms, limit = 8) {

@@ -6,7 +6,7 @@
  */
 import { LibraryError, isRecord } from './core.js'
 import { getSection, nonSpaceLength, parseMarkdownSections } from './project-format.js'
-import { detectAiTone } from './analytics-core.js'
+import { detectAiTone, analyzeText } from './analytics-core.js'
 import { formatLivingVoiceReviewReference } from './genre-examples-core.js'
 
 export const RUBRIC_ITEMS = [
@@ -98,7 +98,8 @@ function formatStyleContext(styleProfile, voiceProfiles = []) {
 export function buildReviewerUserPrompt({
   draft, chapterPlan = {}, preferences = '', memorySummary = '',
   styleProfile = null, voiceProfiles = [], localDetection = null, mode = 'standard',
-  focus = null, previousReview = null, revision = null, genre = '', genreReferenceText = '',
+  focus = null, previousReview = null, revision = null, dialogueBaselineCheck = null,
+  genre = '', genreReferenceText = '',
 }) {
   const modeLine = MODE_LINES[mode] || MODE_LINES.standard
   const diagnosticShape = Object.fromEntries(DEEP_DIAGNOSTIC_ITEMS.map(item => [item.key, { status: 'ok|watch|problem', evidence: '原文引用或具体观察', comment: '简短理由' }]))
@@ -129,6 +130,14 @@ export function buildReviewerUserPrompt({
     '',
     '## 本地确定性检测证据（不调用模型，只作审稿线索；合法风格偏差请明确说明，不机械罚分）',
     formatLocalDetection(localDetection),
+    ...(dialogueBaselineCheck?.applicable ? [
+      '',
+      '## 对话字数占比与原作基线核对（本地确定性统计，仅作风格证据）',
+      `- ${dialogueBaselineCheck.detail}`,
+      dialogueBaselineCheck.exceeded
+        ? '- 本章对话占比明显高于基线：请检查连续对白是否在替作者交代背景/心理/计划。若确属“信息全靠嘴说、叙述被挤掉”，引用具体连续对白段落列一条 dimension="文风" 的 issue（按严重程度给 medium/high，遵守上方不制造主观必改项的原则），建议把非关键对白转为动作、心理与场面叙述，保留交锋与钩子；若本章是必要对峙且节奏紧凑，可在 summary 说明理由，不机械扣分。'
+        : '- 对话占比处于原作基线容差内，不因比例再额外挑刺。',
+    ] : []),
     '',
     genreReferenceText || formatLivingVoiceReviewReference({ genre: genre || chapterPlan.genre || '', contextText: `${chapterPlan.goal || ''} ${chapterPlan.plot || ''} ${chapterPlan.emotionalBeat || ''}` }),
     '',
@@ -248,6 +257,28 @@ export function parseDisabledWords(styleGuide = '') {
   return [...new Set(content.split(/[\n,，、;；]+/).map(word => word.replace(/^[-*•\d.\s]+/, '').trim()).filter(word => word.length > 0 && !/^无$|^暂无$/.test(word)))].slice(0, 200)
 }
 
+/**
+ * Deterministic dialogue-ratio comparison against the saved style profile.
+ * Advisory evidence only: never enters hard-rule pass rate or blockers.
+ */
+export function checkDialogueBaseline(text, styleProfile = null) {
+  const rawBase = styleProfile?.objective?.dialogue?.ratio ?? styleProfile?.objective?.dialogue?.charRatio
+  const baselineRatio = Number(rawBase)
+  if (!Number.isFinite(baselineRatio) || baselineRatio <= 0 || baselineRatio > 1) return { applicable: false }
+  const analysis = analyzeText(String(text || ''))
+  if (!analysis.nonSpaceChars) return { applicable: false }
+  const actualRatio = Number(analysis.dialogueRatio) || 0
+  const low = Math.max(0, baselineRatio - 0.02)
+  const high = baselineRatio + 0.08
+  const warnUpper = baselineRatio + 0.13
+  const pct = value => `${(value * 100).toFixed(1)}%`
+  const exceeded = actualRatio > warnUpper
+  return {
+    applicable: true, actualRatio, baselineRatio, targetLow: low, targetHigh: high, warnUpper, exceeded,
+    detail: `实测本章对话字数占非空白字符 ${pct(actualRatio)}；基线 ${pct(baselineRatio)}（参考区间 ${pct(low)}–${pct(high)}，偏离预警上限 ${pct(warnUpper)}）→ ${exceeded ? '明显偏高，需核查是否对白挤掉叙述' : '处于基线容差内'}`,
+  }
+}
+
 function approximateRatioScore(actual, planned) {
   if (!planned || planned <= 0) return { applicable: false, pass: true, detail: '未设置计划字数' }
   const ratio = actual / planned
@@ -256,7 +287,7 @@ function approximateRatioScore(actual, planned) {
 }
 
 /** Deterministic script hard-rule checks (no model). */
-export function runHardRuleChecks({ text, chapterPlan = {}, memory = {}, styleGuide = '', characters = [], detectorOptions = {} }) {
+export function runHardRuleChecks({ text, chapterPlan = {}, memory = {}, styleGuide = '', characters = [], detectorOptions = {}, styleProfile = null }) {
   const checks = []
   const count = nonSpaceLength(text)
   const words = approximateRatioScore(count, Number(chapterPlan.planned_words) || 0)
@@ -293,7 +324,7 @@ export function runHardRuleChecks({ text, chapterPlan = {}, memory = {}, styleGu
   })
   const applicable = checks.filter(check => check.applicable !== false)
   const passed = applicable.filter(check => check.pass).length
-  return { checks, passed, total: applicable.length, score: applicable.length ? passed / applicable.length : 0, blockers: checks.filter(check => check.applicable !== false && check.pass === false && check.blocker), localDetection }
+  return { checks, passed, total: applicable.length, score: applicable.length ? passed / applicable.length : 0, blockers: checks.filter(check => check.applicable !== false && check.pass === false && check.blocker), localDetection, dialogueBaseline: checkDialogueBaseline(text, styleProfile) }
 }
 
 function normalize(rubric, items) {
@@ -307,8 +338,8 @@ function normalize(rubric, items) {
  * 0.5 * editorial rubric; threshold 0.75. A failed/missing rubric can never
  * pass. Blocking hard failures or blocker-level review issues also force revise.
  */
-export function computeQualityGate({ text, review, chapterPlan = {}, memory = {}, styleGuide = '', characters = [], detectorOptions = {} }) {
-  const hard = runHardRuleChecks({ text, chapterPlan, memory, styleGuide, characters, detectorOptions })
+export function computeQualityGate({ text, review, chapterPlan = {}, memory = {}, styleGuide = '', characters = [], detectorOptions = {}, styleProfile = null }) {
+  const hard = runHardRuleChecks({ text, chapterPlan, memory, styleGuide, characters, detectorOptions, styleProfile })
   if (!isRecord(review) || review.valid !== true) {
     return {
       valid: false, verdict: 'needs_author', score: null, threshold: GATE_THRESHOLD, weights: GATE_WEIGHTS,
@@ -376,6 +407,7 @@ export function renderReviewMarkdown(review, gate) {
   if (gate) {
     lines.push('', '## 质量门', `- 判定：${gate.verdict}｜加权分：${gate.score === null ? '不可用' : gate.score}｜阈值：${gate.threshold}`, `- 硬规则 ${gate.hardScore ?? '—'}（权重 ${GATE_WEIGHTS.hard}）｜结构 ${gate.structuralScore ?? '—'}（权重 ${GATE_WEIGHTS.structural}）｜编辑 ${gate.editorialScore ?? '—'}（权重 ${GATE_WEIGHTS.editorial}）`)
     for (const check of gate.hard.checks) lines.push(`- ${check.pass ? '通过' : '未通过'}｜${check.label}：${check.detail}`)
+    if (gate.hard.dialogueBaseline?.applicable) lines.push(`- 对话字数占比核对（风格证据，不计入硬规则扣分）：${gate.hard.dialogueBaseline.detail}`)
     if (gate.localDetection?.findings?.length) {
       lines.push('', '### 本地确定性检测线索（风格信号不自动否定正文）')
       for (const finding of gate.localDetection.findings.slice(0, 20)) {

@@ -326,23 +326,100 @@ function scanSentences(paragraphs) {
   return sentences
 }
 
-function countDialogue(chars) {
+const MAX_DIALOGUE_BREAKS = 4
+const MAX_DIALOGUE_CHARS = 600
+
+/**
+ * Fix frequent web-novel quote typos locally per line without letting an
+ * unclosed “ swallow the rest of a book:
+ * - 道：”...”  -> 道：“...”  (when the line has more ” than “)
+ * - trailing …“ -> trailing …” (when the line still has unclosed “)
+ */
+export function normalizeDialogueQuoteTypos(text) {
+  return String(text ?? '').replace(/\r\n?/g, '\n').split('\n').map(line => {
+    let next = line
+    const opens = (next.match(/“/g) || []).length
+    const closes = (next.match(/”/g) || []).length
+    if (closes > opens) next = next.replace(/([：:])\s*”/, match => match.replace('”', '“'))
+    const opensAfter = (next.match(/“/g) || []).length
+    const closesAfter = (next.match(/”/g) || []).length
+    if (opensAfter > closesAfter) {
+      const end = next.search(/\s*$/)
+      if (end > 0 && next[end - 1] === '“') next = `${next.slice(0, end - 1)}”${next.slice(end)}`
+    }
+    return next
+  }).join('\n')
+}
+
+/**
+ * Only CLOSED quote pairs are committed; unclosed openers that run past 4 line
+ * breaks or 600 non-whitespace chars expire and never pollute narration. This
+ * keeps normal “…”/「」/『』 results unchanged while tolerating source typos.
+ */
+function dialogueQuoteSpans(normalizedText) {
+  const arr = Array.from(normalizedText)
   const stack = []
-  let charsInside = 0
+  const ranges = []
   let segments = 0
-  for (const ch of chars) {
-    const expectedCloser = QUOTE_PAIRS.get(ch)
-    if (expectedCloser) {
-      stack.push(expectedCloser)
+  for (let pos = 0; pos < arr.length; pos += 1) {
+    const ch = arr[pos]
+    const closer = QUOTE_PAIRS.get(ch)
+    if (closer) {
+      if (stack.length && stack[stack.length - 1].closer === closer) stack.pop()
+      stack.push({ closer, start: pos, count: 0, breaks: 0 })
       continue
     }
-    if (stack.length > 0 && ch === stack[stack.length - 1]) {
+    const top = stack[stack.length - 1]
+    if (top && ch === top.closer) {
       stack.pop()
-      segments += 1
+      if (top.breaks <= MAX_DIALOGUE_BREAKS && top.count <= MAX_DIALOGUE_CHARS) {
+        ranges.push([top.start + 1, pos])
+        segments += 1
+      }
       continue
     }
-    if (stack.length > 0 && !WHITESPACE_RE.test(ch)) charsInside += 1
+    if (stack.length) {
+      if (ch === '\n') {
+        for (const entry of stack) entry.breaks += 1
+      } else if (!WHITESPACE_RE.test(ch)) {
+        for (const entry of stack) entry.count += 1
+      }
+      while (stack.length) {
+        const current = stack[stack.length - 1]
+        if (current.breaks <= MAX_DIALOGUE_BREAKS && current.count <= MAX_DIALOGUE_CHARS) break
+        stack.pop()
+      }
+    }
   }
+  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  const merged = []
+  for (const range of ranges) {
+    const last = merged[merged.length - 1]
+    if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1])
+    else merged.push([...range])
+  }
+  let charsInside = 0
+  for (const [start, end] of merged) {
+    for (let i = start; i < end; i += 1) if (!WHITESPACE_RE.test(arr[i])) charsInside += 1
+  }
+  return { arr, merged, chars: charsInside, segments }
+}
+
+export function stripDialogueQuotes(value) {
+  const { arr, merged } = dialogueQuoteSpans(normalizeDialogueQuoteTypos(value))
+  if (merged.length === 0) return arr.join('')
+  let out = ''
+  let cursor = 0
+  for (const [start, end] of merged) {
+    out += arr.slice(cursor, start).join('')
+    cursor = end
+  }
+  out += arr.slice(cursor).join('')
+  return out
+}
+
+function countDialogue(chars) {
+  const { chars: charsInside, segments } = dialogueQuoteSpans(normalizeDialogueQuoteTypos(chars.join('')))
   return { chars: charsInside, segments }
 }
 

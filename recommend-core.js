@@ -4,21 +4,22 @@
  * outline terms, tag/field overlap, rating, use count, per-project cooldown
  * and prior-use repetition. Context assembly records every consulted source.
  */
-import { LibraryError, isRecord } from './core.js'
+import { LibraryError, isRecord, readSources, sourcesPath } from './core.js'
 import { tokenizeChinese } from './search-core.js'
 import { readStoreSnapshot } from './transaction-store.js'
 import { getProject, withProjectRead } from './project-store.js'
 import { acceptedVersionOf, getOutline, getChapterDraft } from './project-outline.js'
 import { getMemory } from './project-memory.js'
 import { getActiveSkillsForProject } from './skill-store.js'
-import { readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFile, readdir } from 'node:fs/promises'
+import { join, resolve, sep } from 'node:path'
 import { parseMarkdownSections, sha1 } from './project-format.js'
 import { CHAPTER_SECTION_DEFS } from './project-outline.js'
 import { commitFileChangesLocked, recoverTransactionsLocked } from './transaction-store.js'
 import { withWorkspaceLock } from './workspace-lock.js'
 import { readCachedProjectText } from './context-cache.js'
 import { getStyleProfile, listAuthorPreferences } from './style-core.js'
+import { analyzeText } from './analytics-core.js'
 import { formatGenreExamplesForWriting } from './genre-examples-core.js'
 
 function chapterNo(value) {
@@ -252,12 +253,12 @@ function buildStyleProfileContext(profile, activeRules) {
     if (o.sentenceLength) lines.push(`- 句长分布：${JSON.stringify({ p10: o.sentenceLength.p10, p25: o.sentenceLength.p25, median: o.sentenceLength.median, p75: o.sentenceLength.p75, p90: o.sentenceLength.p90 }).slice(0, 300)}；战斗、对白、高潮允许合理变化。`)
     if (o.paragraphLength) lines.push(`- 段长分布：${JSON.stringify({ p10: o.paragraphLength.p10, median: o.paragraphLength.median, p90: o.paragraphLength.p90 }).slice(0, 300)}；不要为贴合统计切断自然段落。`)
     if (o.dialogue) lines.push(`- 对白占比（观测）：${JSON.stringify(o.dialogue).slice(0, 240)}`)
-    if (o.rhythm) lines.push(`- 节奏/信息密度（启发式）：${JSON.stringify(o.rhythm).slice(0, 320)}`)
+    if (o.rhythm) lines.push(`- 节奏/信息密度（启发式）：${JSON.stringify(o.rhythm).slice(0, 200)}`)
     const styleNotes = {}
     for (const key of ['psychology', 'action', 'environment', 'humorIrony', 'sceneTransitions', 'openings', 'endings']) {
       if (o[key]) styleNotes[key] = o[key]
     }
-    if (Object.keys(styleNotes).length) lines.push(`- 写法线索（启发式，仅辅助）：${JSON.stringify(styleNotes).slice(0, 900)}`)
+    if (Object.keys(styleNotes).length) lines.push(`- 写法线索（启发式，仅辅助）：${JSON.stringify(styleNotes).slice(0, 450)}`)
     const sub = isRecord(profile.subjective) ? profile.subjective : {}
     const likes = Array.isArray(sub.likes) ? sub.likes : (typeof sub.likes === 'string' && sub.likes ? [sub.likes] : [])
     const dislikes = Array.isArray(sub.dislikes) ? sub.dislikes : (typeof sub.dislikes === 'string' && sub.dislikes ? [sub.dislikes] : [])
@@ -270,6 +271,133 @@ function buildStyleProfileContext(profile, activeRules) {
   const rulesText = styleRuleText(activeRules)
   if (rulesText) lines.push('', '# 作者已确认的文风规则（仅 active；冲突按工作区规则交作者裁决）', rulesText)
   return lines.join('\n')
+}
+
+/**
+ * Keep special-skill style method compact so a long SKILL.md does not crowd
+ * out style anchors, original baseline and character voice under 12000–16000
+ * char budgets. Invocation/workflow boilerplate is already handled by the UI.
+ */
+export function compactSpecialSkillContent(content, maxChars = 2000) {
+  const text = String(content || '').trim()
+  if (!text) return text
+  const parts = text.split(/(?=^##\s+)/m).map(part => part.trim()).filter(Boolean)
+  const scorePart = part => {
+    const head = part.split('\n')[0] || ''
+    if (/^##\s+(0\.|9\.)\s*/.test(head) || /如何调用|参考文件/.test(head)) return 0
+    if (/一句话配方|支柱|视角与段落|章节引擎|语言工具箱|段落与节奏|对白|幽默/.test(part.slice(0, 80))) return 3
+    if (/^##\s+[1-8]\./.test(head)) return 2
+    return part.startsWith('#') ? 1 : 2
+  }
+  const cleaned = parts
+    .filter(part => scorePart(part) > 0)
+    .map(part => part.split('\n').filter(line => !/^>\s*\*?\*?工作流边界|^>\s*$/.test(line.trim())).join('\n').trim())
+    .filter(Boolean)
+  const chosen = []
+  let used = 0
+  for (const rank of [3, 2, 1]) {
+    for (const part of cleaned.filter(item => scorePart(item) === rank)) {
+      if (used + part.length + 2 > maxChars) continue
+      chosen.push(part)
+      used += part.length + 2
+    }
+  }
+  const out = (chosen.length ? chosen.join('\n\n') : text.slice(0, maxChars)).trim()
+  return out.length > maxChars ? `${out.slice(0, maxChars - 1)}…` : out
+}
+
+const originalBaselineCache = new Map()
+const originalParagraphQuoteChars = value => (String(value).match(/[“「][^”」]*[”」]/g) || []).join('').length
+
+function splitOriginalParagraphs(text) {
+  return String(text || '').split(/\r?\n+/).map(line => line.trim()).filter(line =>
+    line.length >= 8 &&
+    !/^第[零〇一二三四五六七八九十百千0-9]+[章节回]\S{0,40}$/.test(line) &&
+    !/^(作者有话要说|ps[:：])/i.test(line),
+  )
+}
+
+/**
+ * Read the rights-confirmed imported TXT that this project continues and
+ * derive deterministic narrative baselines + short verbatim style anchors.
+ * Read-only; never writes project canon. Cached by source fileHash/path.
+ */
+export async function buildOriginalNarrativeBaseline(workspace, project, skills) {
+  const wantsContinuation = /续写|原作/.test(String(project.preferences || ''))
+  if (!wantsContinuation) return null
+  let sources = []
+  try { sources = await readSources(sourcesPath(workspace)) } catch { return null }
+  const confirmed = sources.filter(item => item?.rights?.confirmed === true && typeof item.textPath === 'string' && item.textPath.trim())
+  if (confirmed.length === 0) return null
+  const skillNames = new Set([...(project.skills || []), ...(skills?.specialSkills || []).map(skill => skill.name)])
+  const source = confirmed.find(item => item.skillSlug && skillNames.has(item.skillSlug)) ||
+    confirmed.find(item => item.title && item.title === project.title) ||
+    (confirmed.length === 1 ? confirmed[0] : null)
+  if (!source) return null
+  const cacheKey = `${source.id}:${source.fileHash || ''}:${source.textPath}`
+  if (originalBaselineCache.has(cacheKey)) return originalBaselineCache.get(cacheKey)
+  const rootAbs = resolve(workspace)
+  const textAbs = resolve(workspace, source.textPath)
+  if (textAbs !== rootAbs && !textAbs.startsWith(rootAbs + sep)) return null
+  try {
+    const full = await readFile(textAbs, 'utf8')
+    if (full.trim().length < 2000) return null
+    const tail = full.slice(-120000)
+    const stats = analyzeText(tail)
+    const ratio = Number(stats.dialogueRatio) || 0
+    const paragraphs = splitOriginalParagraphs(tail.slice(-65000))
+    const avgPara = Math.round(stats.paragraphLengthMean || 0)
+    const nonEmpty = paragraphs.length || 1
+    const quoteParaShare = paragraphs.filter(line => /[“「]/.test(line)).length / nonEmpty
+    const targetLow = Math.round(Math.max(0.05, ratio - 0.02) * 100)
+    const targetHigh = Math.round((ratio + 0.08) * 100)
+    const warnUpper = Math.round((ratio + 0.13) * 100)
+
+    // Pick 2 narrative-led windows + 1 dialogue/narration interleaved window
+    // from different scenes (>=50 paragraphs apart) in recent chapters.
+    const picked = []
+    const windowAt = (start, size) => paragraphs.slice(start, start + size).join('\n\n')
+    const farFromPicked = start => picked.every(prev => Math.abs(prev - start) >= 50)
+    const narrativeCandidates = []
+    for (let i = 0; i + 4 <= paragraphs.length; i += 2) {
+      const slice = paragraphs.slice(i, i + 4)
+      const len = slice.join('').length
+      const q = slice.reduce((sum, line) => sum + originalParagraphQuoteChars(line), 0) / Math.max(1, len)
+      if (len >= 200 && len <= 460 && q <= 0.12) narrativeCandidates.push(i)
+    }
+    for (const idx of narrativeCandidates) {
+      if (picked.length >= 2) break
+      if (farFromPicked(idx)) picked.push(idx)
+    }
+    const mixedCandidates = []
+    for (let i = 0; i + 8 <= paragraphs.length; i += 2) {
+      const slice = paragraphs.slice(i, i + 8)
+      const len = slice.join('').length
+      const q = slice.reduce((sum, line) => sum + originalParagraphQuoteChars(line), 0) / Math.max(1, len)
+      if (len >= 300 && len <= 560 && q >= 0.18 && q <= 0.40) mixedCandidates.push(i)
+    }
+    let mixedIdx = mixedCandidates.find(idx => farFromPicked(idx) && idx > picked[picked.length - 1])
+    if (mixedIdx === undefined) mixedIdx = mixedCandidates.find(idx => farFromPicked(idx))
+    const samples = []
+    picked.forEach((idx, order) => samples.push({ label: `原文样本${order === 0 ? '一' : '二'}：叙述/心理/动作段（对白极少）`, text: windowAt(idx, 4) }))
+    if (mixedIdx !== undefined) samples.push({ label: '原文样本三：对白与动作/叙述交错段（注意每几句对白之间插了什么）', text: windowAt(mixedIdx, 8) })
+
+    const lines = [
+      `原作：${source.title}（来源 ${source.id}，已确认使用权；按原作最近约 12 万字符实测）。`,
+      `- **对话字数占比**：原作实测约 ${(ratio * 100).toFixed(1)}%（占非空白字符）；续写目标区间 **${targetLow}%–${targetHigh}%**，超过 **${warnUpper}%** 即视为对话偏胀。`,
+      `- **段落与对白段口径**：原作非空行平均段长约 ${avgPara || Math.round(stats.paragraphLengthMedian || 0)} 字，含引号段落约占 ${Math.round(quoteParaShare * 100)}%。注意：含引号段落比例**不等于**对话字数占比，绝不能把“四成段落带引号”写成“四成以上字数是对话”。`,
+      '- **优先级裁决（作者已确认）**：本原作基线优先于项目偏好、文风锚点或默认口味里残留的“短段短句、对话交锋优先、段落 20–26 字、不照搬原文独特长段”等旧表述。要保留原作的内心吐槽/算账、旁人脑补短切、动作与场面叙述。',
+      '- **写法分工**：背景、因果、心理和场面过渡优先用叙述、内心 OS 与动作细节交代；对白集中承担交锋与关键信息。连续 4–5 个对白回合后检查是否已插入动作/环境/心理；连续 5 段以上纯对白视为风险。章纲“情节推进/笑点”中的引号句子只是交锋意图示例，除章末关键钩子外不要逐句照搬扩成对白。',
+      '- **样本使用边界**：以下片段只用于对齐原作的句式长短、叙述密度和视角距离；不逐字复制原句、不复用旧比喻与桥段，本章写全新内容。',
+      ...samples.map(item => `\n【${item.label}】\n${item.text}`),
+    ]
+    const result = { sourceId: source.id, sourceTitle: source.title, fileHash: source.fileHash || '', ratio, targetLow, targetHigh, warnUpper, text: lines.join('\n') }
+    if (originalBaselineCache.size >= 8) originalBaselineCache.clear()
+    originalBaselineCache.set(cacheKey, result)
+    return result
+  } catch {
+    return null
+  }
 }
 
 async function writeContextLog(workspace, project, record) {
@@ -313,6 +441,7 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     const rawProfile = await getStyleProfile(workspace, projectRef)
     styleProfile = isRecord(rawProfile) && isRecord(rawProfile.profile) ? rawProfile.profile : rawProfile
   } catch {}
+  const originalBaseline = await buildOriginalNarrativeBaseline(workspace, project, skills)
   const activeRules = await (async () => {
     try {
       const state = await listAuthorPreferences(workspace, projectRef)
@@ -336,6 +465,7 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     book: outline.book.sections.map(section => [section.title, section.content]),
     defaultSkill: skills.defaultSkill ? [skills.defaultSkill.name, skills.defaultSkill.version] : null,
     specialSkills: skills.specialSkills.map(skill => [skill.name, skill.title, skill.version]),
+    originalBaseline: originalBaseline ? [originalBaseline.sourceId, originalBaseline.fileHash] : null,
     styleProfile: styleProfile ? [styleProfile.id || '', styleProfile.revision ?? '', styleProfile.updatedAt || '', styleProfile.sourceFingerprint || ''] : null,
     activeRulesText,
   }))
@@ -344,16 +474,19 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
   if (!sharedBundle) {
     const sharedSections = []
     if (skills.defaultSkill) pushSection(sharedSections, 1, '默认创作偏好（novel-creation-preferences，始终生效）', skills.defaultSkill.content, `.dsh/skills/${skills.defaultSkill.directory}/SKILL.md`, true)
-    for (const skill of skills.specialSkills) pushSection(sharedSections, 2, `作品专项 Skill：${skill.title}（仅本作绑定）`, skill.content, `.dsh/skills/${skill.directory}/SKILL.md`)
     pushSection(sharedSections, 1, '作品元数据与创作偏好', `书名：${project.title}\n题材：${project.genre || '未设置'}\n简介：${project.intro || '未填写'}\n创作偏好：${project.preferences || '未另行设置（沿用默认偏好）'}`, `${project.directory}/.novel/project.json`)
     pushSection(sharedSections, 3, '故事内核（00_premise.md）', project.documents.premise, `${project.directory}/00_premise.md`)
     pushSection(sharedSections, 1, '世界观硬性规则（不得擅自变更）', lockedWorldText, `${project.directory}/01_world.md`, true)
     if (otherWorldText) pushSection(sharedSections, 5, '相关世界观设定', otherWorldText, `${project.directory}/01_world.md`)
     pushSection(sharedSections, 4, '全书大纲', outline.book.sections.map(section => `### ${section.title}\n${section.content}`).join('\n\n'), `${project.directory}/03_outline/book.md`)
+    if (originalBaseline) pushSection(sharedSections, 2, '原作叙事基线与正文样本（续写优先对齐）', originalBaseline.text, `.dsh/novel-materials/texts/${originalBaseline.sourceId}.txt`)
     const savedStyle = styleProfile ? buildStyleProfileContext(styleProfile, []) : ''
-    pushSection(sharedSections, 3, '文风档案（作者验收样本统计与已确认审美；不是硬模板）', savedStyle, `${project.directory}/.novel/style/profile.json`)
+    pushSection(sharedSections, 2, '文风档案（作者验收样本统计与已确认审美；不是硬模板）', savedStyle, `${project.directory}/.novel/style/profile.json`)
     if (activeRulesText) pushSection(sharedSections, 1, '作者已确认的文风规则（仅 active；与默认偏好冲突交作者裁决）', activeRulesText, `${project.directory}/.novel/style/preferences.json / .dsh/novel-materials/author-style-preferences.json`, true)
-    pushSection(sharedSections, 9, '文风锚点', project.documents.styleGuide, `${project.directory}/04_state/style_guide.md`)
+    pushSection(sharedSections, 2, '文风锚点', project.documents.styleGuide, `${project.directory}/04_state/style_guide.md`)
+    // Compacted special-skill method sits after style baselines and character
+    // core voice (priority 3), instead of letting a 6k-char SKILL.md starve them.
+    for (const skill of skills.specialSkills) pushSection(sharedSections, 3, `作品专项 Skill：${skill.title}（仅本作绑定，方法要点）`, compactSpecialSkillContent(skill.content, 1800), `.dsh/skills/${skill.directory}/SKILL.md`)
     sharedBundle = { sections: sharedSections }
     if (sharedContextCache.size >= 40) sharedContextCache.clear()
     sharedContextCache.set(sharedKey, sharedBundle)
@@ -385,20 +518,27 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
   const coreBlocks = []
   const detailBlocks = []
   const CORE_CHAR_TITLES = new Set([
-    '角色地位', '性别', '身份', '别名', '性格', '行为动机', '动机', '核心欲望',
+    '身份', '性格', '行为动机', '动机', '核心欲望',
     '语言习惯', '常用词汇与句式倾向', '说话长短、语气与称呼', '绝不会做的事', '当前状态',
   ])
   for (const character of involved) {
     const parsed = parseMarkdownSections(character.content)
     const state = states.find(item => item.character === character.id)
-    const stateText = state ? `\n\n### 04_state 当前状态（权威账本）\n位置：${state['位置']}；状态：${state['状态']}；已知：${state['已知信息']}；未知：${state['未知信息']}；关系：${state['关系']}；持有物：${state['持有物']}；更新章节：${state['更新章节']}；原因：${state['更新原因']}` : ''
+    const stateFields = state ? [
+      ['位置', state['位置']], ['状态', state['状态']], ['已知', state['已知信息']],
+      ['未知', state['未知信息']], ['关系', state['关系']], ['持有物', state['持有物']], ['更新章节', state['更新章节']],
+    ].filter(([, value]) => typeof value === 'string' && value.trim()).map(([key, value]) => `${key}：${value}`) : []
+    const stateText = stateFields.length ? `\n\n### 04_state 当前状态（权威账本）\n${stateFields.join('；')}` : ''
     const coreParts = parsed.sections.filter(section => CORE_CHAR_TITLES.has(section.title) && section.content).map(section => `### ${section.title}\n${section.content}`)
     const detailParts = parsed.sections.filter(section => !CORE_CHAR_TITLES.has(section.title) && section.content).map(section => `### ${section.title}\n${section.content}`)
     const coreBody = coreParts.length > 0 ? coreParts.join('\n\n') : character.content.trim().slice(0, 1500)
     coreBlocks.push(`# ${parsed.title || character.id}\n\n${coreBody}${stateText}`)
+    // Push each character separately so a tight budget never slices a section
+    // mid-character and leaves 7 half-listed cards.
+    pushSection(sections, 2, `角色核心档案：${parsed.title || character.id}（含声线与当前状态）`, coreBlocks[coreBlocks.length - 1], `${project.directory}/${character.file}`, false)
+    sections[sections.length - 1].keepWhole = true
     if (detailParts.length > 0) detailBlocks.push(`# ${parsed.title || character.id}（补充档案）\n\n${detailParts.join('\n\n')}`)
   }
-  if (coreBlocks.length > 0) pushSection(sections, 2, `本章涉及角色核心档案及当前状态（${involved.length} 人，按本章相关度排序）`, coreBlocks.join('\n\n---\n\n'), `${project.directory}/02_characters/, ${project.directory}/04_state/characters_state.md`)
   if (detailBlocks.length > 0) pushSection(sections, 5, '本章涉及角色补充细节（外貌、背景与关系等，预算宽裕时载入）', detailBlocks.join('\n\n---\n\n'), `${project.directory}/02_characters/`)
 
   const volume = chapter?.volume ? outline.volumes.find(item => item.id === chapter.volume) : null
@@ -480,6 +620,11 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     const available = remaining - header.length
     if (available <= 80) { section.includedChars = 0; section.excludedByBudget = true; continue }
     let body = section.text
+    if (body.length > available && section.keepWhole) {
+      section.includedChars = 0
+      section.excludedByBudget = true
+      continue
+    }
     if (body.length > available) {
       body = `${body.slice(0, Math.max(0, available - 28))}\n…[本节因上下文预算截断]`
       section.truncated = true

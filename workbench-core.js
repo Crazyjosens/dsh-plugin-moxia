@@ -29,6 +29,7 @@ import {
   GATE_WEIGHTS,
   REVIEWER_SYSTEM_PROMPT,
   buildReviewerUserPrompt,
+  checkDialogueBaseline,
   computeQualityGate,
   parseReviewerOutput,
   renderReviewMarkdown,
@@ -226,7 +227,18 @@ function preferenceTextForPrompt(skillPreferences, activeRules) {
   return parts.join('\n').trim()
 }
 
-function buildWriterUserPrompt({ run, contextText, project, chapter, revision }) {
+const CONTINUATION_WRITER_SYSTEM = [
+  '你是职业小说家，正在为一本已导入的同一部原作写续章。只输出小说正文本身：不要输出标题、作者按、章节号、创作说明、提纲、总结或任何“本次使用小说 skill”之类的元声明。',
+  '本书续写必须主动贴近原作：可以也必须沿用原作既有的角色、专名和世界观，并把上下文给出的原作叙事基线与原文样本当作第一风格参照——包括叙述密度、对话字数占比区间、段落长短、男主内心吐槽/算账、全知短切旁人脑补和动作细节推进。',
+  '通用偏好中的“短段短句”不得覆盖原作基线。“只学方法、不照搬原文”在本续写任务中仅指不逐字复制原句、不复用旧桥段，绝不等于避开原作角色名、专名或叙述手感。',
+  '章纲里预写的引号台词只是交锋意图示意，不要整段照抄成对白流水；优先用叙述、心理与动作承接信息，使对白与叙述自然交错。不得自行改写正典记忆。',
+].join('\n')
+
+function isContinuationProject(project, contextText = '') {
+  return /续写|原作/.test(String(project?.preferences || '')) || String(contextText).includes('原作叙事基线')
+}
+
+function buildWriterUserPrompt({ run, contextText, project, chapter, revision, continuation = false }) {
   const lines = [
     `# 写作任务：《${project.title}》 ${chapter?.id || run.chapterId} ${chapter?.title || run.chapterTitle}${revision ? '（修改稿）' : ''}`,
     '',
@@ -260,6 +272,9 @@ function buildWriterUserPrompt({ run, contextText, project, chapter, revision })
     if (revision.stopLoss?.stopLoss) {
       lines.push(`## 止损提示（必须遵守）\n${revision.stopLoss.reason}`)
     }
+    if (continuation || [...(revision.mustFix || []), ...(revision.advisory || [])].some(issue => /对话占比|对话过多|对白偏胀|叙述不足/.test(`${issue?.problem || ''} ${issue?.suggestion || ''}`))) {
+      lines.push('若本轮必改/建议项涉及“对话占比偏高、对话挤掉叙述”：允许做段落块级局部补丁——单条 find 可选一段连续多轮对白（建议 150–800 字，总长不超过 3000 字），replace 将其信息压缩融入动作、心理、环境细节与必要叙述，只保留有交锋价值的台词；所有补丁合计 find 覆盖正文不得超过 45%，不改剧情事实与章末钩子，仍禁止整章重写。')
+    }
   } else {
     lines.push('## 本章目标与限制')
     lines.push(`- 本章目标：${run.goals || chapter?.plan?.goal || ''}`)
@@ -267,7 +282,11 @@ function buildWriterUserPrompt({ run, contextText, project, chapter, revision })
     const planned = Number(chapter?.planned_words ?? run.plannedWords ?? 0)
     lines.push(`- 计划字数：${planned}`)
     if (planned > 0) lines.push(`- 篇幅控制：控制在约 ${Math.round(planned * 0.85)}–${Math.round(planned * 1.15)} 字，最多不超过 ${Math.round(planned * 1.2)} 字。写到章末钩子就停，不扩写下一章或下一场；不要为凑字数添加重复对话、解释或支线。`)
-    lines.push('', '请只输出本章正文。不要输出标题页、作者按、章节号、创作说明、提纲、总结，也不要输出“本次使用小说 skill”或默认偏好告知——工作台界面已经向作者说明所用 skill，这些元声明绝不属于小说正文。不要提前使用未定稿的上一章草稿（上下文已按规则选择定稿版本）；不得泄露或照搬来源作品原文。')
+    if (continuation) {
+      lines.push('', '请只输出本章正文。不要输出标题页、作者按、章节号、创作说明、提纲、总结，也不要输出“本次使用小说 skill”或默认偏好告知——工作台界面已经向作者说明所用 skill，这些元声明绝不属于小说正文。未获上下文载入的未定稿上一章正文不要臆造细节，按上下文已给的前情、上一章摘要与章纲自然衔接。本书原作就是续写对象本身：请主动贴近上下文所附原作样本的叙述密度、视角距离、内心吐槽与段落手感（正常使用原作角色名与专名），不逐字复制原句或旧桥段。章纲“情节推进/笑点”里的引号台词仅作交锋意图参考，除章末关键钩子外不要逐句照搬成对白堆砌；背景、因果和盘算优先用动作、心理、细节与叙述交代，把对话字数占比压回上下文给出的原作目标区间。')
+    } else {
+      lines.push('', '请只输出本章正文。不要输出标题页、作者按、章节号、创作说明、提纲、总结，也不要输出“本次使用小说 skill”或默认偏好告知——工作台界面已经向作者说明所用 skill，这些元声明绝不属于小说正文。不要提前使用未定稿的上一章草稿（上下文已按规则选择定稿版本）；不得泄露或照搬来源作品原文。')
+    }
   }
   return lines.join('\n')
 }
@@ -960,6 +979,7 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
   const mode = normalizeWritingMode(run.mode, { fallback: 'fast' })
   const maxRounds = WRITING_MODES[mode].maxRevisionRounds
   const project = await getProject(workspace, projectRef)
+  const continuation = isContinuationProject(project, contextText)
   let config
   let user
   let role
@@ -977,7 +997,8 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
   if (action === 'write') {
     if (run.currentDraftFile) throw new LibraryError('draft-exists', '本次运行已有候选正文；请审稿/修改，或新建运行。')
     role = 'writer'; config = adaptiveConfig('writer', { plannedWords: run.plannedWords })
-    user = buildWriterUserPrompt({ run, contextText, project: { title: run.projectTitle }, chapter: null })
+    if (continuation) config = { ...config, system: CONTINUATION_WRITER_SYSTEM }
+    user = buildWriterUserPrompt({ run, contextText, project: { title: run.projectTitle }, chapter: null, continuation })
   } else if (action === 'review') {
     if (!run.currentDraftFile || !draft.trim()) throw new LibraryError('draft-required', '请先让写手生成本章候选正文。')
     role = 'reviewer'; config = adaptiveConfig('reviewer')
@@ -1001,6 +1022,7 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
       draft, chapterPlan: reviewChapterPlan, preferences: reviewPrefsText, memorySummary: reviewSummaries,
       styleProfile: reviewStyleProfile, voiceProfiles: reviewVoiceProfiles, localDetection: reviewLocalDetection,
       mode, focus: revisionContext ? 'affected_only' : null, previousReview: revisionContext, revision: revisionContext,
+      dialogueBaselineCheck: checkDialogueBaseline(draft, reviewStyleProfile),
       genre: project.genre || '',
     })
   } else if (action === 'revise') {
@@ -1018,7 +1040,7 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
       .slice(0, 3)
     user = buildWriterUserPrompt({
       run, contextText, project: { title: run.projectTitle }, chapter: null,
-      revision: { draft, mustFix, advisory, round: nextRound, maxRounds, stopLoss: assessRevisionStopLoss({ revisions: run.revisions || [], reviews: run.reviews || [] }) },
+      revision: { draft, mustFix, advisory, round: nextRound, maxRounds, stopLoss: assessRevisionStopLoss({ revisions: run.revisions || [], reviews: run.reviews || [] }) }, continuation,
     })
   } else {
     if (!run.currentDraftFile || !draft.trim()) throw new LibraryError('draft-required', '没有可校对的正文。')
@@ -1086,7 +1108,7 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
       const gate = computeQualityGate({
         text: draft, review: reviewParsed, chapterPlan: reviewChapterPlan || {},
         memory: reviewMemory || { foreshadowing: [] }, styleGuide, characters: reviewCharacters,
-        detectorOptions: { genre: project.genre || '' },
+        detectorOptions: { genre: project.genre || '' }, styleProfile: reviewStyleProfile,
       })
       now = new Date().toISOString()
       const saved = await withProjectTransaction(workspace, projectRef, async session => {
@@ -1855,4 +1877,3 @@ export async function rollbackWorkbenchDraft(workspace, projectRef, input = {}) 
     return { run: current, file, text: body, rolledBackTo: targetFile, note: '已生成新的候选版本文件回滚；历史草稿未覆盖，未触碰正典。' }
   }, { kind: 'workbench-rollback', purpose: 'author rollback of candidate draft to an earlier workbench version' })
 }
-
