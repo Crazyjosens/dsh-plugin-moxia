@@ -77,11 +77,16 @@ import {
 import {
   assertChapterAcceptedForUsage,
   acceptedVersionOf,
+  applyOutlineBatch,
+  applyOutlineBatchItem,
+  decideOutlineBatchItem,
   deleteScene,
   diffChapterDrafts,
   finalizeChapter,
   getChapterDraft,
   getOutline,
+  listOutlineBatches,
+  previewOutlineBatch,
   reorderChapters,
   reorderScenes,
   rollbackChapterDraft,
@@ -221,6 +226,7 @@ const PROMPT = [
   '- Human gates: 故事内核、章纲、每10章审计、成稿验收由作者确认；世界观的“硬性规则”等 locked 核心设定不可擅自变更；角色卡必须保留“语言习惯”和“绝不会做的事”。正文版本 `05_drafts/ch_001/vN.md` 不可变，新修改只生成新版本；`characters_state.md`/`timeline.md`/`foreshadowing.csv` 是状态权威，写手和审稿只能提议，不能直接改 canon。',
   '- 角色边界：只有生物或智慧体才建角色卡（`02_characters/`）；普通物品、道具、地点、组织即使反复出场也不是角色，分别记到世界观的“重要物品”“地理与地点”“势力与组织”等条目或记忆物品台账。只有物品获得智慧/人格（AI 觉醒、器灵等）后才建角色卡。角色卡常用字段：角色地位（按作品的角色地位表，如 男主/女主/男二/女二/配角/龙套；空=未定级）、性别（可留空或自定义）、年龄、身份、别名；种族/物种、阵营/所属、代词/称呼为按需字段。日常文不需要特意填写种族或阵营。',
   '- Long-term memory candidates: author acceptance saves the immutable final version and returns immediately; memory extraction is a persisted background job under `.novel/memory-jobs/` (`queued/running/generated/failed/superseded`). A pending candidate under `.novel/proposals/` is never canon. Candidates can also be proposed with a payload JSON (summary/characters/events/openConflicts plus optional `characterStates`, `timeline`, `foreshadowing`, `items`) via `' + PROJECT_TOOL + ' propose-memory "<workspace>" "<projectId>" ch_001 --file "<payload.json>"`. Formal chapter summary/state/timeline/foreshadowing/items change only after the author confirms chapter finalization and applies the proposal in the UI. Never include unread events in memory proposals.',
+  '- Batch outline proposals: use `' + PROJECT_TOOL + ' propose-outline "<workspace>" "<projectId>" --file "<payload.json>"` (or `outline-batches` to list). A payload is `{ mode: "append"|"replace", startChapter, endChapter, batchKey?, correctionOf?, synopsis?, items: [{ chapter, evidence, source: { chapter | path, revision? }, before?, after }] }`. Each item must quote `evidence` as an exact substring of the cited existing `03_outline/` document; items without valid evidence/source are dropped and recorded under `dropped`. `replace` is only allowed when every chapter in the range is still pending (待规划/待写作, no draft). The command only writes `.novel/proposals/outline-batch-*.json`; per-item accept/reject and confirmed apply happen in the owner UI, which re-checks the before snapshot and marks conflicts. Setting-conflict corrections are limited to one round (`correctionOf` chain depth 1).',
   '- Project context: prefer only task-relevant sources assembled by `context` (default preferences + bound special Skills + world hard rules + involved characters/state + book/volume/chapter outline + previous summary/ending + foreshadowing/timeline/items + recommended cards + limits). Do not paste whole books. Keep the default `novel-creation-preferences` active; never disable it. Special Skills are active only when the user names them or the project binds them; conflicts must be surfaced to the author, not silently resolved.',
   '- Material use for a project: after author approval, record usage with `--project "<projectId>" --chapter-id "ch_001"` plus `--chapter "第1章"` so per-project cooldown and repetition tracking work. Materials are shared across works; bound usage records are not.',
   '- AI may propose plot/setting changes as text; the author applies them in the UI. Do not use `project-tool` to write canonical files. Respect existing `novel-creation-preferences`, `Chuangzuo.md`, and any user-defined special Skills.',
@@ -862,6 +868,11 @@ export function apply(ctx) {
       if (endpoint === 'writeProposalApply') return await serialize(async () => ({ ok: true, value: await applyWriteProposal(ws, projectId(), { proposalId: request.proposalId, confirmed: request.confirmed === true, manualReviewConfirmed: request.manualReviewConfirmed === true || request.reviewed === true }) }))
       if (endpoint === 'writeProposalReject') return await serialize(async () => ({ ok: true, value: await rejectWriteProposal(ws, projectId(), { proposalId: request.proposalId }) }))
       if (endpoint === 'writeProposalCancel') return await serialize(async () => ({ ok: true, value: await cancelWriteProposal(ws, projectId(), { proposalId: request.proposalId }) }))
+      if (endpoint === 'outlineBatchesList') return { ok: true, value: await listOutlineBatches(ws, projectId()) }
+      if (endpoint === 'outlineBatchPreview') return { ok: true, value: await previewOutlineBatch(ws, projectId(), { proposalId: request.proposalId }) }
+      if (endpoint === 'outlineBatchDecide') return await serialize(async () => ({ ok: true, value: await decideOutlineBatchItem(ws, projectId(), { proposalId: request.proposalId, itemId: request.itemId, decision: request.decision }) }))
+      if (endpoint === 'outlineBatchApplyItem') return await serialize(async () => ({ ok: true, value: await applyOutlineBatchItem(ws, projectId(), { proposalId: request.proposalId, itemId: request.itemId, confirmed: request.confirmed === true }) }))
+      if (endpoint === 'outlineBatchApply') return await serialize(async () => ({ ok: true, value: await applyOutlineBatch(ws, projectId(), { proposalId: request.proposalId, confirmed: request.confirmed === true }) }))
       if (endpoint === 'techniquesList') return { ok: true, value: { techniques: await listTechniques(ws, { query: request.query, scope: request.scope }) } }
       if (endpoint === 'techniqueSave') return await serialize(async () => ({ ok: true, value: { technique: await saveTechnique(ws, isRecord(request.technique) ? request.technique : {}) } }))
       if (endpoint === 'techniqueDelete') return await serialize(async () => ({ ok: true, value: await deleteTechnique(ws, text(request.id, 80)) }))

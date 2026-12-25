@@ -12,6 +12,8 @@
  *   node project-tool.mjs context <workspace> <projectId> [--chapter ch_001] [--max-chars 36000] [--query "..."] [--json]
  *   node project-tool.mjs recommend <workspace> <projectId> [--chapter ch_001] [--limit 5] [--query "..."] [--emotion "..."] [--include-recent]
  *   node project-tool.mjs propose-memory <workspace> <projectId> <chapterId> --file <payload.json>
+ *   node project-tool.mjs propose-outline <workspace> <projectId> --file <payload.json>
+ *   node project-tool.mjs outline-batches <workspace> <projectId>
  *   node project-tool.mjs proposals <workspace> <projectId>
  *   node project-tool.mjs references <workspace> <projectId>
  *   node project-tool.mjs skills <workspace>
@@ -21,6 +23,7 @@
 import { readFile } from 'node:fs/promises'
 import { LibraryError } from './core.js'
 import { listProjects } from './project-store.js'
+import { createOutlineBatchProposal, listOutlineBatches } from './project-outline.js'
 import { annotateReferencesStale, getMemory, listReferenceReport, proposeChapterMemory } from './project-memory.js'
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
 import { listSkills } from './skill-store.js'
@@ -40,7 +43,7 @@ function flag(args, name) {
 
 async function run() {
   const [command, workspace, projectRef, ...rest] = process.argv.slice(2)
-  if (!command || !workspace) throw new LibraryError('usage', '需要命令与工作区路径。支持 list / context / recommend / propose-memory / proposals / skills / techniques / search。')
+  if (!command || !workspace) throw new LibraryError('usage', '需要命令与工作区路径。支持 list / context / recommend / propose-memory / propose-outline / outline-batches / proposals / skills / techniques / search。')
   if (command === 'list') return { ok: true, projects: await listProjects(workspace) }
   if (command === 'skills') return { ok: true, ...(await listSkills(workspace)) }
   if (command === 'techniques') return { ok: true, techniques: await listTechniques(workspace, { query: option(rest, '--query') }) }
@@ -97,6 +100,20 @@ async function run() {
     const result = await proposeChapterMemory(workspace, projectRef, { chapter, payload, createdBy: 'project-tool-ai' })
     return { ok: true, note: '仅保存为候选记忆，未修改正式剧情/状态。只有作者确认定稿并通过界面确认应用后才会进入正式 MD/CSV。', proposal: result }
   }
+  if (command === 'propose-outline') {
+    const file = option(rest, '--file')
+    if (!file) throw new LibraryError('usage', '用法：propose-outline <workspace> <projectId> --file <payload.json>')
+    let payload
+    try { payload = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')) } catch (error) { throw new LibraryError('bad-json', `批量章纲提议 JSON 读取失败：${error.message || error}`) }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new LibraryError('bad-json', '批量章纲提议 JSON 必须是对象。')
+    const result = await createOutlineBatchProposal(workspace, projectRef, { ...payload, createdBy: 'project-tool-ai' })
+    return {
+      ok: true,
+      note: '仅保存为批量章纲提议（.novel/proposals/），未修改任何 03_outline/ 正典；只有作者在界面确认应用后才会写入。',
+      proposal: result.proposal, fileName: result.fileName,
+    }
+  }
+  if (command === 'outline-batches') return { ok: true, ...(await listOutlineBatches(workspace, projectRef)) }
   if (command === 'proposals') {
     const memory = await getMemory(workspace, projectRef)
     const proposals = []
@@ -109,7 +126,7 @@ async function run() {
     return { ok: true, pendingProposals: memory.pendingProposals, proposals }
   }
   if (command === 'references') return { ok: true, ...(await listReferenceReport(workspace, projectRef)) }
-  throw new LibraryError('usage', '未知命令。支持 list / context / recommend / propose-memory / proposals / skills / techniques / search。')
+  throw new LibraryError('usage', '未知命令。支持 list / context / recommend / propose-memory / propose-outline / outline-batches / proposals / skills / techniques / search。')
 }
 
 run().then(result => {
