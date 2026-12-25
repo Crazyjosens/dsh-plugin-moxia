@@ -3901,6 +3901,469 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
           )
         }
 
+        // P4-3: import own TXT book as a brand-new project (rights + preview + confirm).
+        const ImportProjectPanel = ({ callChecked, setError, setNotice, onCreated }) => {
+          const [mode, setMode] = useState('source')
+          const [sources, setSources] = useState([])
+          const [sourceId, setSourceId] = useState('')
+          const [filePath, setFilePath] = useState('')
+          const [text, setText] = useState('')
+          const [title, setTitle] = useState('')
+          const [directory, setDirectory] = useState('')
+          const [genre, setGenre] = useState('')
+          const [rightsConfirmed, setRightsConfirmed] = useState(false)
+          const [rightsBasis, setRightsBasis] = useState('')
+          const [preview, setPreview] = useState(null)
+          const [busy, setBusy] = useState(false)
+          const field = (label, control, hint) => h('label', { className: 'nml-field' }, h('span', { className: 'nml-label' }, label), control, hint ? h('span', { className: 'nml-hint' }, hint) : null)
+          const edit = setter => value => { setter(value); setPreview(null) }
+          const payload = () => ({
+            sourceId: mode === 'source' ? sourceId : '',
+            filePath: mode === 'source' ? '' : filePath.trim(),
+            text: mode === 'source' ? undefined : (text.trim() ? text : undefined),
+            title: title.trim(), directory: directory.trim(), genre: genre.trim(),
+            rightsConfirmed: mode === 'source' ? false : rightsConfirmed,
+            rightsBasis: rightsBasis.trim(),
+          })
+          useEffect(() => {
+            let alive = true
+            callChecked('load', {}).then(value => {
+              if (!alive) return
+              const list = (Array.isArray(value?.sources) ? value.sources : []).filter(item => item?.rights?.confirmed === true)
+              setSources(list)
+            }).catch(() => {})
+            return () => { alive = false }
+          }, [])
+          const runPreview = async () => {
+            setBusy(true); setError(''); setNotice('')
+            try {
+              const value = await callChecked('importProjectPreview', payload())
+              setPreview(value)
+              if (!title.trim() && value.title) { setTitle(value.title); setPreview(value) }
+              setNotice(`预览完成：识别 ${value.chapterCount} 章、共 ${value.totalChars} 字；目标目录 ${value.targetAvailable ? '可用' : '已存在（不可覆盖）'}。尚未写入任何文件。`)
+            } catch (err) { setPreview(null); setError(errorText(err, '')) } finally { setBusy(false) }
+          }
+          const applyImport = async () => {
+            if (!preview || busy) return
+            if (!preview.targetAvailable) { setError('目标目录已存在，请换一个项目目录名后重新预览。'); return }
+            if (mode === 'direct' && !rightsConfirmed) { setError('请勾选确认拥有使用权。'); return }
+            if (!window.confirm(`确认把《${preview.title}》导入为全新项目（目录 ${preview.directory}）吗？\n\n共 ${preview.chapterCount} 章将保存为各章草稿 v1（状态“草稿”，未定稿、未验收）；不会覆盖任何已有作品，也不会写入素材库 sources.json。`)) return
+            setBusy(true); setError(''); setNotice('')
+            try {
+              const result = await callChecked('importProjectApply', payload())
+              setPreview(null)
+              if (onCreated) await onCreated(result.project?.id, result.note || `已导入为全新作品：${result.project?.title || preview.title}`)
+            } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
+          }
+          return h('details', { className: 'nml-collapse' },
+            h('summary', { className: 'nml-collapse-summary' },
+              h('span', { className: 'nml-collapse-title' }, '导入自己的 TXT 书为项目'),
+              h('span', { className: 'nml-collapse-meta' }, '预览后确认 · 只建全新项目'),
+              h('span', { className: 'nml-collapse-arrow', 'aria-hidden': true }, '▾')
+            ),
+            h('div', { className: 'nml-collapse-body' },
+              h('p', { className: 'nml-hint' }, '把已写好的 TXT 整本导入为独立作品用于续写：正文只生成各章草稿 v1，不自动定稿、不改动已有作品。'),
+              field('来源方式', h('select', { className: 'nml-select', value: mode, onChange: event => edit(setMode)(event.target.value) }, [['source', '素材库中已确认使用权的 TXT 来源'], ['direct', '指定 TXT 文件路径 / 粘贴正文']].map(option => h('option', { key: option[0], value: option[0] }, option[1])))),
+              mode === 'source'
+                ? field('选择已确认使用权的来源', h('select', { className: 'nml-select', value: sourceId, onChange: event => edit(setSourceId)(event.target.value) }, [['', sources.length ? '（请选择来源）' : '（暂无已确认使用权的来源，可改用右侧路径方式）'], ...sources.map(item => [item.id, `${item.title || item.id} · ${item.id}`])].map(option => h('option', { key: option[0], value: option[0] }, option[1]))))
+                : h(Fragment, null,
+                    field('TXT 文件路径（工作区相对路径或绝对 .txt 路径）', h('input', { className: 'nml-input', type: 'text', value: filePath, placeholder: '例如：我的旧书.txt 或 D:/稿件/旧书.txt', onChange: event => edit(setFilePath)(event.target.value) })),
+                    h('details', null, h('summary', null, '或直接粘贴 TXT 正文（文件路径优先）'), h('textarea', { className: 'nml-textarea', rows: 5, value: text, onChange: event => edit(setText)(event.target.value) })),
+                    h('label', { className: 'nml-check' }, h('input', { type: 'checkbox', checked: rightsConfirmed, onChange: event => edit(setRightsConfirmed)(event.target.checked) }), h('span', null, '我确认拥有该文本的使用权（本人作品或已获授权）')),
+                    field('使用权依据说明（可选）', h('input', { className: 'nml-input', type: 'text', value: rightsBasis, placeholder: '例如：本人原创旧稿', onChange: event => edit(setRightsBasis)(event.target.value) }))
+                  ),
+              h('div', { className: 'nml-form-grid' },
+                field('新作品书名（可选，默认取来源/文件名）', h('input', { className: 'nml-input', type: 'text', value: title, onChange: event => edit(setTitle)(event.target.value) })),
+                field('新项目目录名（可选，不能与现有目录重名）', h('input', { className: 'nml-input', type: 'text', value: directory, onChange: event => edit(setDirectory)(event.target.value) })),
+                field('题材（可选）', h('input', { className: 'nml-input', type: 'text', value: genre, onChange: event => edit(setGenre)(event.target.value) }))
+              ),
+              h('div', { className: 'nml-card-actions' },
+                h('button', { type: 'button', className: 'nml-btn', disabled: busy || (mode === 'source' ? !sourceId : (!filePath.trim() && !text.trim())), onClick: runPreview }, busy ? '处理中…' : '① 预览切章与目标目录'),
+                h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !preview || !preview.targetAvailable || (mode === 'direct' && !rightsConfirmed), onClick: applyImport }, '② 确认导入为新项目')
+              ),
+              preview ? h('div', { className: 'nml-notice' },
+                h('div', null, `${preview.title} → 目录 ${preview.directory} · ${preview.chapterCount} 章 / ${preview.totalChars} 字`),
+                h('div', { className: 'nml-hint' }, `切分方式：${preview.segmentation || '—'} · 置信度 ${preview.confidence ?? '—'}${preview.warnings?.length ? ` · 提示：${preview.warnings.join('；')}` : ''}`),
+                h('div', { className: 'nml-hint' }, '章节预览：' + (preview.chapters || []).slice(0, 15).map(ch => `${ch.id} ${ch.title}（${ch.charCount}字）`).join('、') + ((preview.chapters?.length || 0) > 15 ? ' …' : ''))
+              ) : null
+            )
+          )
+        }
+
+        // P4-4: restore a verified backup into a brand-new project (never overwrite).
+        const RestoreProjectPanel = ({ callChecked, setError, setNotice, onCreated }) => {
+          const [backups, setBackups] = useState([])
+          const [formState, setFormState] = useState({ backupId: '', sourceProject: '', title: '', directory: '' })
+          const [plan, setPlan] = useState(null)
+          const [busy, setBusy] = useState(false)
+          const field = (label, control, hint) => h('label', { className: 'nml-field' }, h('span', { className: 'nml-label' }, label), control, hint ? h('span', { className: 'nml-hint' }, hint) : null)
+          const edit = key => value => { setFormState(previous => ({ ...previous, [key]: value })); setPlan(null) }
+          const loadBackups = async () => {
+            const value = await callChecked('listBackups', {})
+            const list = Array.isArray(value.backups) ? value.backups : []
+            setBackups(list)
+            return list
+          }
+          useEffect(() => { loadBackups().catch(() => {}) }, [])
+          const runPreview = async () => {
+            setBusy(true); setError(''); setNotice('')
+            try {
+              const value = await callChecked('restoreProjectPreview', { backupId: formState.backupId, sourceProject: formState.sourceProject.trim(), newName: formState.directory.trim(), title: formState.title.trim(), directory: formState.directory.trim() })
+              setPlan(value.plan)
+              setNotice(`备份校验与预览通过：将恢复 ${value.plan.fileCount} 个文件到新目录 ${value.plan.targetDir}。尚未写入目标目录。`)
+            } catch (err) { setPlan(null); setError(errorText(err, '')) } finally { setBusy(false) }
+          }
+          const applyPlan = async () => {
+            if (!plan || busy) return
+            if (!window.confirm(`确认从备份把《${plan.sourceTitle || plan.title}》恢复为全新项目吗？\n\n目标书名：${plan.title}\n目标目录：${plan.targetDir}（已校验不存在同名目录，绝不覆盖现有作品）\n预览计划有效期至 ${plan.expiresAt}。`)) return
+            setBusy(true); setError(''); setNotice('')
+            try {
+              const result = await callChecked('restoreProjectApply', { planId: plan.id })
+              setPlan(null)
+              if (onCreated) await onCreated(result.projectId, `已从备份恢复为新项目《${result.title}》（目录 ${result.directory}，原项目未改动）。`)
+            } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
+          }
+          return h('details', { className: 'nml-collapse' },
+            h('summary', { className: 'nml-collapse-summary' },
+              h('span', { className: 'nml-collapse-title' }, '从完整备份恢复为新项目'),
+              h('span', { className: 'nml-collapse-meta' }, `${backups.length} 份本地备份`),
+              h('span', { className: 'nml-collapse-arrow', 'aria-hidden': true }, '▾')
+            ),
+            h('div', { className: 'nml-collapse-body' },
+              h('p', { className: 'nml-hint' }, '与“替换恢复”不同：此操作把备份里的某部作品另存为一个全新作品，新分配项目 ID，绝不覆盖任何已有作品。'),
+              field('选择本地完整备份', h('select', { className: 'nml-select', value: formState.backupId, onChange: event => edit('backupId')(event.target.value) }, [['', backups.length ? '（请选择备份）' : '（未找到本地备份）'], ...backups.map(item => [item.id, `${formatStudioDate(item.createdAt)} ${String(item.createdAt || '').slice(11, 16)} · ${item.kind || ''} · ${item.id}`])].map(option => h('option', { key: option[0], value: option[0] }, option[1])))),
+              h('div', { className: 'nml-form-grid' },
+                field('备份内项目目录（单项目备份可留空自动选）', h('input', { className: 'nml-input', type: 'text', value: formState.sourceProject, placeholder: '可选，例如：我的书' , onChange: event => edit('sourceProject')(event.target.value) })),
+                field('新项目书名（可选）', h('input', { className: 'nml-input', type: 'text', value: formState.title, onChange: event => edit('title')(event.target.value) })),
+                field('新项目目录名（必填建议；不得重名）', h('input', { className: 'nml-input', type: 'text', value: formState.directory, placeholder: '留空则按新书名/原标题' , onChange: event => edit('directory')(event.target.value) }))
+              ),
+              h('div', { className: 'nml-card-actions' },
+                h('button', { type: 'button', className: 'nml-btn', disabled: busy || !formState.backupId, onClick: runPreview }, busy ? '校验中…' : '① 校验备份并预览恢复'),
+                h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !plan, onClick: applyPlan }, '② 确认恢复为新项目')
+              ),
+              plan ? h('div', { className: 'nml-notice' }, `来源：${plan.sourceTitle}（备份 ${plan.backupId}）\n目标：${plan.title} · 目录 ${plan.targetDir}\n文件数：${plan.fileCount} · 总字节：${plan.totalBytes}`) : null
+            )
+          )
+        }
+
+        // P4-1: four-layer volume plan candidates + downstream impact confirmation.
+        const VolumePlanPanel = ({ projectId, volumes, chapters, callChecked, setError, setNotice, onApplied }) => {
+          const [candidates, setCandidates] = useState([])
+          const [selectedId, setSelectedId] = useState('')
+          const [detail, setDetail] = useState(null)
+          const [draftJson, setDraftJson] = useState('')
+          const [templateVolumeId, setTemplateVolumeId] = useState(volumes[0]?.id || '')
+          const [confirmImpact, setConfirmImpact] = useState(false)
+          const [allowExisting, setAllowExisting] = useState(false)
+          const [busy, setBusy] = useState(false)
+
+          const loadList = async () => {
+            const value = await callChecked('volumePlansList', { projectId })
+            const list = Array.isArray(value.candidates) ? value.candidates : []
+            setCandidates(list)
+            return list
+          }
+          const openCandidate = async id => {
+            if (!id) { setSelectedId(''); setDetail(null); setConfirmImpact(false); return }
+            const value = await callChecked('volumePlanGet', { projectId, id })
+            setSelectedId(id); setDetail(value); setConfirmImpact(false)
+          }
+          useEffect(() => {
+            let alive = true
+            callChecked('volumePlansList', { projectId }).then(value => { if (alive) setCandidates(Array.isArray(value.candidates) ? value.candidates : []) }).catch(err => { if (alive) setError(errorText(err, '')) })
+            return () => { alive = false }
+          }, [projectId])
+
+          const fillTemplate = () => {
+            const vol = volumes.find(item => item.id === templateVolumeId) || volumes[0]
+            let pkg
+            if (vol) {
+              const volChapters = chapters.filter(ch => ch.volume === vol.id || (ch.plan?.volume === vol.id))
+              const numOf = id => Number(String(id).match(/\d+/)?.[0] || 0)
+              const nums = volChapters.map(ch => numOf(ch.id)).filter(n => n > 0)
+              const start = vol.start_chapter || Math.min(...nums, 1)
+              const end = vol.end_chapter || Math.max(...nums, start)
+              pkg = {
+                volume: {
+                  id: vol.id, title: vol.title || vol.id, start_chapter: start, end_chapter: end,
+                  goal: vol.goal || '', conflictEscalation: vol.conflictEscalation || '', turningPoints: vol.turningPoints || '',
+                  newForeshadowing: vol.newForeshadowing || '', emotionalCurve: vol.emotionalCurve || '', volumeEnd: vol.volumeEnd || '',
+                },
+                chapters: volChapters.length ? volChapters.map(ch => ({ id: ch.id, title: ch.title, planned_words: ch.planned_words || ch.plan?.planned_words || 2500, ...(ch.plan || {}) })) : [{ id: `ch_${String(start).padStart(3, '0')}`, title: '起始章', goal: '' }],
+              }
+              if (!pkg.chapters[0] || pkg.chapters.some(ch => ch.id.startsWith('ch_') === false)) pkg.chapters = [{ id: `ch_${String(start).padStart(3, '0')}`, title: '起始章', goal: '' }]
+            } else {
+              pkg = { volume: { id: 'vol_01', title: '第一卷', start_chapter: 1, end_chapter: 2, goal: '' }, chapters: [{ id: 'ch_001', title: '第一章', goal: '' }, { id: 'ch_002', title: '第二章', goal: '' }] }
+            }
+            setDraftJson(JSON.stringify(pkg, null, 2))
+            setNotice('已按现有卷填入四层规划候选 JSON 模板；可在下方补充 arcs（弧）与 scenes（场景）后保存候选。')
+          }
+          const createCandidate = async () => {
+            let parsed
+            try { parsed = JSON.parse(draftJson || '{}') } catch { setError('四层规划 JSON 无法解析，请检查格式。'); return }
+            setBusy(true); setError(''); setNotice('')
+            try {
+              const result = await callChecked('volumePlanCreate', { projectId, plan: parsed })
+              await loadList()
+              await openCandidate(result.candidate.id)
+              setNotice(`已保存四层规划候选 ${result.candidate.id}（仅写入 .novel/volume-plans/，未改动正式大纲与状态账本）。`)
+            } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
+          }
+
+          const applyConfirmedPackage = async () => {
+            if (!detail || !confirmImpact || busy) return
+            const plan = detail.plan
+            const isWritten = ch => {
+              const row = chapters.find(item => item.id === ch.id)
+              if (!row) return false
+              return Boolean(row.current_version) || Number(row.actual_words || 0) > 0 || (row.status !== '' && row.status !== '待规划' && row.status !== '待写作')
+            }
+            const existingIds = new Set(chapters.map(ch => ch.id))
+            const writtenPlanned = plan.chapters.filter(isWritten)
+            const existingUnwritten = plan.chapters.filter(ch => !isWritten(ch) && existingIds.has(ch.id))
+            const toWrite = plan.chapters.filter(ch => !isWritten(ch) && (!existingIds.has(ch.id) || allowExisting))
+            if (!window.confirm(`确认卷启动包《${plan.volume.title}》（${plan.volume.id}）并写入正式大纲吗？\n\n将写入/更新卷纲，并处理 ${toWrite.length} 个章纲。\n保护规则：\n· ${writtenPlanned.length} 个已有正文/草稿章节（${writtenPlanned.map(ch => ch.id).join('、') || '无'}）一律跳过，绝不覆盖。\n· ${allowExisting ? existingUnwritten.length + ' 个已有未写正文的章纲将按你勾选覆盖更新' : '已有未写正文的章纲默认跳过（未勾选覆盖）'}。\n· 新写入章节的场景将新增到 scenes.csv；04_state 的角色状态/伏笔账本不会自动改写。`)) return
+            setBusy(true); setError(''); setNotice('')
+            let savedChapters = 0
+            let savedScenes = 0
+            const newlyCreated = new Set()
+            try {
+              await callChecked('volumeSave', { projectId, volume: { id: plan.volume.id, title: plan.volume.title, start_chapter: plan.volume.start_chapter, end_chapter: plan.volume.end_chapter, goal: plan.volume.goal, conflictEscalation: plan.volume.conflictEscalation, turningPoints: plan.volume.turningPoints, newForeshadowing: plan.volume.newForeshadowing, emotionalCurve: plan.volume.emotionalCurve, volumeEnd: plan.volume.volumeEnd, notes: plan.volume.notes } })
+              for (const ch of toWrite) {
+                await callChecked('chapterPlanSave', { projectId, chapter: { id: ch.id, title: ch.title, volume: plan.volume.id, planned_words: ch.planned_words, goal: ch.goal, pov: ch.pov, conflict: ch.conflict, plot: ch.plot, relationshipChange: ch.relationshipChange, emotionalBeat: ch.emotionalBeat, informationReveal: ch.informationReveal, foreshadowing: ch.foreshadowing, hook: ch.hook, relatedCards: ch.relatedCards } })
+                savedChapters += 1
+                if (!existingIds.has(ch.id)) newlyCreated.add(ch.id)
+              }
+              for (const scene of (plan.scenes || []).filter(item => newlyCreated.has(item.chapter))) {
+                // Omit candidate-local scene id so backend allocates a fresh global scene id (never overwrite an existing scene row).
+                await callChecked('sceneSave', { projectId, scene: { chapter: scene.chapter, order: scene.order, title: scene.title, location: scene.location, characters: scene.characters, goal: scene.goal, conflict: scene.conflict, turn: scene.turn, notes: scene.notes } })
+                savedScenes += 1
+              }
+              if (onApplied) await onApplied()
+              await loadList()
+              await openCandidate(detail.id)
+              setNotice(`卷启动包确认完成：卷纲已保存，写入 ${savedChapters} 个章纲、新增 ${savedScenes} 个场景；跳过 ${writtenPlanned.length} 个已有正文/草稿章节${existingUnwritten.length && !allowExisting ? ` 和 ${existingUnwritten.length} 个已有章纲` : ''}。受影响角色状态/伏笔请到「记忆与伏笔」人工核对（候选相对初始快照变为 stale 是因大纲已更新）。`)
+            } catch (err) {
+              if (onApplied) await onApplied()
+              setError(`卷启动包部分写入中断：已单独写入 ${savedChapters} 个章纲、${savedScenes} 个场景。错误：${errorText(err, '')}`)
+            } finally { setBusy(false) }
+          }
+
+          const imp = detail ? (detail.currentImpact || detail.impact || {}) : {}
+          const counts = imp.counts || {}
+          return h('details', { className: 'nml-collapse' },
+            h('summary', { className: 'nml-collapse-summary' },
+              h('span', { className: 'nml-collapse-title' }, `四层卷规划与影响确认（${candidates.length} 个候选）`),
+              h('span', { className: 'nml-collapse-meta' }, candidates.some(item => item.stale) ? '含 stale 候选' : '卷→弧→场景→章纲'),
+              h('span', { className: 'nml-collapse-arrow', 'aria-hidden': true }, '▾')
+            ),
+            h('div', { className: 'nml-collapse-body' },
+              h('p', { className: 'nml-hint' }, '四层候选只存 .novel/volume-plans/；作者核对影响统计并勾选确认后，才通过正式大纲保存接口写入卷纲/章纲。已有草稿的章节永远跳过。'),
+              h('details', null,
+                h('summary', null, '新建四层规划候选（JSON 可编辑）'),
+                h('div', { className: 'nml-card-actions' },
+                  h('select', { className: 'nml-select', style: { flex: '1 1 160px' }, value: templateVolumeId, onChange: event => setTemplateVolumeId(event.target.value) },
+                    [['', '（无卷模板）'], ...volumes.map(vol => [vol.id, `${vol.id} ${vol.title}`])].map(option => h('option', { key: option[0], value: option[0] }, option[1]))),
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-small', onClick: fillTemplate }, '按所选卷填入 JSON 模板')
+                ),
+                h('textarea', { className: 'nml-textarea', rows: 8, value: draftJson, placeholder: '点击上方“按所选卷填入 JSON 模板”，或粘贴含 volume / chapters / arcs / scenes 的 JSON', onChange: event => setDraftJson(event.target.value) }),
+                h('div', { className: 'nml-card-actions' }, h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-primary', disabled: busy || !draftJson.trim(), onClick: createCandidate }, '保存四层规划候选（不改大纲）'))
+              ),
+              h('div', { className: 'nml-card-actions', style: { marginTop: '6px' } },
+                h('select', { className: 'nml-select', style: { flex: '1 1 200px' }, value: selectedId, onChange: event => { openCandidate(event.target.value).catch(err => setError(errorText(err, ''))) } },
+                  [['', '选择要审阅的四层规划候选…'], ...candidates.map(item => [item.id, `${item.id} · ${item.volume?.title || ''} · ${item.counts?.chapters || 0}章${item.stale ? ' · 【stale】' : ''}`])].map(option => h('option', { key: option[0], value: option[0] }, option[1]))),
+                h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: async () => { try { await loadList(); if (selectedId) await openCandidate(selectedId) } catch (err) { setError(errorText(err, '')) } } }, '刷新')
+              ),
+              detail ? h(Fragment, null,
+                detail.stale ? h('div', { className: 'nml-notice', style: { borderColor: 'var(--nml-warning, #c90)' } }, `注意：该候选自创建后正典已变化（stale）。下方显示的是刚刚实时重算的 currentImpact 影响统计，请以此为准核对。`) : null,
+                h('div', { className: 'nml-notice' },
+                  h('div', null, `${detail.plan?.volume?.id} 《${detail.plan?.volume?.title}》 · 第 ${detail.plan?.volume?.start_chapter}–${detail.plan?.volume?.end_chapter} 章`),
+                  h('div', { className: 'nml-hint' }, `四层规模：弧 ${counts.arcs || 0} · 场景 ${counts.scenes || 0} · 章 ${counts.chapters || 0}；影响角色状态 ${counts.characterStates || 0} 条、伏笔 ${counts.foreshadowing || 0} 条`),
+                  h('div', { className: 'nml-hint' }, `章纲影响：新增 ${imp.chapters?.newCount || 0} · 已存在 ${imp.chapters?.existingCount || 0} · 其中已有正文/草稿 ${imp.chapters?.writtenCount || 0} 章（这些章节永不被本确认覆盖）`),
+                  (imp.affectedCharacters || []).length ? h('div', { className: 'nml-hint' }, `涉及人物：${imp.affectedCharacters.join('、')}`) : null
+                ),
+                h('details', null,
+                  h('summary', null, `查看四层树与受影响伏笔明细（${detail.plan?.arcs?.length || 0} 弧）`),
+                  (detail.tree?.arcs || detail.plan?.arcs || []).map(arc => h('div', { key: arc.id, className: 'nml-source-item' },
+                    h('strong', null, `弧 ${arc.id} ${arc.title || ''}`),
+                    arc.goal ? h('div', { className: 'nml-hint' }, `目标：${arc.goal}`) : null,
+                    (arc.chapters || detail.plan.chapters.filter(ch => ch.arcId === arc.id)).map(ch => h('div', { key: ch.id, className: 'nml-hint' }, `· ${ch.id} ${ch.title}：${ch.goal || ch.plot || ''}`))
+                  )),
+                  (imp.details?.foreshadowing || []).length ? h('p', { className: 'nml-hint' }, `涉及伏笔：${imp.details.foreshadowing.map(row => `${row.id} ${row.title}（计划回收 ${row.plannedChapter || '未定'}）`).join('；')}`) : null
+                ),
+                h('label', { className: 'nml-check' }, h('input', { type: 'checkbox', checked: confirmImpact, onChange: event => setConfirmImpact(event.target.checked) }), h('span', null, '我已核对四层结构与下游影响统计（角色状态/伏笔账本不自动改写）')),
+                h('label', { className: 'nml-check' }, h('input', { type: 'checkbox', checked: allowExisting, onChange: event => setAllowExisting(event.target.checked) }), h('span', null, '允许覆盖已存在但尚无正文/草稿的章纲（默认不覆盖）')),
+                h('div', { className: 'nml-card-actions' },
+                  h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: busy || !confirmImpact, onClick: applyConfirmedPackage }, busy ? '正在写入大纲…' : '确认卷启动包并写入大纲')
+                )
+              ) : null
+            )
+          )
+        }
+
+        // Pure deterministic force-directed layout (no external graph library dependency).
+        function computeForceLayout(nodes, edges, width = 560, height = 400) {
+          const list = Array.isArray(nodes) ? nodes : []
+          const indexOf = new Map(list.map((node, index) => [node.id, index]))
+          const cx = width / 2
+          const cy = height / 2
+          const pos = new Map(list.map((node, index) => {
+            const angle = index * 2.399963 + 0.5
+            const radius = Math.min(width, height) * 0.32 * Math.sqrt((index + 0.5) / Math.max(1, list.length))
+            return [node.id, { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius }]
+          }))
+          const links = (Array.isArray(edges) ? edges : []).filter(edge => indexOf.has(edge.source) && indexOf.has(edge.target)).map(edge => ({ a: indexOf.get(edge.source), b: indexOf.get(edge.target) }))
+          for (let tick = 0; tick < 160; tick++) {
+            const alpha = (1 - tick / 160) * 0.85 + 0.05
+            const disp = list.map(() => ({ x: 0, y: 0 }))
+            for (let i = 0; i < list.length; i++) {
+              for (let j = i + 1; j < list.length; j++) {
+                const a = pos.get(list[i].id)
+                const b = pos.get(list[j].id)
+                const dx = a.x - b.x || 0.1
+                const dy = a.y - b.y || 0.1
+                const dist2 = Math.max(64, dx * dx + dy * dy)
+                const dist = Math.sqrt(dist2)
+                const force = 1800 / dist2
+                const fx = (dx / dist) * force
+                const fy = (dy / dist) * force
+                disp[i].x += fx; disp[i].y += fy
+                disp[j].x -= fx; disp[j].y -= fy
+              }
+            }
+            for (const link of links) {
+              const pa = pos.get(list[link.a].id)
+              const pb = pos.get(list[link.b].id)
+              const dx = pb.x - pa.x
+              const dy = pb.y - pa.y
+              const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy))
+              const pull = (dist - 105) * 0.9
+              const fx = (dx / dist) * pull
+              const fy = (dy / dist) * pull
+              disp[link.a].x += fx; disp[link.a].y += fy
+              disp[link.b].x -= fx; disp[link.b].y -= fy
+            }
+            for (let i = 0; i < list.length; i++) {
+              const node = list[i]
+              const p = pos.get(node.id)
+              const d = disp[i]
+              p.x += (d.x + (cx - p.x) * 0.8) * alpha
+              p.y += (d.y + (cy - p.y) * 0.8) * alpha
+              p.x = Math.max(42, Math.min(width - 42, p.x))
+              p.y = Math.max(32, Math.min(height - 36, p.y))
+            }
+          }
+          return Object.fromEntries([...pos.entries()].map(([id, p]) => [id, { x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10 }]))
+        }
+
+        const RelationshipGraphPanel = ({ projectId, callChecked, setError, setNotice }) => {
+          const [graphState, setGraphState] = useState(null)
+          const [snapshots, setSnapshots] = useState([])
+          const [baseId, setBaseId] = useState('')
+          const [selectedNodeId, setSelectedNodeId] = useState('')
+          const [busy, setBusy] = useState(false)
+
+          const loadGraph = async extra => {
+            const value = await callChecked('relationshipGraphGet', { projectId, ...extra })
+            setGraphState(value)
+            return value
+          }
+          const loadSnapshots = async () => {
+            const value = await callChecked('relationshipGraphSnapshots', { projectId })
+            setSnapshots(Array.isArray(value.snapshots) ? value.snapshots : [])
+          }
+          useEffect(() => {
+            let alive = true
+            callChecked('relationshipGraphGet', { projectId }).then(value => { if (alive) setGraphState(value) }).catch(err => { if (alive) setError(errorText(err, '')) })
+            callChecked('relationshipGraphSnapshots', { projectId }).then(value => { if (alive) setSnapshots(Array.isArray(value.snapshots) ? value.snapshots : []) }).catch(() => {})
+            return () => { alive = false }
+          }, [projectId])
+
+          const run = async (fn, message) => {
+            if (busy) return
+            setBusy(true); setError(''); setNotice('')
+            try { await fn(); if (message) setNotice(message) } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
+          }
+          const graph = graphState?.graph || { nodes: [], edges: [] }
+          const nodes = Array.isArray(graph.nodes) ? graph.nodes : []
+          const edges = Array.isArray(graph.edges) ? graph.edges : []
+          const layout = useMemo(() => computeForceLayout(nodes, edges, 560, 400), [graphState?.snapshotHash, nodes.length, edges.length])
+          const nodeById = Object.fromEntries(nodes.map(node => [node.id, node]))
+          const diff = graphState?.diff || null
+          const addedNodeIds = new Set((diff?.addedNodes || []).map(node => node.id))
+          const changedNodeIds = new Set((diff?.changedNodes || []).map(item => item.id))
+          const addedEdgeIds = new Set((diff?.addedEdges || []).map(edge => edge.id))
+          const changedEdgeIds = new Set((diff?.changedEdges || []).map(item => item.id))
+          const selectedNode = selectedNodeId ? nodeById[selectedNodeId] : null
+          const selectedEdges = selectedNode ? edges.filter(edge => edge.source === selectedNode.id || edge.target === selectedNode.id) : []
+
+          return h('details', { className: 'nml-collapse' },
+            h('summary', { className: 'nml-collapse-summary' },
+              h('span', { className: 'nml-collapse-title' }, '角色关系力导向图谱'),
+              h('span', { className: 'nml-collapse-meta' }, `${nodes.length} 节点 · ${edges.length} 关系`),
+              h('span', { className: 'nml-collapse-arrow', 'aria-hidden': true }, '▾')
+            ),
+            h('div', { className: 'nml-collapse-body' },
+              h('p', { className: 'nml-hint' }, '从角色卡「角色关系」字段投影（自写确定性力布局 + SVG，零新增依赖）；点击节点查看相连关系。快照只存 .novel/graph-snapshots/，不改角色卡。'),
+              h('div', { className: 'nml-card-actions' },
+                h('button', { type: 'button', className: 'nml-btn nml-btn-small nml-btn-primary', disabled: busy, onClick: () => run(() => loadGraph({})) }, '刷新当前关系投影'),
+                h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy, onClick: () => run(async () => { const value = await loadGraph({ save: true }); await loadSnapshots(); if (value.diff) setBaseId(''); setSelectedNodeId('') }, '已保存当前关系快照，并已自动与上一份快照对比（如有）。') }, '保存快照并对比上一版')
+              ),
+              h('div', { className: 'nml-card-actions' },
+                h('select', { className: 'nml-select', style: { flex: '1 1 200px' }, value: baseId, onChange: event => setBaseId(event.target.value) },
+                  [['', '选择对比基准快照…'], ...snapshots.map(item => [item.id, `${item.createdAt.slice(0, 16).replace('T', ' ')} · ${item.nodes}点/${item.edges}边 · ${item.id}`])].map(option => h('option', { key: option[0], value: option[0] }, option[1]))),
+                h('button', { type: 'button', className: 'nml-btn nml-btn-small', disabled: busy || !baseId, onClick: () => run(() => loadGraph({ baseSnapshotId: baseId }), '已计算与所选基准快照的拓扑与关系标签差异。') }, '与基准快照对比')
+              ),
+              nodes.length === 0 ? h('p', { className: 'nml-hint' }, '暂无角色节点。请先在「角色」页建立角色卡并填写「角色关系」。') : h('svg', {
+                viewBox: '0 0 560 400', role: 'img', 'aria-label': `角色关系图谱，${nodes.length} 个节点，${edges.length} 条边`,
+                style: { width: '100%', height: 'auto', border: '1px solid var(--nml-border)', borderRadius: '8px', marginTop: '6px', background: 'var(--nml-bg, transparent)' },
+              },
+                h('defs', null, h('marker', { id: 'nml-graph-arrow', viewBox: '0 0 10 10', refX: 10, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto' }, h('path', { d: 'M 0 0 L 10 5 L 0 10 z', fill: '#9aa0a6' }))),
+                edges.map(edge => {
+                  const s = layout[edge.source]
+                  const t = layout[edge.target]
+                  if (!s || !t) return null
+                  const dx = t.x - s.x
+                  const dy = t.y - s.y
+                  const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy))
+                  const ux = dx / dist
+                  const uy = dy / dist
+                  const highlighted = edge.source === selectedNodeId || edge.target === selectedNodeId
+                  const stroke = addedEdgeIds.has(edge.id) ? '#1e9e5a' : changedEdgeIds.has(edge.id) ? '#d97706' : highlighted ? 'var(--nml-accent, #4f6bed)' : '#9aa0a6'
+                  return h('line', {
+                    key: edge.id, x1: s.x + ux * 17, y1: s.y + uy * 17, x2: t.x - ux * 22, y2: t.y - uy * 22,
+                    stroke, 'stroke-width': highlighted || addedEdgeIds.has(edge.id) ? 2.4 : 1.3, 'stroke-dasharray': edge.directed ? undefined : '4 3',
+                    'marker-end': edge.directed ? 'url(#nml-graph-arrow)' : undefined,
+                  }, h('title', null, `${nodeById[edge.source]?.name || edge.source} ${edge.directed ? '→' : '↔'} ${nodeById[edge.target]?.name || edge.target}：${(edge.labels || []).join('、') || '关联'}`))
+                }),
+                nodes.map(node => {
+                  const p = layout[node.id]
+                  if (!p) return null
+                  const fill = addedNodeIds.has(node.id) ? '#1e9e5a' : changedNodeIds.has(node.id) ? '#d97706' : 'var(--nml-accent, #4f6bed)'
+                  return h('g', { key: node.id, onClick: () => setSelectedNodeId(previous => previous === node.id ? '' : node.id), style: { cursor: 'pointer' } },
+                    h('circle', { cx: p.x, cy: p.y, r: selectedNodeId === node.id ? 18 : 14, fill, opacity: selectedNodeId && selectedNodeId !== node.id ? 0.65 : 1, stroke: selectedNodeId === node.id ? '#222' : '#fff', 'stroke-width': selectedNodeId === node.id ? 3 : 1.5 }),
+                    h('text', { x: p.x, y: p.y + 27, 'text-anchor': 'middle', 'font-size': 11, fill: 'var(--nml-text, currentColor)' }, node.name.length > 7 ? node.name.slice(0, 6) + '…' : node.name),
+                    h('title', null, `${node.name}${node.identity ? ` · ${node.identity}` : ''}${node.faction ? ` · ${node.faction}` : ''}`)
+                  )
+                })
+              ),
+              h('p', { className: 'nml-hint' }, '图例：蓝=已有节点 · 绿=相对基准新增节点/关系 · 橙=标签或属性变化 · 虚线=无向关系，实线+箭头=有向关系。'),
+              selectedNode ? h('div', { className: 'nml-notice' },
+                h('strong', null, `${selectedNode.name}（${selectedNode.roleRank || '未定级'}）`),
+                h('div', { className: 'nml-hint' }, `${selectedNode.identity || '身份未填'}${selectedNode.faction ? ' · ' + selectedNode.faction : ''}`),
+                selectedEdges.length ? selectedEdges.map(edge => h('div', { key: 'se-' + edge.id, className: 'nml-hint' }, `· ${nodeById[edge.source]?.name || edge.source} ${edge.directed ? '→' : '↔'} ${nodeById[edge.target]?.name || edge.target}：${(edge.labels || []).join('、') || '关联'}`)) : h('div', { className: 'nml-hint' }, '· 暂无解析出的关系边（请在角色卡填写其他角色姓名）')
+              ) : null,
+              diff ? h('div', { className: 'nml-notice' },
+                h('strong', null, `对比基准 ${graphState.baseSnapshotId || ''}：拓扑${diff.topologyChanged ? '已变化' : '未变'}（标签差异另计）`),
+                h('div', { className: 'nml-hint' }, `节点 +${diff.addedNodes.length} / -${diff.removedNodes.length} / 改 ${diff.changedNodes.length} · 关系 +${diff.addedEdges.length} / -${diff.removedEdges.length} / 改标签 ${diff.changedEdges.length}`),
+                diff.removedNodes.length ? h('div', { className: 'nml-hint' }, `已移除节点：${diff.removedNodes.map(node => node.name).join('、')}`) : null,
+                diff.addedEdges.length ? h('div', { className: 'nml-hint' }, `新增关系：${diff.addedEdges.map(edge => `${nodeById[edge.source]?.name || edge.source}→${nodeById[edge.target]?.name || edge.target}`).join('、')}`) : null
+              ) : null,
+              edges.length > 0 ? h('details', null, h('summary', null, `查看全部关系边文本列表（${edges.length}）`), edges.map(edge => h('div', { key: 'edge-text-' + edge.id, className: 'nml-hint' }, `${nodeById[edge.source]?.name || edge.source} ${edge.directed ? '→' : '↔'} ${nodeById[edge.target]?.name || edge.target}：${(edge.labels || []).join('、') || '关联'}`))) : null
+            )
+          )
+        }
+
         const STUDIO_GROUPS = [
           { key: 'home', label: '概览', tabs: [['overview', '项目概览'], ['skills', 'Skill 绑定']] },
           { key: 'story', label: '故事', tabs: [['premise', '故事内核'], ['outline', '大纲'], ['characters', '角色'], ['world', '世界观']] },
@@ -4316,6 +4779,26 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 h('span', { className: 'nml-continue-meta' }, '进入 →')
               ) : null,
               createForm,
+              h(ImportProjectPanel, {
+                callChecked, setError, setNotice,
+                onCreated: async (id, message) => {
+                  if (!id) return
+                  setShowCreate(false)
+                  await loadProjectsList()
+                  await enterProject(id, 'overview')
+                  if (message) setNotice(message)
+                },
+              }),
+              h(RestoreProjectPanel, {
+                callChecked, setError, setNotice,
+                onCreated: async (id, message) => {
+                  if (!id) return
+                  setShowCreate(false)
+                  await loadProjectsList()
+                  await enterProject(id, 'overview')
+                  if (message) setNotice(message)
+                },
+              }),
               orderedProjects.length > 0 ? h('div', { className: 'nml-project-list' }, orderedProjects.map(item => {
                 const progress = item.progress || {}
                 return h('button', { key: 'project-' + item.id, type: 'button', className: 'nml-project-card', disabled: busy, onClick: () => enterProject(item.id) },
@@ -4517,6 +5000,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   )
                 ),
                 h('p', { className: 'nml-hint' }, '角色只包括生物或智慧体；普通物品、道具、地点、组织不建角色卡。性别、年龄、身份常驻显示；种族/物种、阵营/所属、代词/称呼填了才显示，日常文可以完全不填。'),
+                h(RelationshipGraphPanel, { projectId, callChecked, setError, setNotice }),
                 editor.kind === 'ranks' ? renderRankEditor() : null,
                 editor.kind === 'character' && !editor.id ? renderCharacterEditor() : null,
                 characters.length === 0
@@ -4758,6 +5242,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   h('button', { type: 'button', className: 'nml-btn nml-btn-primary nml-btn-small', disabled: busy, onClick: () => setEditor({ kind: 'chapter', id: '', title: '', volume: openVolumeId || (volumes[0]?.id || ''), planned_words: 2500, goal: '', pov: '', conflict: '', plot: '', emotionalBeat: '', hook: '', foreshadowing: '', informationReveal: '', relationshipChange: '', relatedCards: '' }) }, '新建章节')
                 ),
                 h(OutlineBatchPanel, { projectId, callChecked, setError, setNotice, onApplied: () => loadAll(projectId) }),
+                h(VolumePlanPanel, { projectId, volumes, chapters, callChecked, setError, setNotice, onApplied: () => loadAll(projectId) }),
                 h('div', { className: 'nml-outline-search' },
                   h('input', { className: 'nml-input', type: 'search', value: outlineQuery, placeholder: '查找章节（章号或标题）', 'aria-label': '查找章节', onChange: event => setOutlineQuery(event.target.value) }),
                   queryText !== '' ? h('span', { className: 'nml-hint' }, `找到 ${shownChapters.length} 章`) : null

@@ -50,7 +50,12 @@ import {
   previewRestore,
   verifyBackup,
   locateBackup,
+  previewRestoreProjectAsNew,
+  applyRestoreProjectAsNew,
 } from './backup.js'
+import { createVolumePlanCandidate, getVolumePlanCandidate, listVolumePlanCandidates } from './volume-planning.js'
+import { getRelationshipGraph, listRelationshipGraphSnapshots } from './relationship-graph.js'
+import { importBookAsProject, previewImportAsProject } from './import-project.js'
 import { applyMerge, autoOriginKey, normalizeIncomingCandidates, previewMerge } from './card-merge.js'
 import { initialTaskState, updateTask } from './task-store.js'
 import { withWorkspaceLock } from './workspace-lock.js'
@@ -232,6 +237,7 @@ const PROMPT = [
   '- 角色边界：只有生物或智慧体才建角色卡（`02_characters/`）；普通物品、道具、地点、组织即使反复出场也不是角色，分别记到世界观的“重要物品”“地理与地点”“势力与组织”等条目或记忆物品台账。只有物品获得智慧/人格（AI 觉醒、器灵等）后才建角色卡。角色卡常用字段：角色地位（按作品的角色地位表，如 男主/女主/男二/女二/配角/龙套；空=未定级）、性别（可留空或自定义）、年龄、身份、别名；种族/物种、阵营/所属、代词/称呼为按需字段。日常文不需要特意填写种族或阵营。',
   '- Long-term memory candidates: author acceptance saves the immutable final version and returns immediately; memory extraction is a persisted background job under `.novel/memory-jobs/` (`queued/running/generated/failed/superseded`). A pending candidate under `.novel/proposals/` is never canon. Candidates can also be proposed with a payload JSON (summary/characters/events/openConflicts plus optional `characterStates`, `timeline`, `foreshadowing`, `items`) via `' + PROJECT_TOOL + ' propose-memory "<workspace>" "<projectId>" ch_001 --file "<payload.json>"`. Formal chapter summary/state/timeline/foreshadowing/items change only after the author confirms chapter finalization and applies the proposal in the UI. Never include unread events in memory proposals.',
   '- Batch outline proposals: use `' + PROJECT_TOOL + ' propose-outline "<workspace>" "<projectId>" --file "<payload.json>"` (or `outline-batches` to list). A payload is `{ mode: "append"|"replace", startChapter, endChapter, batchKey?, correctionOf?, synopsis?, items: [{ chapter, evidence, source: { chapter | path, revision? }, before?, after }] }`. Each item must quote `evidence` as an exact substring of the cited existing `03_outline/` document; items without valid evidence/source are dropped and recorded under `dropped`. `replace` is only allowed when every chapter in the range is still pending (待规划/待写作, no draft). The command only writes `.novel/proposals/outline-batch-*.json`; per-item accept/reject and confirmed apply happen in the owner UI, which re-checks the before snapshot and marks conflicts. Setting-conflict corrections are limited to one round (`correctionOf` chain depth 1).',
+  '- Optional P4 candidates/data layers: `' + PROJECT_TOOL + ' volume-plan "<workspace>" "<projectId>" [--create --file <pkg.json> | --show <id>]` saves 卷→弧→场景→章纲 candidates under `.novel/volume-plans/` only (with downstream impact counts on arcs/scenes/chapters/character-states/foreshadowing; never writes `03_outline/` or `04_state/`). `' + PROJECT_TOOL + ' graph "<workspace>" "<projectId>"` projects relationship nodes/edges from character cards with FNV-1a snapshot/topology hashes and diffs (read-only unless `--save` writes `.novel/graph-snapshots/`). Importing your own TXT as a new project and restoring a backup as a new project are owner-UI-only flows; imported chapters are draft v1 (`草稿`), never auto-finalized, and both enforce rights gates and reject existing target directories.',
   '- Project context: prefer only task-relevant sources assembled by `context` (default preferences + bound special Skills + world hard rules + involved characters/state + book/volume/chapter outline + previous summary/ending + foreshadowing/timeline/items + recommended cards + limits). Do not paste whole books. Keep the default `novel-creation-preferences` active; never disable it. Special Skills are active only when the user names them or the project binds them; conflicts must be surfaced to the author, not silently resolved.',
   '- Material use for a project: after author approval, record usage with `--project "<projectId>" --chapter-id "ch_001"` plus `--chapter "第1章"` so per-project cooldown and repetition tracking work. Materials are shared across works; bound usage records are not.',
   '- AI may propose plot/setting changes as text; the author applies them in the UI. Do not use `project-tool` to write canonical files. Respect existing `novel-creation-preferences`, `Chuangzuo.md`, and any user-defined special Skills.',
@@ -829,12 +835,67 @@ export function apply(ctx) {
         return { ok: true, value: { ...result, docFile } }
       })
 
+      // P4-4 restore a project from a verified backup as a brand-new project
+      if (endpoint === 'restoreProjectPreview') return await serialize(async () => ({
+        ok: true,
+        value: {
+          plan: await previewRestoreProjectAsNew(ws, text(request.backupId, 500), {
+            sourceProject: text(request.sourceProject, 200),
+            directory: text(request.directory, 120),
+            newName: text(request.newName, 200),
+            title: text(request.title, 200),
+          }),
+        },
+      }))
+      if (endpoint === 'restoreProjectApply') return await serialize(async () => ({
+        ok: true, value: await applyRestoreProjectAsNew(ws, text(request.planId, 80)),
+      }))
+
       // -----------------------------------------------------------------
       // Round 2: file-first novel projects (owner UI RPC only)
       const projectId = () => text(request.projectId, 120)
       if (endpoint === 'projectsList') return { ok: true, value: { projects: await listProjects(ws) } }
       if (endpoint === 'projectGet') return { ok: true, value: await getProject(ws, projectId()) }
       if (endpoint === 'projectCreate') return await serialize(async () => ({ ok: true, value: await createProject(ws, request) }))
+      // P4-3 import own TXT book as a brand-new project (rights-gated)
+      if (endpoint === 'importProjectPreview') return await serialize(async () => ({
+        ok: true,
+        value: await previewImportAsProject(ws, {
+          sourceId: text(request.sourceId, 64), filePath: text(request.filePath, 1000), text: typeof request.text === 'string' ? request.text : undefined,
+          title: text(request.title, 200), directory: text(request.directory, 120), genre: text(request.genre, 80),
+          rightsConfirmed: request.rightsConfirmed === true, rights: isRecord(request.rights) ? request.rights : undefined,
+          rightsBasis: text(request.rightsBasis, 500),
+        }),
+      }))
+      if (endpoint === 'importProjectApply') return await serialize(async () => ({
+        ok: true,
+        value: await importBookAsProject(ws, {
+          sourceId: text(request.sourceId, 64), filePath: text(request.filePath, 1000), text: typeof request.text === 'string' ? request.text : undefined,
+          title: text(request.title, 200), directory: text(request.directory, 120), genre: text(request.genre, 80),
+          rightsConfirmed: request.rightsConfirmed === true, rights: isRecord(request.rights) ? request.rights : undefined,
+          rightsBasis: text(request.rightsBasis, 500),
+        }),
+      }))
+      // P4-1 four-layer volume plan candidates + downstream impact (candidate-only)
+      if (endpoint === 'volumePlanCreate') return await serialize(async () => ({
+        ok: true,
+        value: await createVolumePlanCandidate(ws, projectId(), {
+          ...(isRecord(request.plan) ? request.plan : (isRecord(request.payload) ? request.payload : {})),
+          createdBy: 'owner-ui',
+        }),
+      }))
+      if (endpoint === 'volumePlansList') return { ok: true, value: await listVolumePlanCandidates(ws, projectId()) }
+      if (endpoint === 'volumePlanGet') return { ok: true, value: await getVolumePlanCandidate(ws, projectId(), { id: text(request.id, 100) }) }
+      // P4-2 relationship graph projection + FNV snapshot/diff (data layer only)
+      if (endpoint === 'relationshipGraphGet') return await serialize(async () => ({
+        ok: true,
+        value: await getRelationshipGraph(ws, projectId(), {
+          save: request.save === true,
+          baseSnapshotId: text(request.baseSnapshotId, 100),
+          diffFromLatest: request.diffFromLatest === true,
+        }),
+      }))
+      if (endpoint === 'relationshipGraphSnapshots') return { ok: true, value: await listRelationshipGraphSnapshots(ws, projectId()) }
       if (endpoint === 'projectUpdate') return await serialize(async () => ({ ok: true, value: await updateProjectMeta(ws, projectId(), isRecord(request.patch) ? request.patch : {}) }))
       if (endpoint === 'projectDocumentGet') return { ok: true, value: await getProjectDocument(ws, projectId(), text(request.key, 40)) }
       if (endpoint === 'projectDocumentSave') return await serialize(async () => ({ ok: true, value: await saveProjectDocument(ws, projectId(), text(request.key, 40), request.content) }))

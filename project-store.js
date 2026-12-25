@@ -146,7 +146,7 @@ function projectIdFor(dirRel, meta) {
   return meta && typeof meta.id === 'string' && meta.id !== '' ? meta.id : `proj_${sha1(dirRel.toLowerCase()).slice(0, 12)}`
 }
 
-function defaultMeta({ id, title, genre = '', preferences = '', status = 'planning', skills = [] }) {
+export function defaultMeta({ id, title, genre = '', preferences = '', status = 'planning', skills = [] }) {
   const now = new Date().toISOString()
   return {
     formatVersion: 1,
@@ -183,7 +183,7 @@ function initialPremiseText(title, intro = '') {
   })
 }
 
-function initialFiles(meta) {
+export function initialFiles(meta) {
   const files = new Map()
   files.set('00_premise.md', initialPremiseText(meta.title))
   files.set('01_world.md', initialWorldText(meta.title))

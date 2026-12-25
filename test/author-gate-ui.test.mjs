@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'
+﻿import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
@@ -167,12 +167,12 @@ function loadClientEnv() {
     book: { sections: [] }, volumes: [{ id: 'vol_01', title: '第一卷' }],
     chapters: [{ id: 'ch_003', title: '雨夜', status: '待写作', plan: { goal: '试探' } }],
   }
-  const mountStudio = (tabKey, workbenchSeed = null) => mini.mount(StudioBody, { sessionId: 's1', t: key => key }, {
+  const mountStudio = (tabKey, workbenchSeed = null, viewName = 'project') => mini.mount(StudioBody, { sessionId: 's1', t: key => key }, {
     runEffects: false,
     // StudioBody hook slots: 1=projectId, 2=view, 5=data, 6=tab, 10=form, 15=workbench.
     seed: (initial, index) => {
-      if (index === 1) return 'p1'
-      if (index === 2) return 'project'
+      if (index === 1) return viewName === 'project' ? 'p1' : ''
+      if (index === 2) return viewName
       if (index === 5) return { project: { id: 'p1', title: '测试书' }, outline, memory: {}, characters: [], world: { sections: [] }, skills: [] }
       if (index === 6) return tabKey
       if (index === 10) return { wbChapter: 'ch_003', wbMode: 'fast' }
@@ -366,3 +366,159 @@ test('P3-2/P3-4 界面：文风中心手动重算量化风格与生命周期晋�
   assert.ok(rpcCalls.some(call => call.endpoint === 'styleRuleAction' && call.payload.action === 'edit' && call.payload.confidence === 'low'))
   mounted.unmount()
 })
+
+test('P4-3 界面：导入自己的书为项目先预览切章，确认后回调进入全新项目', async () => {
+  const env = loadClientEnv()
+  const { mini, rpcCalls, rpcHandlers } = env
+  rpcHandlers.set('load', async () => ({ sources: [{ id: 'src_1', title: '旧书A', rights: { confirmed: true } }] }))
+  rpcHandlers.set('importProjectPreview', async () => ({
+    title: '旧书A', directory: '旧书A', targetAvailable: true, chapterCount: 2, totalChars: 5000,
+    rights: { confirmed: true }, chapters: [{ id: 'ch_001', title: '第1章', charCount: 2500 }],
+  }))
+  rpcHandlers.set('importProjectApply', async () => ({ project: { id: 'p_new', title: '旧书A' }, note: '已导入' }))
+  let created = null
+  const studio = env.mountStudio('overview', null, 'library')
+  const element = findAll(studio.tree, node => node.type?.name === 'ImportProjectPanel')[0]
+  assert.ok(element, 'ImportProjectPanel rendered in library')
+  const mounted = mini.mount(element.type, { ...element.props, onCreated: async (id, note) => { created = { id, note } } })
+  await mounted.settle()
+
+  const sourceSelect = findAll(mounted.tree, node => node.type === 'select').find(node => node.props.children.some(child => child.props?.value === 'src_1'))
+  sourceSelect.props.onChange({ target: { value: 'src_1' } })
+  mounted.render()
+  await buttonByText(mounted.tree, '① 预览切章与目标目录').props.onClick()
+  await mounted.settle()
+  assert.ok(rpcCalls.some(call => call.endpoint === 'importProjectPreview' && call.payload.sourceId === 'src_1'))
+  assert.ok(textOf(mounted.tree).includes('5000'))
+
+  await buttonByText(mounted.tree, '② 确认导入为新项目').props.onClick()
+  await mounted.settle()
+  assert.ok(rpcCalls.some(call => call.endpoint === 'importProjectApply' && call.payload.sourceId === 'src_1'))
+  assert.equal(created?.id, 'p_new')
+  mounted.unmount()
+})
+
+test('P4-4 界面：从备份恢复为新项目走预览 planId + 确认，绝不调用覆盖恢复接口', async () => {
+  const env = loadClientEnv()
+  const { mini, rpcCalls, rpcHandlers } = env
+  rpcHandlers.set('listBackups', async () => ({ backups: [{ id: 'bak_1', kind: 'manual', createdAt: '2026-12-20T08:00:00Z' }] }))
+  rpcHandlers.set('restoreProjectPreview', async payload => ({ plan: { id: 'plan-uuid-1', backupId: payload.backupId, sourceTitle: '旧书', title: payload.title || '旧书副本', targetDir: payload.directory || '旧书副本', fileCount: 12, totalBytes: 10000, expiresAt: '2026-12-26T00:00:00Z' } }))
+  rpcHandlers.set('restoreProjectApply', async () => ({ projectId: 'p_restored', title: '旧书副本' }))
+  let createdId = ''
+  const studio = env.mountStudio('overview', null, 'library')
+  const element = findAll(studio.tree, node => node.type?.name === 'RestoreProjectPanel')[0]
+  const mounted = mini.mount(element.type, { ...element.props, onCreated: async id => { createdId = id } })
+  await mounted.settle()
+
+  const backupSelect = findAll(mounted.tree, node => node.type === 'select').find(node => node.props.children.some(child => child.props?.value === 'bak_1'))
+  backupSelect.props.onChange({ target: { value: 'bak_1' } })
+  mounted.render()
+  await buttonByText(mounted.tree, '① 校验备份并预览恢复').props.onClick()
+  await mounted.settle()
+  await buttonByText(mounted.tree, '② 确认恢复为新项目').props.onClick()
+  await mounted.settle()
+  assert.ok(rpcCalls.some(call => call.endpoint === 'restoreProjectApply' && call.payload.planId === 'plan-uuid-1'))
+  assert.equal(rpcCalls.filter(call => call.endpoint === 'applyRestore').length, 0, 'never calls destructive applyRestore')
+  assert.equal(createdId, 'p_restored')
+  mounted.unmount()
+})
+
+test('P4-1 界面：四层卷规划影响确认跳过已有正文草稿章节，新场景不覆写已有场景 ID', async () => {
+  const env = loadClientEnv()
+  const { mini, rpcCalls, rpcHandlers } = env
+  rpcHandlers.set('volumePlansList', async () => ({ candidates: [{ id: 'vp_1', volume: { title: '第一卷' }, counts: { chapters: 3 }, stale: false }] }))
+  rpcHandlers.set('volumePlanGet', async () => ({
+    id: 'vp_1', stale: false,
+    plan: {
+      volume: { id: 'vol_01', title: '第一卷', start_chapter: 1, end_chapter: 3, goal: '新目标' },
+      arcs: [{ id: 'arc_01', title: '开局弧' }],
+      chapters: [
+        { id: 'ch_001', title: '已写章', goal: '不应覆盖' },
+        { id: 'ch_002', title: '待写章改', goal: '章二目标' },
+        { id: 'ch_003', title: '新增第三章', goal: '章三目标' },
+      ],
+      scenes: [{ id: 'scene_01', chapter: 'ch_003', order: 1, title: '新场景', characters: '甲、乙' }],
+    },
+    currentImpact: { counts: { arcs: 1, scenes: 1, chapters: 3, characterStates: 1, foreshadowing: 0 }, chapters: { planned: 3, newCount: 1, existingCount: 2, writtenCount: 1 } },
+  }))
+  for (const endpoint of ['volumeSave', 'chapterPlanSave', 'sceneSave']) rpcHandlers.set(endpoint, async payload => ({ ok: true, payload }))
+
+  const volumes = [{ id: 'vol_01', title: '第一卷', start_chapter: 1, end_chapter: 3 }]
+  const chapters = [
+    { id: 'ch_001', title: '已写章', status: '草稿', actual_words: 2000, current_version: 'v1' },
+    { id: 'ch_002', title: '待写章', status: '待写作', actual_words: 0, current_version: '' },
+  ]
+  let appliedReloaded = false
+  const mounted = mini.mount(VolumePlanPanelRef(env), { projectId: 'p1', volumes, chapters, callChecked: async (ep, p) => { const v = await (rpcHandlers.get(ep) ? rpcHandlers.get(ep)(p) : {}); rpcCalls.push({ endpoint: ep, payload: p }); return v }, setError: () => {}, setNotice: () => {}, onApplied: async () => { appliedReloaded = true } })
+  await mounted.settle()
+  const select = findAll(mounted.tree, node => node.type === 'select').find(node => node.props.children.some(child => child.props?.value === 'vp_1'))
+  select.props.onChange({ target: { value: 'vp_1' } })
+  await mounted.settle()
+
+  const applyBtnBefore = buttonByText(mounted.tree, '确认卷启动包并写入大纲')
+  assert.equal(applyBtnBefore.props.disabled, true, 'apply disabled until impact confirmed')
+  const checkboxes = findAll(mounted.tree, node => node.type === 'input' && node.props.type === 'checkbox')
+  checkboxes[0].props.onChange({ target: { checked: true } })
+  mounted.render()
+  await buttonByText(mounted.tree, '确认卷启动包并写入大纲').props.onClick()
+  await mounted.settle()
+
+  const firstPass = rpcCalls.filter(call => call.endpoint === 'chapterPlanSave').map(call => call.payload.chapter.id)
+  assert.deepEqual(firstPass, ['ch_003'], 'default only writes new chapters, skips both written and existing outline chapters')
+
+  const checkboxes2 = findAll(mounted.tree, node => node.type === 'input' && node.props.type === 'checkbox')
+  checkboxes2[0].props.onChange({ target: { checked: true } })
+  checkboxes2[1].props.onChange({ target: { checked: true } })
+  mounted.render()
+  await buttonByText(mounted.tree, '确认卷启动包并写入大纲').props.onClick()
+  await mounted.settle()
+  const allSaved = rpcCalls.filter(call => call.endpoint === 'chapterPlanSave').map(call => call.payload.chapter.id)
+  assert.deepEqual(allSaved, ['ch_003', 'ch_002', 'ch_003'], 'ch_001 written chapter never overwritten even when allowExisting enabled')
+  assert.ok(rpcCalls.some(call => call.endpoint === 'volumeSave' && call.payload.volume.id === 'vol_01'))
+  const sceneCalls = rpcCalls.filter(call => call.endpoint === 'sceneSave')
+  assert.ok(sceneCalls.length >= 1)
+  assert.ok(sceneCalls.every(call => call.payload.scene.id === undefined), 'scene id omitted so existing scene_01 is never overwritten')
+  assert.equal(appliedReloaded, true)
+  mounted.unmount()
+})
+
+test('P4-2 界面：关系力导向图渲染 SVG 节点与边，并按快照拓扑 diff 高亮新增项', async () => {
+  const env = loadClientEnv()
+  const { mini, rpcCalls, rpcHandlers } = env
+  const graph = { nodes: [{ id: 'n1', name: '甲' }, { id: 'n2', name: '乙' }], edges: [{ id: 'e1', source: 'n1', target: 'n2', labels: ['师徒'], directed: true }] }
+  rpcHandlers.set('relationshipGraphGet', async payload => ({
+    graph, nodes: graph.nodes, edges: graph.edges, snapshotHash: 'snap2', topologyHash: 'top2',
+    ...(payload.baseSnapshotId ? {
+      baseSnapshotId: payload.baseSnapshotId,
+      diff: { topologyChanged: true, addedNodes: [graph.nodes[1]], removedNodes: [], changedNodes: [], addedEdges: [graph.edges[0]], removedEdges: [], changedEdges: [] },
+    } : {}),
+  }))
+  rpcHandlers.set('relationshipGraphSnapshots', async () => ({ snapshots: [{ id: 'gs_base1', createdAt: '2026-12-01T00:00:00Z', nodes: 1, edges: 0 }] }))
+
+  const studio = env.mountStudio('characters')
+  const element = findAll(studio.tree, node => node.type?.name === 'RelationshipGraphPanel')[0]
+  assert.ok(element, 'RelationshipGraphPanel rendered on characters tab')
+  const mounted = mini.mount(element.type, element.props)
+  await mounted.settle()
+  let svg = findAll(mounted.tree, node => node.type === 'svg')[0]
+  assert.equal(findAll(svg, node => node.type === 'circle').length, 2)
+  assert.equal(findAll(svg, node => node.type === 'line').length, 1)
+
+  const baseSelect = findAll(mounted.tree, node => node.type === 'select').find(node => node.props.children.some(child => child.props?.value === 'gs_base1'))
+  baseSelect.props.onChange({ target: { value: 'gs_base1' } })
+  mounted.render()
+  await buttonByText(mounted.tree, '与基准快照对比').props.onClick()
+  await mounted.settle()
+  assert.ok(textOf(mounted.tree).includes('拓扑已变化'))
+  svg = findAll(mounted.tree, node => node.type === 'svg')[0]
+  const addedCircle = findAll(svg, node => node.type === 'circle' && node.props.fill === '#1e9e5a')
+  assert.equal(addedCircle.length, 1, 'added node highlighted green in SVG diff view')
+  assert.ok(rpcCalls.some(call => call.endpoint === 'relationshipGraphGet' && call.payload.baseSnapshotId === 'gs_base1'))
+  mounted.unmount()
+})
+
+function VolumePlanPanelRef(env) {
+  const studio = env.mountStudio('outline')
+  const element = findAll(studio.tree, node => node.type?.name === 'VolumePlanPanel')[0]
+  return element.type
+}

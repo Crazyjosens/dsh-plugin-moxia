@@ -8,10 +8,12 @@
  *   node backup-tool.mjs verify <workspace> <backupIdOrPath>
  *   node backup-tool.mjs preview <workspace> <backupIdOrPath> [--mode merge|replace]
  *   node backup-tool.mjs apply <workspace> <planId>
+ *   node backup-tool.mjs preview-project <workspace> <backupIdOrPath> --dir <newDir> [--from <sourceDir>] [--title "书名"]
+ *   node backup-tool.mjs restore-project <workspace> <planId>
  */
 import { resolve } from 'node:path'
 import { LibraryError } from './core.js'
-import { applyRestore, createFullBackup, listBackups, locateBackup, previewRestore, verifyBackup } from './backup.js'
+import { applyRestore, applyRestoreProjectAsNew, createFullBackup, listBackups, locateBackup, previewRestore, previewRestoreProjectAsNew, verifyBackup } from './backup.js'
 
 function option(args, name) {
   const index = args.indexOf(name)
@@ -22,7 +24,7 @@ function option(args, name) {
 
 async function run() {
   const [command, workspace, ...rest] = process.argv.slice(2)
-  if (!workspace) throw new LibraryError('usage', '需要工作区路径。支持 backup / list / verify / preview / apply。')
+  if (!workspace) throw new LibraryError('usage', '需要工作区路径。支持 backup / list / verify / preview / apply / preview-project / restore-project。')
   if (command === 'backup') {
     const out = option(rest, '--out')
     const manifest = await createFullBackup(workspace, {
@@ -46,7 +48,19 @@ async function run() {
     if (!rest[0]) throw new LibraryError('usage', '需要恢复预览计划 ID。')
     return { ok: true, ...(await applyRestore(workspace, rest[0])) }
   }
-  throw new LibraryError('usage', '未知备份命令。支持 backup / list / verify / preview / apply。')
+  if (command === 'preview-project') {
+    if (!rest[0]) throw new LibraryError('usage', '需要备份 ID 或目录。')
+    return { ok: true, plan: await previewRestoreProjectAsNew(workspace, rest[0], {
+      directory: option(rest, '--dir'),
+      sourceProject: option(rest, '--from'),
+      title: option(rest, '--title'),
+    }) }
+  }
+  if (command === 'restore-project') {
+    if (!rest[0]) throw new LibraryError('usage', '需要恢复为新项目预览计划 ID。')
+    return { ok: true, ...(await applyRestoreProjectAsNew(workspace, rest[0])) }
+  }
+  throw new LibraryError('usage', '未知备份命令。支持 backup / list / verify / preview / apply / preview-project / restore-project。')
 }
 
 run().then(result => console.log(JSON.stringify(result, null, 2))).catch(error => {
