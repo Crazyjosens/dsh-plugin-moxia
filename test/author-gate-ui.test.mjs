@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict'
+import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
@@ -167,22 +167,24 @@ function loadClientEnv() {
     book: { sections: [] }, volumes: [{ id: 'vol_01', title: '第一卷' }],
     chapters: [{ id: 'ch_003', title: '雨夜', status: '待写作', plan: { goal: '试探' } }],
   }
-  const mountStudio = (tabKey, workbenchSeed = null, viewName = 'project') => mini.mount(StudioBody, { sessionId: 's1', t: key => key }, {
+  const mountStudio = (tabKey, workbenchSeed = null, viewName = 'project', dataSeed = null) => mini.mount(StudioBody, { sessionId: 's1', t: key => key }, {
     runEffects: false,
-    // StudioBody hook slots: 1=projectId, 2=view, 5=data, 6=tab, 10=form, 15=workbench.
+    // StudioBody hook slots: 1=projectId, 2=view, 5=data, 6=tab, 10=form, 15=workbench, 16=wbFinalText.
     seed: (initial, index) => {
       if (index === 1) return viewName === 'project' ? 'p1' : ''
       if (index === 2) return viewName
-      if (index === 5) return { project: { id: 'p1', title: '测试书' }, outline, memory: {}, characters: [], world: { sections: [] }, skills: [] }
+      if (index === 5) return dataSeed || { project: { id: 'p1', title: '测试书' }, outline, memory: {}, characters: [], world: { sections: [] }, skills: [] }
       if (index === 6) return tabKey
       if (index === 10) return { wbChapter: 'ch_003', wbMode: 'fast' }
       if (index === 15 && workbenchSeed) return workbenchSeed
+      if (index === 16 && workbenchSeed) return workbenchSeed.proofread || workbenchSeed.draft || workbenchSeed.finalText || ''
       return undefined
     },
   })
 
   return {
     mini, rpcCalls, rpcHandlers, confirmCalls,
+    workspaceMounted: ws,
     setConfirmAnswer: value => { confirmAnswer = value },
     mountStudio,
   }
@@ -522,3 +524,92 @@ function VolumePlanPanelRef(env) {
   const element = findAll(studio.tree, node => node.type?.name === 'VolumePlanPanel')[0]
   return element.type
 }
+
+test('P5 界面：一级页签只有作品创作与素材库，作品创作默认落在工作台，设置收在右上角', async () => {
+  const env = loadClientEnv()
+  const { workspaceMounted, mini } = env
+  const tree = workspaceMounted.tree
+  const nav = findAll(tree, node => node.type === 'nav')[0]
+  const navButtons = findAll(nav, node => node.type === 'button')
+  assert.deepEqual(navButtons.map(textOf), ['nav.studio', 'nav.materials'])
+  assert.equal(navButtons[0].props['aria-selected'], true, '作品创作 is the default primary tab')
+  assert.equal(navButtons[1].props['aria-selected'], false)
+
+  // Default project tab is the workbench (StudioBody hook 6 is seeded with its initial state when not forced).
+  const StudioBody = findAll(tree, node => node.type?.name === 'StudioBody')[0].type
+  const unseeded = mini.mount(StudioBody, { sessionId: 's1', t: key => key }, {
+    runEffects: false,
+    seed: (initial, index) => {
+      if (index === 1) return 'p1'
+      if (index === 2) return 'project'
+      if (index === 5) return { project: { id: 'p1', title: '测试书' }, outline: { book: { sections: [] }, volumes: [], chapters: [{ id: 'ch_003', title: '雨夜', status: '待写作', plan: { goal: '试探' } }], scenes: [] }, memory: {}, characters: [], world: { sections: [] }, skills: [] }
+      if (index === 10) return { wbChapter: 'ch_003', wbMode: 'fast' }
+      return undefined
+    },
+  })
+  const tabs = findAll(unseeded.tree, node => node.props?.role === 'tab' && node.type === 'button').map(textOf)
+  assert.ok(tabs.includes('创作工作台'))
+  // StudioBody's default tab state is 'workbench': the workbench content (not just the tab label) renders.
+  assert.ok(buttonByText(unseeded.tree, '继续写'), 'workbench content is the default tab without saved preferences')
+
+  const settings = buttonByText(tree, '设置')
+  assert.ok(settings, '设置 button lives in the top-right bar')
+  assert.ok(!findAll(nav, node => node.type === 'button' && textOf(node) === '设置').length, '设置 is outside the primary tab list')
+  settings.props.onClick()
+  workspaceMounted.render()
+  assert.ok(findAll(workspaceMounted.tree, node => node.type?.name === 'SettingsDrawer').length > 0, 'clicking 设置 opens the settings drawer')
+})
+
+test('P5 界面：工作台主区是候选稿加一个主动作，证据折叠在稿下且不显示总分与阈值', async () => {
+  const env = loadClientEnv()
+  const run = {
+    id: 'wb_run_1', chapterId: 'ch_003', chapterTitle: '雨夜', stage: 'draft_ready', mode: 'fast',
+    currentDraftFile: 'draft-v1.md', revisionRound: 0, maxRevisionRounds: 1,
+    acceptanceReadiness: { ready: true, hardCheckPassed: true, hardCheckCompleted: true, proofreadCompleted: false, blockers: [] },
+    hardCheck: { passed: true, draftFile: 'draft-v1.md', textFile: 'draft-v1.md', summary: '本地确定性硬检通过：未发现元文本、截断、占位符或格式损坏。', findings: [] },
+    artifacts: [{ type: 'draft', file: 'draft-v1.md' }], gate: null,
+  }
+  const studio = env.mountStudio('workbench', { projectId: 'p1', runs: [], run, contextText: '', draft: '门外的雨下了一夜。', review: null })
+  const accept = buttonByText(studio.tree, '接受本章 / 定稿')
+  assert.ok(accept, 'accept is the primary action for a candidate draft')
+  assert.match(accept.props.className, /nml-btn-primary/)
+  assert.equal(accept.props.disabled, false)
+  assert.ok(buttonByText(studio.tree, '审稿（按需）'), 'review stays available on demand')
+  assert.ok(buttonByText(studio.tree, '校对（按需）'), 'proofread stays available on demand')
+  assert.ok(findAll(studio.tree, node => node.type === 'summary' && textOf(node).startsWith('说哪里改'))[0], 'author feedback box stays available without a review')
+  const evidenceSummary = findAll(studio.tree, node => node.type === 'summary' && textOf(node).startsWith('证据清单'))[0]
+  assert.ok(evidenceSummary, 'evidence checklist is a collapsed details block under the draft')
+  const plain = textOf(studio.tree)
+  assert.ok(plain.includes('本地确定性硬检：通过'))
+  assert.equal(plain.includes('总分'), false, 'no aggregate score is shown in the main flow')
+  assert.equal(plain.includes('阈值'), false, 'no score threshold is shown in the main flow')
+  // No review/proofread/write model call is auto-queued when merely displaying the candidate.
+  assert.equal(env.rpcCalls.filter(call => call.endpoint === 'workbenchRole' || call.endpoint === 'workbenchStart').length, 0)
+})
+
+test('P5 界面：记忆/状态/时间线/物品候选可批量一次采用，故事内核与章纲不在该入口', async () => {
+  const env = loadClientEnv()
+  const { rpcCalls, rpcHandlers, confirmCalls } = env
+  const proposals = [
+    { id: 'mp_1', chapter: 'ch_001', sourceVersion: 'v1', payload: { summary: '第一章摘要', events: ['事件一'], characterStates: [], timeline: [], foreshadowing: [], items: [] } },
+    { id: 'mp_2', chapter: 'ch_002', sourceVersion: 'v3', payload: { summary: '第二章摘要', events: ['事件二'], characterStates: [], timeline: [], foreshadowing: [], items: [] } },
+  ]
+  const memory = { pendingProposals: proposals, foreshadowing: [], timeline: [], chapterSummaries: [], volumeSummaries: [], characterStates: [], foreshadowingWarnings: [] }
+  rpcHandlers.set('memoryProposalApply', async payload => ({ counts: { summary: 1 }, proposalId: payload.proposalId }))
+  rpcHandlers.set('memoryGet', async () => ({ ...memory, pendingProposals: [] }))
+  const dataSeed = {
+    project: { id: 'p1', title: '测试书' },
+    outline: { book: { sections: [] }, volumes: [], chapters: [], scenes: [] },
+    memory, characters: [], world: { sections: [] }, skills: [],
+  }
+  const studio = env.mountStudio('memory', null, 'project', dataSeed)
+  const batch = buttonByText(studio.tree, '批量采用全部候选（2 份）')
+  assert.ok(batch, 'batch adopt button is shown for pending memory proposals')
+  await batch.props.onClick()
+  const applied = rpcCalls.filter(call => call.endpoint === 'memoryProposalApply')
+  assert.deepEqual(applied.map(call => call.payload.proposalId), ['mp_1', 'mp_2'])
+  assert.ok(applied.every(call => call.payload.confirmed === true))
+  assert.ok(confirmCalls.some(message => message.includes('故事内核') && message.includes('章纲') && message.includes('不会被改动')))
+  assert.ok(rpcCalls.some(call => call.endpoint === 'memoryGet'))
+  assert.equal(rpcCalls.filter(call => call.endpoint === 'premiseSave' || call.endpoint === 'outlineSave').length, 0, 'batch adopt never writes settings or outline')
+})

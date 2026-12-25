@@ -7,7 +7,7 @@
  * use its existing model/session capabilities and the helper scripts.
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, rm, stat } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -280,6 +280,51 @@ function resolveWorkspace(ctx, sessionId) {
   return undefined
 }
 
+// Phase 3: "deep case" documents live inside the material library as
+// read-only Markdown (原文细读 / 手法成立的语境 / 换场景仿写). They are
+// documents, not cards: listing/reading them never touches library.json.
+const DEEP_CASES_RELATIVE = '.dsh/novel-materials/deep-cases'
+
+async function listDeepCases(workspace) {
+  const dir = join(workspace, DEEP_CASES_RELATIVE)
+  let entries = []
+  try { entries = await readdir(dir, { withFileTypes: true }) } catch { return [] }
+  const out = []
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^[a-z0-9-]+\.md$/.test(entry.name)) continue
+    try {
+      const filePath = join(dir, entry.name)
+      const raw = await readFile(filePath, 'utf8')
+      const titleMatch = raw.match(/^#\s+(.+)$/m)
+      const info = await stat(filePath)
+      out.push({
+        id: entry.name.replace(/\.md$/, ''),
+        title: titleMatch ? titleMatch[1].trim() : entry.name,
+        updatedAt: info.mtime.toISOString(),
+        chars: raw.length,
+      })
+    } catch {}
+  }
+  out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+  return out
+}
+
+async function readDeepCase(workspace, id) {
+  const clean = String(id || '').trim()
+  if (!/^[a-z0-9-]+$/.test(clean)) throw new LibraryError('invalid-request', '深案例 ID 无效。')
+  const filePath = join(workspace, DEEP_CASES_RELATIVE, `${clean}.md`)
+  let raw = null
+  try { raw = await readFile(filePath, 'utf8') } catch {}
+  if (raw === null) throw new LibraryError('not-found', '找不到这份深案例。')
+  const titleMatch = raw.match(/^#\s+(.+)$/m)
+  return {
+    id: clean,
+    title: titleMatch ? titleMatch[1].trim() : clean,
+    file: `${DEEP_CASES_RELATIVE}/${clean}.md`,
+    content: raw,
+  }
+}
+
 const VOICE_FIELD_LABELS = {
   speechHabits: '语言习惯', speechVocabulary: '常用词汇', speechLength: '说话长短、语气与称呼',
   speechUnderPressure: '激动/紧张/愤怒时变化', speechByRelationship: '面对不同角色的表达差异',
@@ -380,6 +425,9 @@ export function apply(ctx) {
         const docFile = await syncAfter(ws, snapshot)
         return { ok: true, value: { workspace, file: LIBRARY_RELATIVE, sourcesFile: SOURCES_RELATIVE, docFile, ...publicSnapshot(snapshot), schemaVersion: SCHEMA_VERSION } }
       })
+
+      if (endpoint === 'deepCasesList') return { ok: true, value: { cases: await listDeepCases(ws) } }
+      if (endpoint === 'deepCaseGet') return { ok: true, value: await readDeepCase(ws, request.id) }
 
       if (endpoint === 'search') return await serialize(async () => {
         const snapshot = await readStoreSnapshot(ws)
@@ -974,7 +1022,8 @@ export function apply(ctx) {
       if (endpoint === 'workbenchRole') return {
         ok: true,
         value: await runWorkbenchRole(ws, projectId(), {
-          runId: request.runId, action: request.action, invoke: createModelInvoker(ctx, sessionId), signal,
+          runId: request.runId, action: request.action, instruction: request.instruction,
+          invoke: createModelInvoker(ctx, sessionId), signal,
         }),
       }
       if (endpoint === 'workbenchSubmitDraft') return await serialize(async () => ({

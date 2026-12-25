@@ -5,7 +5,7 @@
 - 作品是当前工作区内的独立目录，遵循 `Chuangzuo.md` 的 `00_premise.md`、`01_world.md`、`02_characters/`、`03_outline/`、`04_state/`、`05_drafts/`、`06_review/`、`tasks/` 布局。
 - 正式故事数据只保存在作品目录的 Markdown / CSV 文件中，不建立独立剧情/记忆数据库。`.dsh/novel-projects/registry.json` 只是可重建索引；`.novel/project.json` 只存项目 ID、书名、题材、偏好和绑定的专项 Skill 名称。
 - 所有写入沿用第一阶段的跨进程锁、事务日志、原子写与每日备份；草稿版本文件只创建、不覆盖。
-- AI 不直接改正式数据：`project-tool.mjs` 只读或写候选；界面 RPC 仅允许工作区所有者（作者）调用。定稿、核心规则修改、候选记忆应用均需作者明确确认；正常验收要求当前稿通过质量门并完成校对，未满足时须作者显式特批并记录原因。
+- AI 不直接改正式数据：`project-tool.mjs` 只读或写候选；界面 RPC 仅允许工作区所有者（作者）调用。定稿、核心规则修改、候选记忆应用均需作者明确确认；工作台正常验收只要求当前验收文本通过本地确定性硬检（元文本、截断、占位符、格式损坏），审稿评分与校对不是前置条件；硬检未通过时须作者显式特批并记录原因。
 - 默认 `novel-creation-preferences` 始终生效、不可停用/替换。专项 Skill 按作品绑定，冲突只提示、不自动裁决。
 
 ## 目录与文件
@@ -45,8 +45,8 @@
 ## 章节状态与定稿门禁
 
 1. 创建章纲 → 状态为待写作；保存新正文版本 → 草稿或修改中；可手动设为待审稿/修改中。
-2. 正常定稿/验收走「创作工作台」：当前稿通过质量门且基于同一稿完成校对后，由作者确认验收（详见 [workbench.md](workbench.md)）。
-3. 正文版本页的“特批定稿（需填原因）”是作者显式特批路径，不经过质量门与校对。`chapterFinalize` 必须传 `confirmed: true`、`skipGate: true` 并填写原因（界面与服务端均要求去除首尾空白后至少 2 个字符、不超过 2000 字符，否则返回 `skip-reason-required` / `field-too-long`），由服务端记录 `acceptance_mode=author-override`、`skipped_gates=workbench-quality-gate,workbench-proofread` 和 `acceptance_reason`；不带 `skipGate: true` 的手动定稿会被拒绝（`author-gate-required`）。工作台特批验收同样把 `acceptance_mode=author-override`、`skipped_gates`（未满足的 `quality_gate`/`proofread`，多个以逗号分隔）和 `acceptance_reason` 写入 `chapter_progress.csv`，并把原因记入 `run.json` 的 `run.acceptance.skipReason`。
+2. 正常定稿/验收走「创作工作台」：当前验收文本通过本地确定性硬检后，由作者确认验收（详见 [workbench.md](workbench.md)）。审稿、评分与校对只作参考证据，不阻断验收。
+3. 正文版本页的“特批定稿（需填原因）”是作者显式特批路径，不经过工作台硬检与校对。`chapterFinalize` 必须传 `confirmed: true`、`skipGate: true` 并填写原因（界面与服务端均要求去除首尾空白后至少 2 个字符、不超过 2000 字符，否则返回 `skip-reason-required` / `field-too-long`），由服务端记录 `acceptance_mode=author-override`、`skipped_gates=workbench-quality-gate,workbench-proofread` 和 `acceptance_reason`；不带 `skipGate: true` 的手动定稿会被拒绝（`author-gate-required`）。工作台特批验收把 `acceptance_mode=author-override`、`skipped_gates`（未通过的本地硬检，如 `hard_check`；旧运行的 `quality_gate`/`proofread` 记录保留兼容，多个以逗号分隔）和 `acceptance_reason` 写入 `chapter_progress.csv`，并把原因记入 `run.json` 的 `run.acceptance.skipReason`。
 4. 定稿后仍可保存新版本：自动变为修改中，旧版本与定稿文件不被改写；`acceptance_mode` 等验收记录保留在该行，直到下一次验收覆盖。正式章节摘要和候选记忆只有在当前状态为已定稿时才能应用。
 
 ## 候选记忆格式

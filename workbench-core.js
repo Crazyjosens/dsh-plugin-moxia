@@ -38,13 +38,14 @@ import {
   mergeReviewFindings,
   parseSpecialistOutput,
   recommendedSpecialistChecks,
+  runDeterministicHardCheck,
   analyzeTextBlocks,
   annotateReviewAnchors,
   applyAnchoredBlockPatches,
   createRevisionSnapshot,
   restoreAnchoredRevision,
 } from './review-core.js'
-import { detectAiTone, extractHardErrorFindings } from './analytics-core.js'
+import { detectAiTone } from './analytics-core.js'
 import { readStoreSnapshot, withStoreTransaction } from './transaction-store.js'
 import { getDetectorSettings, getStyleProfile, listAuthorPreferences, voiceCompleteness } from './style-core.js'
 import {
@@ -56,24 +57,25 @@ import {
 } from './usage-ledger.js'
 
 /**
- * Three creation modes share the same gates and file-first workflow. Mode only
- * controls how much model work is spent by default; it is never inferred from
- * planned word count and never bypasses proofreading or author acceptance.
+ * Three creation modes share the same file-first workflow and author
+ * acceptance. Mode only controls how much optional review work is suggested;
+ * it is never inferred from planned word count and never bypasses local hard
+ * checks or author acceptance.
  */
 export const WRITING_MODES = Object.freeze({
   fast: Object.freeze({
     id: 'fast', label: '快速模式', default: true, maxRevisionRounds: 1,
-  description: '日常章节与多章连写默认：复用现有文风/角色/前情资料；一次综合审稿与本地检测；必要时仅一轮局部修改，修改后定向复核；无严重问题不增加独立终审。',
+    description: '日常章节与多章连写默认：写手生成 → 本地确定性硬检 → 候选取回给作者。审稿、局部修改、校对不自动排队，由作者按需点击；验收只拦元文本、截断、占位符、格式损坏。',
     allowFanOut: false, dynamicSpecialist: 'severe_only',
   }),
   standard: Object.freeze({
     id: 'standard', label: '标准模式', maxRevisionRounds: 2,
-    description: '重要章节：完整审稿；仅在发现高风险声音、连续性或叙事结构问题时按需启动对应专项复核。',
+    description: '重要章节：作者可按需在生成后运行审稿；仅在发现高风险声音、连续性或叙事结构问题时按需启动对应专项复核。审稿与评分只作证据，不自动拦截验收。',
     allowFanOut: true, dynamicSpecialist: 'major_only',
   }),
   refined: Object.freeze({
     id: 'refined', label: '精细模式', maxRevisionRounds: 2,
-    description: '关键剧情、高潮、结局或作者明确要求精修时使用：允许更严格的专项复核与多轮流程，但仍受最多两轮自动修改限制。',
+    description: '关键剧情、高潮、结局或作者明确要求精修时使用：作者可按需运行审稿、专项复核与多轮修改，但仍受最多两轮修改限制；验收只拦本地确定性硬错误。',
     allowFanOut: true, dynamicSpecialist: 'major_or_medium',
   }),
 })
@@ -194,10 +196,10 @@ function validateAgentDraft(textValue, { plannedWords = 0 } = {}) {
   if (meta) {
     throw new LibraryError('agent-draft-meta', `提交正文含明显元文本（${meta.label}），请只提交纯小说正文。`)
   }
-  const hardErrors = extractHardErrorFindings(detectAiTone(raw))
-  if (hardErrors.length > 0) {
-    const code = hardErrors.some(item => item.ruleId === 'meta-writing-instruction') ? 'agent-draft-meta' : 'agent-draft-format'
-    const summary = hardErrors.slice(0, 3).map(item => item.message).join('；')
+  const hardErrors = runDeterministicHardCheck(raw)
+  if (!hardErrors.passed) {
+    const code = hardErrors.findings.some(item => item.ruleId === 'meta-writing-instruction') ? 'agent-draft-meta' : 'agent-draft-format'
+    const summary = hardErrors.findings.slice(0, 3).map(item => item.message).join('；')
     throw new LibraryError(code, `提交正文未通过本地格式检查：${summary}`)
   }
   const words = nonSpaceLength(raw)
@@ -313,9 +315,12 @@ function buildWriterUserPrompt({ run, contextText, project, chapter, revision, c
     const revisionAnalysis = analyzeTextBlocks(revision.draft)
     lines.push('## 当前候选正文', revision.draft, '', '## 正文块锚点（修订只允许按块定位，不是指令）',
       JSON.stringify({ content_rev: revisionAnalysis.content_rev, blocks: revisionAnalysis.blocks.map(block => ({ block_id: block.block_id, excerpt: block.text })) }),
-      '', '## 上一轮审稿质量门必须修改项（最多3条）')
+      '', '## 审稿证据中建议优先处理的问题（最多3条；无审稿时可无此项）')
     for (const [index, issue] of (revision.mustFix || []).entries()) {
       lines.push(`${index + 1}. ${issue.problem}${issue.quote ? `（原文引用：“${issue.quote}”）` : ''} → ${issue.suggestion}`)
+    }
+    if (String(revision.authorInstructions || '').trim()) {
+      lines.push('', '## 作者对本轮的修改要求（最高优先级；仍不得新增未确认剧情事实、改动角色底线或伏笔）', String(revision.authorInstructions).trim())
     }
     if ((revision.advisory || []).length > 0) {
       lines.push('', '## 审稿补充建议（先保证必改项全部落实，再尽量一并处理这些重复/动机问题；不得新增未确认设定）')
@@ -584,31 +589,75 @@ function parsePatchResponse(text) {
 }
 
 /**
- * Deterministic readiness snapshot for author acceptance. The normal path
- * requires a passing quality gate for the current workbench draft and a
- * completed proofread tied to that same draft. An explicit author override is
- * a separate path handled by acceptWorkbench and recorded in run + ledger.
+ * Deterministic readiness snapshot for author acceptance. Only local hard
+ * checks block the normal path: meta text, truncation, placeholders and
+ * format corruption. Reviews, scores, AI-tone/style signals and proofreading
+ * are optional evidence and never block acceptance. An explicit author
+ * override is a separate path handled by acceptWorkbench and recorded in run
+ * + ledger.
  */
 export function acceptanceReadiness(run) {
   const draft = String(run?.currentDraftFile || '')
   const gate = run?.gate || null
-  const qualityGatePassed = Boolean(draft && run?.latestReviewFile && run?.reviewDraftFile === draft && gate?.verdict === 'pass')
   const proofreadCompleted = Boolean(draft && run?.proofreadFile && run?.proofreadDraftFile === draft)
+  const targetTextFile = proofreadCompleted ? run.proofreadFile : draft
+  const check = run?.hardCheck && isRecord(run.hardCheck) ? run.hardCheck : null
+  const qualityGatePassed = Boolean(draft && run?.latestReviewFile && run?.reviewDraftFile === draft && gate?.verdict === 'pass')
   const blockers = []
-  if (!qualityGatePassed) {
-    const status = !gate
-      ? '尚未运行审稿与质量门'
-      : gate.verdict === 'revise'
-        ? `质量门未通过（判定 revise，${gate.score ?? '—'} 分）`
-        : gate.verdict === 'needs_author'
-          ? '审稿无效，质量门无法判定通过'
-          : '质量门通过结论与当前正文版本不一致，需重新审稿'
-    blockers.push({ code: 'quality_gate', message: status })
+  let hardCheckCompleted = false
+  let hardCheckPassed = false
+  let legacyHardCheck = false
+  if (!draft) {
+    blockers.push({ code: 'draft', message: '尚未生成候选正文' })
+  } else if (check) {
+    const matchesDraft = check.draftFile === draft
+    const matchesText = (check.textFile || check.draftFile || '') === targetTextFile
+    hardCheckCompleted = matchesDraft && matchesText
+    hardCheckPassed = hardCheckCompleted && check.passed === true
+    if (!hardCheckCompleted) {
+      blockers.push({ code: 'hard_check_stale', message: '本地确定性硬检记录与当前正文版本不一致，需重新生成或完成硬检' })
+    } else if (!hardCheckPassed) {
+      const detail = (check.findings || []).map(item => `${item.title}${item.count ? `（${item.count} 处）` : ''}`).join('；')
+      blockers.push({ code: 'hard_check', message: `本地确定性硬检未通过：${detail || '存在元文本、截断、占位符或格式损坏'}` })
+    }
+  } else if (gate?.hard?.checks && run?.reviewDraftFile === draft) {
+    // Legacy runs created before hardCheck existed: only the local hard-error
+    // check matters. Rubric scores / thresholds are not acceptance blockers.
+    const legacy = gate.hard.checks.find(item => item.key === 'localHardErrors')
+    if (legacy) {
+      legacyHardCheck = true
+      hardCheckCompleted = true
+      hardCheckPassed = legacy.pass === true
+      if (!hardCheckPassed) {
+        blockers.push({ code: 'hard_check', message: `本地确定性硬检未通过：${legacy.detail || '存在元文本、截断、占位符或格式损坏'}` })
+      }
+    }
   }
-  if (!proofreadCompleted) {
-    blockers.push({ code: 'proofread', message: run?.proofreadFile ? '校对稿与当前正文版本不一致，需重新校对' : '尚未完成校对' })
+  if (draft && !hardCheckCompleted && !blockers.some(item => String(item.code || '').startsWith('hard_check'))) {
+    blockers.push({ code: 'hard_check', message: '尚未完成本地确定性硬检' })
   }
-  return { ready: blockers.length === 0, qualityGatePassed, proofreadCompleted, blockers }
+  return {
+    ready: blockers.length === 0,
+    hardCheckPassed,
+    hardCheckCompleted,
+    legacyHardCheck,
+    // Kept for run-record compatibility; neither field is an acceptance gate.
+    qualityGatePassed,
+    proofreadCompleted,
+    blockers,
+  }
+}
+
+function buildHardCheckRecord(textValue, { draftFile, textFile = '', detectorOptions = {} } = {}) {
+  const normalized = normalizeDraftText(textValue)
+  const check = runDeterministicHardCheck(normalized, { detectorOptions })
+  return {
+    ...check,
+    checkedAt: new Date().toISOString(),
+    draftFile,
+    textFile: textFile || draftFile,
+    draftHash: sha256Text(normalized),
+  }
 }
 
 function textOf(value, max = 8000) {
@@ -1173,25 +1222,33 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
       genre: project.genre || '',
     })
   } else if (action === 'revise') {
-    if (!run.currentDraftFile || !draft.trim()) throw new LibraryError('draft-required', '请先生成候选正文并审稿。')
-    if (!run.latestReviewFile || !run.gate) throw new LibraryError('review-required', '请先对当前正文运行审稿与质量门，不能跳过审稿直接修改。')
-    if (run.gate.verdict !== 'revise') throw new LibraryError('revision-not-needed', run.gate.verdict === 'pass' ? '当前质量门已通过，请进入校对与作者验收；确需重写可新建运行。' : '当前审稿无效，请先重新审稿或交由作者判断。')
+    if (!run.currentDraftFile || !draft.trim()) throw new LibraryError('draft-required', '请先生成候选正文。')
+    const authorInstructions = String(input.instruction ?? input.instructions ?? '').trim().slice(0, 4000)
+    const reviewFresh = Boolean(run.gate && run.latestReviewFile && run.reviewDraftFile === run.currentDraftFile)
+    const reviewGuidance = reviewFresh && run.gate.valid !== false && Array.isArray(run.gate.mustFix) && run.gate.mustFix.length > 0
+    if (!reviewGuidance && !authorInstructions) {
+      if (reviewFresh && run.gate.valid !== false) {
+        throw new LibraryError('revision-not-needed', '当前审稿没有必须处理的问题；如仍要修改，请填写作者修改要求后再让写手局部修改。')
+      }
+      throw new LibraryError('review-required', '修改需要依据：请先对当前正文运行审稿，或填写作者修改要求后再让写手局部修改。')
+    }
     if ((run.revisionRound || 0) >= maxRounds) throw new LibraryError('revision-limit', `本章自动修改已达${WRITING_MODES[mode].label}上限（${maxRounds} 轮）；按 Chuangzuo.md 标记为需要作者裁决的问题章，不再自动修改。`)
     role = 'writer'; config = adaptiveConfig('writer', { draft, plannedWords: run.plannedWords })
     const nextRound = (run.revisionRound || 0) + 1
-    const mustFix = run.gate.mustFix || []
+    const mustFix = reviewFresh ? (run.gate.mustFix || []) : []
     const issueKey = issue => `${issue.dimension || ''}|${issue.quote || ''}|${issue.problem || ''}`
     const alreadyRequired = new Set(mustFix.map(issueKey))
-    const advisory = (review?.review?.issues || [])
-      .filter(issue => issue.severity !== 'low' && !alreadyRequired.has(issueKey(issue)))
-      .slice(0, 3)
+    const advisory = reviewFresh
+      ? (review?.review?.issues || [])
+        .filter(issue => issue.severity !== 'low' && !alreadyRequired.has(issueKey(issue)))
+        .slice(0, 3)
+      : []
     user = buildWriterUserPrompt({
       run, contextText, project: { title: run.projectTitle }, chapter: null,
-      revision: { draft, mustFix, advisory, round: nextRound, maxRounds, stopLoss: assessRevisionStopLoss({ revisions: run.revisions || [], reviews: run.reviews || [] }) }, continuation,
+      revision: { draft, mustFix, advisory, authorInstructions, round: nextRound, maxRounds, stopLoss: assessRevisionStopLoss({ revisions: run.revisions || [], reviews: run.reviews || [] }) }, continuation,
     })
   } else {
     if (!run.currentDraftFile || !draft.trim()) throw new LibraryError('draft-required', '没有可校对的正文。')
-    if (!run.gate || run.reviewDraftFile !== run.currentDraftFile || run.gate.verdict !== 'pass') throw new LibraryError('quality-gate-required', '当前正文尚未通过审稿质量门（或修订后未重新审稿），不能进入校对。')
     role = 'proofreader'; config = adaptiveConfig('proofreader', { draft })
     user = buildProofreadUserPrompt({ run, contextText, draft, styleGuide })
   }
@@ -1395,6 +1452,12 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
         current.gate = { ...gate, valid: gate.valid }
         current.stage = reviewParsed.valid ? 'reviewed' : 'review_invalid'
         current.proofreadFile = ''
+        current.proofreadDraftFile = ''
+        // Reviewing the draft invalidates the proofread text as acceptance
+        // target; re-point the hard-check record at the draft it was based on.
+        if (current.hardCheck?.textFile === 'proofread.md') {
+          current.hardCheck = buildHardCheckRecord(draft, { draftFile: current.currentDraftFile, detectorOptions })
+        }
         current.pendingVerification = null
         current.reviews = [...(current.reviews || []), {
           file, reportFile: `review-${n}.md`, draftFile: current.currentDraftFile, createdAt: now,
@@ -1509,13 +1572,23 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
         current.latestReviewFile = ''
         current.reviewDraftFile = ''
         current.proofreadFile = ''
+        current.proofreadDraftFile = ''
         current.gate = null
+        current.hardCheck = buildHardCheckRecord(prepared.text, {
+          draftFile: file,
+          detectorOptions,
+        })
         pushArtifact('draft', file)
       } else if (action === 'proofread') {
         await session.write(`${dir}/proofread.md`, `${prepared.text}\n`)
         current.proofreadFile = 'proofread.md'
         current.proofreadDraftFile = current.currentDraftFile
         current.stage = 'proofread_ready'
+        current.hardCheck = buildHardCheckRecord(prepared.text, {
+          draftFile: current.currentDraftFile,
+          textFile: 'proofread.md',
+          detectorOptions,
+        })
         pushArtifact('proofread', 'proofread.md')
       }
       current.activeCall = null
@@ -1563,6 +1636,9 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
 export async function submitAgentDraft(workspace, projectRef, input = {}) {
   const runId = String(input.runId || '')
   const dir = runDirectory(runId)
+  const project = await getProject(workspace, projectRef)
+  const detectorSettings = await getDetectorSettings(workspace, projectRef).catch(() => ({}))
+  const detectorOptions = { ...detectorSettings, genre: project.genre || detectorSettings.genre || '' }
   return withProjectTransaction(workspace, projectRef, async session => {
     const raw = await session.read(`${dir}/run.json`)
     if (raw === null) throw new LibraryError('run-not-found', '找不到创作工作台运行记录。')
@@ -1615,6 +1691,7 @@ export async function submitAgentDraft(workspace, projectRef, input = {}) {
     current.proofreadFile = ''
     current.proofreadDraftFile = ''
     current.gate = null
+    current.hardCheck = buildHardCheckRecord(validated.text, { draftFile: file, detectorOptions })
     current.pendingVerification = null
     current.revisionDiff = null
     current.lastError = null
@@ -1648,6 +1725,9 @@ export async function undoWorkbenchRevision(workspace, projectRef, input = {}) {
   const dir = runDirectory(runId)
   const round = Number(input.round)
   if (!Number.isInteger(round) || round < 1) throw new LibraryError('invalid-revision-round', '需要指定要撤销的修订轮次。')
+  const project = await getProject(workspace, projectRef)
+  const detectorSettings = await getDetectorSettings(workspace, projectRef).catch(() => ({}))
+  const detectorOptions = { ...detectorSettings, genre: project.genre || detectorSettings.genre || '' }
   try {
     return await withProjectTransaction(workspace, projectRef, async session => {
       const run = parseJson((await session.read(`${dir}/run.json`)) || '', null)
@@ -1686,6 +1766,7 @@ export async function undoWorkbenchRevision(workspace, projectRef, input = {}) {
       run.proofreadDraftFile = ''
       run.pendingVerification = null
       run.stage = 'revised'
+      run.hardCheck = buildHardCheckRecord(restored.text, { draftFile: nextFile, detectorOptions })
       run.updatedAt = now
       run.artifacts = [...(run.artifacts || []), { type: 'revision-undo', file: nextFile, at: now }, { type: 'draft', file: nextFile, at: now }]
       await session.write(`${dir}/run.json`, JSON.stringify(run, null, 2) + '\n')
@@ -2210,45 +2291,75 @@ export async function generateWorkbenchMemory(workspace, projectRef, input = {})
 }
 
 /**
- * Author accepts the workbench output. Normal acceptance requires a passing
- * quality gate and completed proofreading for the current draft. An explicit
- * author override (skipGate + skipReason) is allowed but recorded in both the
- * run and the canonical chapter progress ledger. Only after acceptance are
- * chosen material cards recorded and (when a model invoker is supplied) a
- * pending memory proposal generated from the final immutable text.
+ * Author accepts the workbench output. Normal acceptance only requires the
+ * local deterministic hard check for the current acceptance target text to
+ * pass (meta text / truncation / placeholder / format corruption). Reviews,
+ * scores, style signals and proofreading are optional evidence and never
+ * block. An explicit author override (skipGate + skipReason) is allowed but
+ * recorded in both the run and the canonical chapter progress ledger. Only
+ * after acceptance are chosen material cards recorded and (when a model
+ * invoker is supplied) a pending memory proposal generated from the final
+ * immutable text.
  */
 export async function acceptWorkbench(workspace, projectRef, input = {}) {
   if (input.confirmed !== true) throw new LibraryError('confirmation-required', '作者验收必须明确确认。')
   const runId = String(input.runId || '')
   const dir = runDirectory(runId)
   const outline = await getOutline(workspace, projectRef)
+  const projectInfo = await getProject(workspace, projectRef)
+  const detectorSettings = await getDetectorSettings(workspace, projectRef).catch(() => ({}))
+  const detectorOptions = { ...detectorSettings, genre: projectInfo.genre || detectorSettings.genre || '' }
   const snapshot = await withProjectRead(workspace, projectRef, async (session, project) => {
     const run = parseJson((await session.read(`${dir}/run.json`)) || '', null)
     if (!isRecord(run) || run.id !== runId) throw new LibraryError('run-not-found', '找不到创作工作台运行记录。')
     if (run.stage === 'accepted') throw new LibraryError('run-accepted', '本次运行已经验收，不会重复记录使用或覆盖定稿。')
-    const readiness = acceptanceReadiness(run)
-    let gateOverride = null
-    if (!readiness.ready) {
-      const missing = readiness.blockers.map(item => item.message).join('；')
-      if (input.skipGate !== true) {
-        throw new LibraryError('author-gate-required', `作者验收门禁未满足：${missing}。正常流程必须先通过质量门并完成校对；如作者主动特批跳过，必须明确勾选/确认特批并填写特批原因。`)
-      }
-      const reason = String(input.skipReason ?? '').replace(/\r\n?/g, '\n').trim()
-      if (reason.length < 2) throw new LibraryError('skip-reason-required', '作者特批跳过质量门/校对时必须填写特批原因（至少 2 个字符），系统会写入运行记录与章节验收台账。')
-      if (reason.length > 2000) throw new LibraryError('field-too-long', '特批原因不能超过 2000 个字符。')
-      gateOverride = { mode: 'author-override', skippedGates: readiness.blockers.map(item => item.code), reason, readiness }
-    }
+    const storedReadiness = acceptanceReadiness(run)
     let text = typeof input.finalText === 'string' ? input.finalText : ''
     if (text.trim() === '') {
-      if (run.proofreadFile) text = (await session.read(`${dir}/${run.proofreadFile}`)) || ''
+      if (storedReadiness.proofreadCompleted && run.proofreadFile) text = (await session.read(`${dir}/${run.proofreadFile}`)) || ''
       else if (run.currentDraftFile) text = (await session.read(`${dir}/${run.currentDraftFile}`)) || ''
     }
     if (text.trim() === '') throw new LibraryError('draft-required', '没有可验收的候选正文，请先生成/修改正文。')
-    const baselineFile = run.proofreadFile || run.currentDraftFile || ''
+    const normalizedText = text.replace(/\r\n?/g, '\n').trim()
+    const baselineFile = (storedReadiness.proofreadCompleted && run.proofreadFile) || run.currentDraftFile || ''
     const baselineText = baselineFile ? ((await session.read(`${dir}/${baselineFile}`)) || '') : ''
+    // The final acceptance text may differ from the stored draft (author
+    // edits in the acceptance box). The deterministic hard check always runs
+    // on what is actually about to be accepted.
+    const finalHardCheck = buildHardCheckRecord(normalizedText, {
+      draftFile: run.currentDraftFile || '',
+      textFile: baselineFile || run.currentDraftFile || '',
+      detectorOptions,
+    })
+    const blockers = []
+    if (!finalHardCheck.passed) {
+      blockers.push({
+        code: 'hard_check',
+        message: `当前验收文本未通过本地确定性硬检：${finalHardCheck.findings.map(item => `${item.title}${item.count ? `（${item.count} 处）` : ''}`).join('；') || '存在元文本、截断、占位符或格式损坏'}`,
+      })
+    }
+    const readiness = {
+      ...storedReadiness,
+      ready: blockers.length === 0,
+      blockers,
+      hardCheckPassed: finalHardCheck.passed,
+      hardCheckCompleted: true,
+      finalHardCheck,
+    }
+    let gateOverride = null
+    if (!readiness.ready) {
+      const missing = blockers.map(item => item.message).join('；')
+      if (input.skipGate !== true) {
+        throw new LibraryError('author-gate-required', `作者验收门禁未满足：${missing}。正常流程必须先通过本地确定性硬检（只拦元文本、截断、占位符、格式损坏）；如作者主动特批跳过，必须明确勾选/确认特批并填写特批原因。`)
+      }
+      const reason = String(input.skipReason ?? '').replace(/\r\n?/g, '\n').trim()
+      if (reason.length < 2) throw new LibraryError('skip-reason-required', '作者特批跳过本地硬检时必须填写特批原因（至少 2 个字符），系统会写入运行记录与章节验收台账。')
+      if (reason.length > 2000) throw new LibraryError('field-too-long', '特批原因不能超过 2000 个字符。')
+      gateOverride = { mode: 'author-override', skippedGates: blockers.map(item => item.code), reason, readiness }
+    }
     return {
-      run, project, readiness, gateOverride, text: text.replace(/\r\n?/g, '\n').trim(),
-      baselineFile, baselineKind: run.proofreadFile ? 'ai-proofread' : 'ai-draft', baselineText,
+      run, project, readiness, gateOverride, text: normalizedText,
+      baselineFile, baselineKind: storedReadiness.proofreadCompleted && run.proofreadFile ? 'ai-proofread' : 'ai-draft', baselineText,
     }
   })
   const { run, project, readiness, gateOverride, text, baselineFile, baselineKind, baselineText } = snapshot
@@ -2263,6 +2374,8 @@ export async function acceptWorkbench(workspace, projectRef, input = {}) {
     mode: gateOverride ? 'author-override' : 'normal',
     skippedGates: gateOverride ? gateOverride.skippedGates : [],
     reason: gateOverride ? gateOverride.reason : '',
+    hardCheckPassed: readiness.hardCheckPassed === true,
+    hardCheckSummary: readiness.finalHardCheck?.summary || run.hardCheck?.summary || '',
     gateVerdict: run.gate?.verdict || '', gateScore: run.gate?.score ?? null,
     proofreadFile: run.proofreadFile || '', runId,
   }
@@ -2307,7 +2420,8 @@ export async function acceptWorkbench(workspace, projectRef, input = {}) {
     current.updatedAt = now
     current.acceptance = {
       confirmed: true, mode: gateInfo.mode, skippedGates: gateInfo.skippedGates, skipReason: gateInfo.reason,
-      gates: readiness, gateVerdict: gateInfo.gateVerdict, gateScore: gateInfo.gateScore, proofreadFile: gateInfo.proofreadFile,
+      gates: readiness, hardCheckPassed: gateInfo.hardCheckPassed, hardCheckSummary: gateInfo.hardCheckSummary,
+      gateVerdict: gateInfo.gateVerdict, gateScore: gateInfo.gateScore, proofreadFile: gateInfo.proofreadFile,
       version: accepted.version, words: accepted.words, createdAt: now, versionCreated: accepted.created, acceptedAt: now, usage,
       authorEdit: { ...authorEdit, finalizedAt: now, finalVersion: accepted.version },
     }
@@ -2353,6 +2467,9 @@ export async function rollbackWorkbenchDraft(workspace, projectRef, input = {}) 
   const runId = typeof input.runId === 'string' ? input.runId.trim() : ''
   const dir = runDirectory(runId)
   const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 300) : ''
+  const project = await getProject(workspace, projectRef)
+  const detectorSettings = await getDetectorSettings(workspace, projectRef).catch(() => ({}))
+  const detectorOptions = { ...detectorSettings, genre: project.genre || detectorSettings.genre || '' }
   return withProjectTransaction(workspace, projectRef, async session => {
     const current = parseJson((await session.read(`${dir}/run.json`)) || '', null)
     if (!isRecord(current) || current.id !== runId) throw new LibraryError('run-not-found', '工作台运行记录不存在。')
@@ -2382,7 +2499,9 @@ export async function rollbackWorkbenchDraft(workspace, projectRef, input = {}) 
     current.latestReviewFile = ''
     current.reviewDraftFile = ''
     current.proofreadFile = ''
+    current.proofreadDraftFile = ''
     current.gate = null
+    current.hardCheck = buildHardCheckRecord(body, { draftFile: file, detectorOptions })
     current.pendingVerification = null
     await session.write(`${dir}/run.json`, JSON.stringify(current, null, 2) + '\n')
     return { run: current, file, text: body, rolledBackTo: targetFile, note: '已生成新的候选版本文件回滚；历史草稿未覆盖，未触碰正典。' }

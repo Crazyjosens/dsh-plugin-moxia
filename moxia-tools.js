@@ -120,18 +120,28 @@ function summarizeGate(gate) {
     if (textValue && !reasons.includes(textValue)) reasons.push(textValue)
   }
   if (gate.valid === false) push(gate.note || '审稿结果无效')
-  if (gate.verdict === 'revise' && Number.isFinite(Number(gate.score)) && Number.isFinite(Number(gate.threshold)) && Number(gate.score) < Number(gate.threshold)) {
-    push(`质量分 ${gate.score} 低于阈值 ${gate.threshold}`)
-  }
   for (const item of Array.isArray(gate.blockers) ? gate.blockers : []) push(item)
   for (const item of Array.isArray(gate.mustFix) ? gate.mustFix : []) push(item)
-  if (reasons.length === 0 && gate.verdict === 'revise') push(gate.note || '质量门要求修改')
+  if (reasons.length === 0 && gate.verdict === 'revise') push(gate.note || '审稿证据中有值得作者关注的问题（不阻断验收）')
   return {
     verdict: gate.verdict || '',
     valid: gate.valid !== false,
-    score: gate.score ?? null,
-    threshold: gate.threshold ?? null,
     reasons: reasons.slice(0, 5),
+    advisory: true,
+  }
+}
+
+function summarizeHardCheck(run) {
+  const check = run?.hardCheck
+  if (!isRecord(check)) return null
+  return {
+    passed: check.passed === true,
+    summary: check.summary || '',
+    draftFile: check.draftFile || '',
+    textFile: check.textFile || check.draftFile || '',
+    findings: (Array.isArray(check.findings) ? check.findings : []).slice(0, 5).map(item => ({
+      title: item.title || '', count: Number(item.count) || 0, message: item.message || '',
+    })),
   }
 }
 
@@ -255,7 +265,7 @@ export function registerMoxiaTools(ctx, deps = {}) {
     }),
     makeTool({
       name: 'moxia_workbench_step',
-      description: '执行工作台候选流程的一个模型步骤：write（写手初稿，仅 workbench 来源）、review（本地检测+审稿模型+质量门）、revise（按质量门做最小局部修改补丁）、proofread（校对）。使用当前会话模型路由并透传 exec.signal；不验收、不定稿、不改章纲/世界观/记忆。AI 供稿运行（draftSource=agent）会拒绝 write，请用 moxia_workbench_submit_draft 提交正文。',
+      description: '执行工作台候选流程的一个步骤：write（写手初稿，仅 workbench 来源；完成后自动做本地确定性硬检）、review（按需审稿，只产出参考证据，不阻断验收）、revise（按审稿或作者修改要求做最小局部修改补丁）、proofread（按需校对）。fast 默认只需 write；review/revise/proofread 由作者按需要求。使用当前会话模型路由并透传 exec.signal；不验收、不定稿、不改章纲/世界观/记忆。AI 供稿运行（draftSource=agent）会拒绝 write，请用 moxia_workbench_submit_draft 提交正文。',
       parameters: objectSchema({
         projectId: { type: 'string', description: '作品 ID。' },
         runId: { type: 'string', description: '工作台运行 ID（wb_...）。' },
@@ -286,6 +296,7 @@ export function registerMoxiaTools(ctx, deps = {}) {
         const output = {
           runId: run.id || runId,
           stage: run.stage,
+          hardCheck: summarizeHardCheck(run),
           gate: summarizeGate(run.gate || result.gate || null),
           revisionRound: run.revisionRound || 0,
           maxRevisionRounds: run.maxRevisionRounds || 0,
@@ -300,7 +311,7 @@ export function registerMoxiaTools(ctx, deps = {}) {
     }),
     makeTool({
       name: 'moxia_workbench_status',
-      description: '读取一个工作台运行的精简状态：阶段、模式、草稿来源、当前调用/模型计数、质量门摘要、当前候选稿路径、推荐素材与最近一次审稿必改项。只读，不回传整章正文。',
+      description: '读取一个工作台运行的精简状态：阶段、模式、草稿来源、当前调用/模型计数、本地确定性硬检结果、审稿证据摘要（仅供参考、不阻断验收）、当前候选稿路径、推荐素材与最近一次审稿建议。只读，不回传整章正文。',
       parameters: objectSchema({
         projectId: { type: 'string', description: '作品 ID。' },
         runId: { type: 'string', description: '工作台运行 ID（wb_...）。' },
@@ -328,6 +339,8 @@ export function registerMoxiaTools(ctx, deps = {}) {
           currentDraftFile: run.currentDraftFile || '',
           recommendedCards: (run.recommendedCards || []).map(card => card.title),
           mustFix: (run.gate?.mustFix || []).map(issue => issue.title || issue.problem || issue.dimension || '').filter(Boolean).slice(0, 5),
+          hardCheck: summarizeHardCheck(run),
+          readiness: state.run.acceptanceReadiness || null,
           gate,
         }
         if (run.activeCall) {
@@ -347,7 +360,7 @@ export function registerMoxiaTools(ctx, deps = {}) {
     }),
     makeTool({
       name: 'moxia_workbench_submit_draft',
-      description: '为 AI 供稿模式（moxia_workbench_start 时 draftSource=agent）提交工作台候选正文。每次写入新的不可变文件 draft-vN.md，绝不覆盖旧版本、不写 05_drafts；首次提交前不调用模型，之后仍须 review、质量门、proofread，并由作者验收。只接受纯小说正文，最多 30000 字符；不要标题、Markdown 围栏或【写作说明】等元文本。',
+      description: '为 AI 供稿模式（moxia_workbench_start 时 draftSource=agent）提交工作台候选正文。每次写入新的不可变文件 draft-vN.md，绝不覆盖旧版本、不写 05_drafts；首次提交前不调用模型，提交后立即做本地确定性硬检（只拦元文本、截断、占位符、格式损坏），之后即可由作者阅读验收；review/proofread 仅在作者要求时按需调用。只接受纯小说正文，最多 30000 字符；不要标题、Markdown 围栏或【写作说明】等元文本。',
       parameters: objectSchema({
         projectId: { type: 'string', description: '作品 ID。' },
         runId: { type: 'string', description: 'draftSource=agent 的工作台运行 ID。' },

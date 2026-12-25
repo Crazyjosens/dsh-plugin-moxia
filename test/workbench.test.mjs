@@ -219,13 +219,14 @@ test('single-model workbench runs write→review→revise→review→proofread�
     assert.equal(result.run.stage, 'draft_ready')
     assert.equal(result.run.currentDraftFile, 'draft-v1.md')
     assert.equal(result.text, draftText)
-    await assert.rejects(runWorkbenchRole(dir, pid, { runId, action: 'proofread', invoke }), error => error instanceof LibraryError && /quality-gate-required/.test(error.code))
+    assert.equal(result.run.hardCheck.passed, true, JSON.stringify(result.run.hardCheck))
+    assert.equal(result.run.hardCheck.draftFile, 'draft-v1.md')
+    assert.equal(acceptanceReadiness(result.run).ready, true, 'write + local hard check is enough for author acceptance')
     result = await runWorkbenchRole(dir, pid, { runId, action: 'review', invoke })
     assert.equal(result.run.stage, 'reviewed')
     assert.equal(result.review.valid, true)
     assert.equal(result.gate.verdict, 'revise')
     assert.ok(result.gate.mustFix.length > 0)
-    await assert.rejects(runWorkbenchRole(dir, pid, { runId, action: 'proofread', invoke }), error => error instanceof LibraryError && /quality-gate-required/.test(error.code))
     result = await runWorkbenchRole(dir, pid, { runId, action: 'revise', invoke })
     assert.equal(result.run.stage, 'revised')
     assert.equal(result.run.revisionRound, 1)
@@ -234,7 +235,8 @@ test('single-model workbench runs write→review→revise→review→proofread�
     assert.equal(result.diff.baseFile, 'draft-v1.md')
     assert.equal(result.diff.targetFile, 'draft-v2.md')
     assert.ok(result.diff.stats.preservedRatio > 0.8)
-    await assert.rejects(runWorkbenchRole(dir, pid, { runId, action: 'proofread', invoke }), error => error instanceof LibraryError && /quality-gate-required/.test(error.code))
+    assert.equal(result.run.hardCheck.passed, true)
+    assert.equal(result.run.hardCheck.draftFile, 'draft-v2.md')
     result = await runWorkbenchRole(dir, pid, { runId, action: 'review', invoke })
     assert.equal(result.gate.verdict, 'pass', JSON.stringify(result.gate))
     assert.equal(result.run.stage, 'reviewed')
@@ -255,6 +257,7 @@ test('single-model workbench runs write→review→revise→review→proofread�
     assert.equal(accepted.accepted.version, 'v1')
     assert.equal(accepted.run.acceptance.mode, 'normal')
     assert.equal(accepted.run.acceptance.gates.qualityGatePassed, true)
+    assert.equal(accepted.run.acceptance.gates.hardCheckPassed, true)
     assert.equal(accepted.run.acceptance.gates.proofreadCompleted, true)
     assert.equal(accepted.run.acceptance.skipReason, '')
     assert.match(accepted.run.acceptance.createdAt, /^\d{4}-\d{2}-\d{2}T/)
@@ -293,56 +296,123 @@ test('single-model workbench runs write→review→revise→review→proofread�
   })
 })
 
-test('author acceptance requires passing gate and proofread, or records an explicit override reason', async () => {
+test('author acceptance only requires the local hard check; proofreading is optional and an override needs a reason', async () => {
   await withTempDir(async dir => {
-    const { project, pid, chapter } = await setupProject(dir, { title: '验收门禁测试' })
+    const { project, pid, chapter, vol } = await setupProject(dir, { title: '验收门禁测试' })
     for (const id of ['aaaaaaaa-1111-4111-8111-111111111111', 'bbbbbbbb-2222-4222-8222-222222222222']) await addCard(dir, id)
     const draftText = goodDraft.replace('her curiosity grew.', '她的好奇心增长了一些。')
     const invoke = fakeInvoke(async request => {
       if (request.role === 'writer') return draftText
-      if (request.role === 'reviewer') return reviewerJson({ score: 5, issue: { severity: 'low', dimension: '节奏', quote: '门外忽然传来脚步声。', problem: '收尾已达标。', suggestion: '保持。' } })
-      if (request.role === 'proofreader') return draftText
       throw new Error('unexpected role ' + request.role)
     })
     const started = await startWorkbench(dir, pid, { chapter: chapter.id })
     const runId = started.run.id
     await runWorkbenchRole(dir, pid, { runId, action: 'write', invoke })
-    await runWorkbenchRole(dir, pid, { runId, action: 'review', invoke })
     let state = await getWorkbenchState(dir, pid, { chapterId: chapter.id })
-    assert.equal(state.run.gate.verdict, 'pass')
-    assert.equal(state.run.acceptanceReadiness.ready, false)
-    assert.equal(state.run.acceptanceReadiness.qualityGatePassed, true)
+    assert.equal(state.run.hardCheck.passed, true, JSON.stringify(state.run.hardCheck))
+    assert.equal(state.run.acceptanceReadiness.ready, true)
+    assert.equal(state.run.acceptanceReadiness.hardCheckPassed, true)
+    assert.equal(state.run.acceptanceReadiness.qualityGatePassed, false)
     assert.equal(state.run.acceptanceReadiness.proofreadCompleted, false)
+    assert.equal(state.run.modelCallCount, 1, 'draft creation must not auto-queue review or proofread model calls')
 
-    // A passing gate alone is not acceptance-ready: proofreading is still missing.
-    await assert.rejects(acceptWorkbench(dir, pid, { runId, finalText: draftText, confirmed: true }), error => error instanceof LibraryError && /author-gate-required/.test(error.code) && /尚未完成校对/.test(error.message))
-    // "Skipping" without a written reason is never recorded as a valid override.
-    await assert.rejects(acceptWorkbench(dir, pid, { runId, finalText: draftText, confirmed: true, skipGate: true, skipReason: '   ' }), error => error instanceof LibraryError && /skip-reason-required/.test(error.code))
-    let outline = await getOutline(dir, pid)
-    assert.notEqual(outline.chapters[0].status, '已定稿')
-    assert.ok((await readStoreSnapshot(dir)).library.cards.every(card => card.useCount === 0))
-
-    const accepted = await acceptWorkbench(dir, pid, {
-      runId, finalText: draftText, confirmed: true, skipGate: true, skipReason: '作者急着内部试读，自愿跳过校对环节',
-    })
+    // A hard-check-passing draft is accepted without review, scoring or proofreading.
+    const accepted = await acceptWorkbench(dir, pid, { runId, finalText: draftText, confirmed: true })
     assert.equal(accepted.accepted.status, '已定稿')
-    assert.equal(accepted.accepted.acceptance.mode, 'author-override')
-    assert.equal(accepted.run.acceptance.mode, 'author-override')
-    assert.deepEqual(accepted.run.acceptance.skippedGates, ['proofread'])
-    assert.equal(accepted.run.acceptance.skipReason, '作者急着内部试读，自愿跳过校对环节')
-    assert.equal(accepted.run.acceptance.gates.qualityGatePassed, true)
+    assert.equal(accepted.run.acceptance.mode, 'normal')
+    assert.equal(accepted.run.acceptance.gates.hardCheckPassed, true)
     assert.equal(accepted.run.acceptance.gates.proofreadCompleted, false)
+    assert.equal(accepted.run.acceptance.skipReason, '')
+    let outline = await getOutline(dir, pid)
+    assert.equal(outline.chapters[0].acceptance_mode, 'normal')
+    assert.equal(outline.chapters[0].skipped_gates, '')
+    assert.equal(accepted.usage.recorded.length, 2)
+
+    // Deterministic hard failures (truncation here) still block; only an
+    // explicit author override with a written reason can pass.
+    const ch2 = await saveChapterPlan(dir, pid, { title: '被截断的一章', volume: vol.id, planned_words: 80, goal: '测试硬检', pov: '林晚' }).then(r => r.chapter)
+    const truncated = `${draftText}\n\n她推开门，门外站着一个`
+    const badInvoke = fakeInvoke(async request => {
+      if (request.role === 'writer') return truncated
+      throw new Error('unexpected role ' + request.role)
+    })
+    const started2 = await startWorkbench(dir, pid, { chapter: ch2.id })
+    const runId2 = started2.run.id
+    await runWorkbenchRole(dir, pid, { runId: runId2, action: 'write', invoke: badInvoke })
+    state = await getWorkbenchState(dir, pid, { chapterId: ch2.id })
+    assert.equal(state.run.hardCheck.passed, false, JSON.stringify(state.run.hardCheck))
+    assert.ok(state.run.hardCheck.findings.some(item => item.ruleId === 'truncated-ending'))
+    assert.equal(state.run.acceptanceReadiness.ready, false)
+    assert.ok(state.run.acceptanceReadiness.blockers.some(item => item.code === 'hard_check'))
+    await assert.rejects(acceptWorkbench(dir, pid, { runId: runId2, finalText: truncated, confirmed: true }), error => error instanceof LibraryError && /author-gate-required/.test(error.code) && /硬检/.test(error.message))
+    await assert.rejects(acceptWorkbench(dir, pid, { runId: runId2, finalText: truncated, confirmed: true, skipGate: true, skipReason: '   ' }), error => error instanceof LibraryError && /skip-reason-required/.test(error.code))
     outline = await getOutline(dir, pid)
-    assert.equal(outline.chapters[0].acceptance_mode, 'author-override')
-    assert.equal(outline.chapters[0].skipped_gates, 'proofread')
-    assert.equal(outline.chapters[0].acceptance_reason, '作者急着内部试读，自愿跳过校对环节')
+    assert.notEqual(outline.chapters.find(item => item.id === ch2.id).status, '已定稿')
+    const accepted2 = await acceptWorkbench(dir, pid, {
+      runId: runId2, finalText: truncated, confirmed: true, skipGate: true, skipReason: '作者急着内部试读，自愿特批跳过硬检',
+    })
+    assert.equal(accepted2.accepted.status, '已定稿')
+    assert.equal(accepted2.run.acceptance.mode, 'author-override')
+    assert.deepEqual(accepted2.run.acceptance.skippedGates, ['hard_check'])
+    assert.equal(accepted2.run.acceptance.gates.hardCheckPassed, false)
+    assert.equal(accepted2.run.acceptance.skipReason, '作者急着内部试读，自愿特批跳过硬检')
+    outline = await getOutline(dir, pid)
+    const row2 = outline.chapters.find(item => item.id === ch2.id)
+    assert.equal(row2.acceptance_mode, 'author-override')
+    assert.equal(row2.skipped_gates, 'hard_check')
+    assert.equal(row2.acceptance_reason, '作者急着内部试读，自愿特批跳过硬检')
     const progressRaw = await readFile(join(dir, project.directory, '04_state', 'chapter_progress.csv'), 'utf8')
     assert.match(progressRaw, /author-override/)
-    assert.match(progressRaw, /作者急着内部试读，自愿跳过校对环节/)
-    assert.equal(accepted.usage.recorded.length, 2)
-    state = await getWorkbenchState(dir, pid, { chapterId: chapter.id })
-    assert.equal(state.run.stage, 'accepted')
-    assert.equal(state.run.acceptance.skipReason, '作者急着内部试读，自愿跳过校对环节')
+    assert.match(progressRaw, /作者急着内部试读，自愿特批跳过硬检/)
+  })
+})
+
+test('author feedback drives local revision without a review, and proofread text becomes the acceptance target after its own hard check', async () => {
+  await withTempDir(async dir => {
+    const { pid, chapter } = await setupProject(dir, { title: '作者反馈修改测试' })
+    const draftText = goodDraft.replace('her curiosity grew.', '她的好奇心增长了一些。')
+    const proofreadText = draftText.replace('雨下了一夜。', '雨下了一夜。她把信折好，藏进袖中。').replace('门外忽然传来脚步声。', '门外忽然传来脚步声，门缝里透进一线灯光。')
+    const invoke = fakeInvoke(async request => {
+      if (request.role === 'writer' && !request.user.includes('修改稿')) return draftText
+      if (request.role === 'writer') {
+        assert.ok(request.user.includes('把藏信的动作写具体'), 'author feedback must reach the writer prompt')
+        assert.ok(request.user.includes('不要改动其他情节'))
+        return JSON.stringify({ patches: [{ find: '雨下了一夜。', replace: '雨下了一夜。她把信折好，藏进袖中。', reason: '按作者要求补出藏信动作，其余不动', issue: 1 }] })
+      }
+      if (request.role === 'proofreader') return proofreadText
+      throw new Error('unexpected role ' + request.role)
+    })
+    const started = await startWorkbench(dir, pid, { chapter: chapter.id })
+    const runId = started.run.id
+    await runWorkbenchRole(dir, pid, { runId, action: 'write', invoke })
+    // Without review guidance or author instructions, revision is refused.
+    await assert.rejects(runWorkbenchRole(dir, pid, { runId, action: 'revise', invoke }), error => error instanceof LibraryError && /review-required/.test(error.code))
+    const revised = await runWorkbenchRole(dir, pid, { runId, action: 'revise', instruction: '把藏信的动作写具体，不要改动其他情节', invoke })
+    assert.equal(revised.run.stage, 'revised')
+    assert.equal(revised.run.revisionRound, 1)
+    assert.equal(revised.run.currentDraftFile, 'draft-v2.md')
+    assert.equal(revised.run.gate, null)
+    assert.equal(revised.run.hardCheck.passed, true)
+    assert.equal(revised.run.hardCheck.draftFile, 'draft-v2.md')
+    assert.ok(revised.text.includes('藏进袖中'))
+    assert.ok(revised.diff.stats.preservedRatio > 0.8)
+    assert.ok(invoke.calls.filter(call => call.role === 'reviewer').length === 0, 'author-feedback revision needs no review model call')
+
+    const proofread = await runWorkbenchRole(dir, pid, { runId, action: 'proofread', invoke })
+    assert.equal(proofread.run.stage, 'proofread_ready')
+    assert.equal(proofread.run.proofreadFile, 'proofread.md')
+    assert.equal(proofread.run.hardCheck.textFile, 'proofread.md')
+    assert.equal(proofread.run.hardCheck.draftFile, 'draft-v2.md')
+    assert.equal(proofread.run.hardCheck.passed, true)
+    const state = await getWorkbenchState(dir, pid, { chapterId: chapter.id })
+    assert.equal(state.run.acceptanceReadiness.ready, true)
+    assert.equal(state.run.acceptanceReadiness.proofreadCompleted, true)
+    assert.ok(state.proofread.includes('门缝里透进一线灯光'))
+    const accepted = await acceptWorkbench(dir, pid, { runId, finalText: state.proofread, confirmed: true })
+    assert.equal(accepted.run.acceptance.mode, 'normal')
+    assert.equal(accepted.run.acceptance.gates.hardCheckPassed, true)
+    assert.equal(accepted.run.acceptance.gates.proofreadCompleted, true)
+    assert.equal(accepted.run.acceptance.proofreadFile, 'proofread.md')
   })
 })
 
@@ -562,7 +632,7 @@ test('memory proposals are rejected when based on a stale accepted version or a 
   })
 })
 
-test('workbench enforces two revision rounds, blocks invalid reviews and keeps planner as proposal only', async () => {
+test('workbench enforces two revision rounds, keeps invalid reviews advisory and keeps planner as proposal only', async () => {
   await withTempDir(async dir => {
     const { project, pid, chapter } = await setupProject(dir)
     let reviews = 0
@@ -591,7 +661,8 @@ test('workbench enforces two revision rounds, blocks invalid reviews and keeps p
     assert.equal(second.run.currentDraftFile, 'draft-v3.md')
     await runWorkbenchRole(dir, pid, { runId, action: 'review', invoke })
     await assert.rejects(runWorkbenchRole(dir, pid, { runId, action: 'revise', invoke }), error => error instanceof LibraryError && /revision-limit/.test(error.code))
-    // Invalid reviewer output cannot pass or proceed to proofreading.
+    // Invalid reviewer output is evidence only: it never blocks hard-check
+    // acceptance and proofreading may still be requested on demand.
     const start2 = await startWorkbench(dir, pid, { chapter: chapter.id })
     const badInvoke = fakeInvoke(request => request.role === 'writer' ? goodDraft : '这不是 JSON，只有评价。')
     await runWorkbenchRole(dir, pid, { runId: start2.run.id, action: 'write', invoke: badInvoke })
@@ -599,8 +670,11 @@ test('workbench enforces two revision rounds, blocks invalid reviews and keeps p
     assert.equal(invalid.review.valid, false)
     assert.equal(invalid.run.stage, 'review_invalid')
     assert.equal(invalid.gate.verdict, 'needs_author')
-    await assert.rejects(runWorkbenchRole(dir, pid, { runId: start2.run.id, action: 'proofread', invoke: badInvoke }), error => error instanceof LibraryError && /quality-gate-required/.test(error.code))
-    await assert.rejects(runWorkbenchRole(dir, pid, { runId: start2.run.id, action: 'revise', invoke: badInvoke }), error => error instanceof LibraryError && /revision-not-needed/.test(error.code))
+    assert.equal(acceptanceReadiness(invalid.run).ready, true, 'an invalid review JSON is not a deterministic text-damage failure')
+    const proofreadOnDemand = await runWorkbenchRole(dir, pid, { runId: start2.run.id, action: 'proofread', invoke: badInvoke })
+    assert.equal(proofreadOnDemand.run.stage, 'proofread_ready')
+    // Without author instructions, revision still needs usable review guidance.
+    await assert.rejects(runWorkbenchRole(dir, pid, { runId: start2.run.id, action: 'revise', invoke: badInvoke }), error => error instanceof LibraryError && /review-required/.test(error.code))
     // Planner writes a proposal only; canonical outline is untouched.
     const before = await readFile(join(dir, project.directory, '03_outline', 'book.md'), 'utf8')
     const planned = await runPlanner(dir, pid, { type: 'book', instructions: '给出第二卷规划建议', invoke: fakeInvoke(() => '# 全书规划建议\n\n## 分卷\n- 第二卷：临江谜案\n') })

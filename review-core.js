@@ -588,6 +588,36 @@ export function runHardRuleChecks({ text, chapterPlan = {}, memory = {}, styleGu
   return { checks, passed, total: applicable.length, score: applicable.length ? passed / applicable.length : 0, blockers: checks.filter(check => check.applicable !== false && check.pass === false && check.blocker), localDetection, dialogueBaseline: checkDialogueBaseline(text, styleProfile) }
 }
 
+/**
+ * P5: deterministic hard check used for author acceptance. Only objective
+ * text damage blocks acceptance: meta text, truncation, placeholders and
+ * format corruption. Style/tone signals stay advisory evidence.
+ */
+export function runDeterministicHardCheck(textValue, { detectorOptions = {} } = {}) {
+  const text = String(textValue ?? '').replace(/\r\n?/g, '\n')
+  const detection = detectAiTone(text, { ...detectorOptions, genre: detectorOptions.genre || '' })
+  // Include every deterministic hard_error rule, not only blocker/high:
+  // truncated endings, dangling paragraph punctuation, duplicate paragraphs
+  // and format residue are objective damage even at medium severity.
+  const findings = (detection.findings || []).filter(item => item.kind === 'hard_error' && item.severity !== 'low').map(item => ({
+    ruleId: item.ruleId || '',
+    title: item.title || '格式硬错误',
+    severity: item.severity || 'blocker',
+    count: Number(item.count) || 0,
+    message: item.message || '',
+    suggestion: item.suggestion || '',
+    locations: Array.isArray(item.locations) ? item.locations.slice(0, 3) : [],
+  }))
+  return {
+    passed: findings.length === 0,
+    findings,
+    advisoryCount: Math.max(0, (detection.findings || []).length - findings.length),
+    summary: findings.length === 0
+      ? `本地确定性硬检通过：未发现元文本、截断、占位符或格式损坏${(detection.findings || []).length ? `（另有 ${detection.findings.length} 条风格线索仅作参考）` : ''}。`
+      : `本地确定性硬检未通过：${findings.map(item => `${item.title}（${item.count || 1} 处）`).join('；')}`,
+  }
+}
+
 function normalize(rubric, items) {
   const values = items.map(key => rubric?.[key]?.score).filter(score => Number.isFinite(score))
   if (values.length !== items.length) return null
@@ -638,7 +668,7 @@ export function computeQualityGate({ text, review, chapterPlan = {}, memory = {}
     hard, structural, editorial, editorialScoreRaw: editorialScore, blockers, mustFix,
     localDetection: hard.localDetection,
     deepDiagnostics: review.deepDiagnostics || null,
-    note: pass ? '达到质量门阈值且无阻断/高严重度必改问题，可进入校对；仍需作者最终验收。本地风格线索不改变质量门结论。' : '未达到质量门：低于 0.75 或存在阻断/高严重度必改问题，应按问题等级采用最小修改后复核；达到模式允许的自动修改上限仍存在重大问题则交作者裁决。',
+    note: pass ? '审稿证据未见阻断/高严重度问题，仅供作者参考；验收不以此分数或阈值拦截。' : '审稿证据显示有需要关注的问题（未达参考阈值或存在阻断/高严重度问题）；是否修改由作者决定，验收只拦本地确定性硬错误。',
   }
 }
 
@@ -668,7 +698,7 @@ export function renderReviewMarkdown(review, gate) {
     for (const issue of review.preferenceIssues) lines.push(`- 引用：“${issue.quote}”｜问题：${issue.problem}｜依据：${issue.preference}`)
   }
   if (gate) {
-    lines.push('', '## 质量门', `- 判定：${gate.verdict}｜加权分：${gate.score === null ? '不可用' : gate.score}｜阈值：${gate.threshold}`, `- 硬规则 ${gate.hardScore ?? '—'}（权重 ${GATE_WEIGHTS.hard}）｜结构 ${gate.structuralScore ?? '—'}（权重 ${GATE_WEIGHTS.structural}）｜编辑 ${gate.editorialScore ?? '—'}（权重 ${GATE_WEIGHTS.editorial}）`)
+    lines.push('', '## 质量门（仅作审稿证据，不拦截验收）')
     for (const check of gate.hard.checks) lines.push(`- ${check.pass ? '通过' : '未通过'}｜${check.label}：${check.detail}`)
     if (gate.hard.dialogueBaseline?.applicable) lines.push(`- 对话字数占比核对（风格证据，不计入硬规则扣分）：${gate.hard.dialogueBaseline.detail}`)
     if (gate.localDetection?.findings?.length) {
