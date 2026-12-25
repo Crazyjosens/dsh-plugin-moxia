@@ -5507,7 +5507,13 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   const value = await callChecked('workbenchRole', { projectId, runId: run.id, action })
                   await loadWbFor(run.chapterId, run.id)
                   const specialistCount = Array.isArray(value.specialists) ? value.specialists.filter(item => item.valid !== false).length : 0
-                  setNotice(action === 'write' ? '写手已生成候选初稿（尚未保存为正式草稿）' : action === 'review' ? (value.gate && value.gate.verdict === 'pass' ? `审稿完成，质量门通过；仍需校对与作者验收。${specialistCount ? `本次按需追加 ${specialistCount} 项专项复核。` : ''}` : value.gate && value.gate.verdict === 'revise' ? `审稿完成，质量门要求修改；可生成本轮局部补丁（本模式最多 ${maxRounds} 轮）。${specialistCount ? `已按需追加 ${specialistCount} 项专项复核。` : ''}` : '审稿输出无效，质量门不能通过，请重审。') : action === 'revise' ? '局部修改稿已生成：未涉及问题的正文逐字保留，请查看差异并重新审稿。' : '校对完成，请作者审阅并确认验收。')
+                  const paused = value.paused === true || !!value.run?.paused
+                  if (paused) {
+                    const pause = value.pause || value.run?.paused || {}
+                    setNotice(`模型调用已暂停（${pause.reason || '等待作者处理'}）：${pause.message || '未获得可确认的模型回执，系统未自动重试。'}`)
+                  } else {
+                    setNotice(action === 'write' ? '写手已生成候选初稿（尚未保存为正式草稿）' : action === 'review' ? (value.gate && value.gate.verdict === 'pass' ? `审稿完成，质量门通过；仍需校对与作者验收。${specialistCount ? `本次按需追加 ${specialistCount} 项专项复核。` : ''}` : value.gate && value.gate.verdict === 'revise' ? `审稿完成，质量门要求修改；可生成本轮局部补丁（本模式最多 ${maxRounds} 轮）。${specialistCount ? `已按需追加 ${specialistCount} 项专项复核。` : ''}` : '审稿输出无效，质量门不能通过，请重审。') : action === 'revise' ? '局部修改稿已生成：未涉及问题的正文逐字保留，请查看差异并重新审稿。' : '校对完成，请作者审阅并确认验收。')
+                  }
                 } catch (err) { setError(errorText(err, '')); await refreshWbSilently(run.chapterId, run.id) } finally { setWbWaiting('') }
               }
               const parseWbMaxTokens = () => {

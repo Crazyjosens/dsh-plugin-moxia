@@ -12,6 +12,10 @@
 - P1-4 作者偏好失效审计（`style-core.js`）：新增 `forgetAuthorPreference` / `replaceAuthorPreference`，记录原因、作用域、时间、`invalidations`、`supersededBy` / `replaces` 等审计字段；原记录、证据与历史保留，已遗忘或被替换的条目不能重新启用、编辑、撤销或再次替换。`styleRuleAction` 支持 `forget` / `replace`，文风学习界面提供“遗忘”“用新结论替换”，替换前后不会同时生效。
 - 本地退化检测补强（参照 9.8k Star 的 zenstory-ai/oh-story `check-degeneration.js`，MIT，仅改写保守子集）：`detectAiTone` 新增 `placeholder-leak`、`model-refusal-leak`、`markdown-bold-residue`、`engineering-meta-leak` 四条规则。占位符与段首英文助手开场为 high 级硬错误，Markdown 粗体与旁白工程词为 medium（提示但不拦门禁）；旁白规则豁免成对对话引号内的内容，作者可用 `disabledRules` / `exceptions` 关闭或加白名单。来源与许可见 `THIRD_PARTY_NOTICES.md`。
 
+### 修复
+
+- 工作台角色调用因模型请求“已派发、结果未知”而暂停时，界面不再误报“写手已生成候选初稿”，改为显示暂停原因与未自动重试提示。
+
 ## [2.3.0] - 2026-12-25
 
 ### 新增
