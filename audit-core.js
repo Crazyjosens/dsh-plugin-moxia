@@ -76,7 +76,7 @@ export async function runChapterReview(workspace, projectRef, input = {}) {
   const summaries = (memory.chapterSummaries || []).slice(-2).map(row => `${row.chapter}：${row.summary}`).join('\n')
   const baseUser = buildReviewerUserPrompt({
     draft: draft.content, chapterPlan: chapter.plan || {}, preferences: prefs, memorySummary: summaries,
-    localDetection, mode: input.mode === 'refined' ? 'refined' : 'standard',
+    localDetection, mode: input.mode === 'refined' ? 'refined' : 'standard', genre: project.genre || '',
   })
   let user = baseUser
   let modelResult = null

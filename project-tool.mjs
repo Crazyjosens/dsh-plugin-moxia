@@ -15,10 +15,12 @@
  *   node project-tool.mjs proposals <workspace> <projectId>
  *   node project-tool.mjs skills <workspace>
  *   node project-tool.mjs techniques <workspace> [--query "..."]
+ *   node project-tool.mjs genre-examples <workspace> <projectId|genre> [--query "..."]
  */
 import { readFile } from 'node:fs/promises'
 import { LibraryError } from './core.js'
-import { listProjects } from './project-store.js'
+import { getProject, listProjects } from './project-store.js'
+import { formatGenreExamplesForWriting, getLivingVoiceChecklistText } from './genre-examples-core.js'
 import { getMemory, proposeChapterMemory } from './project-memory.js'
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
 import { listSkills } from './skill-store.js'
@@ -41,6 +43,20 @@ async function run() {
   if (command === 'list') return { ok: true, projects: await listProjects(workspace) }
   if (command === 'skills') return { ok: true, ...(await listSkills(workspace)) }
   if (command === 'techniques') return { ok: true, techniques: await listTechniques(workspace, { query: option(rest, '--query') }) }
+  if (command === 'genre-examples') {
+    const explicitGenre = option([projectRef, ...rest].filter(Boolean), '--genre')
+    const ref = explicitGenre ? '' : (projectRef || '')
+    const refRest = explicitGenre ? [projectRef, ...rest].filter(Boolean) : rest
+    let genre = explicitGenre || option(refRest, '--genre') || ref
+    try { if (ref) genre = (await getProject(workspace, ref)).genre || genre } catch {}
+    if (!genre) throw new LibraryError('usage', '用法：genre-examples <workspace> <projectId|题材> [--query "场景/情绪"]，或加 --genre "题材"。')
+    return {
+      ok: true, genre,
+      writingReference: formatGenreExamplesForWriting({ genre, contextText: option(refRest, '--query') }),
+      reviewChecklist: getLivingVoiceChecklistText(),
+      note: '正反例只学方法、不照搬句子；审稿清单为 advisory 参照，不作机械扣分。',
+    }
+  }
   if (!projectRef) throw new LibraryError('usage', '需要作品 ID 或目录名。')
   if (command === 'context') {
     const maxChars = Number(option(rest, '--max-chars'))

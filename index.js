@@ -102,7 +102,8 @@ import {
 import { deleteTechnique, listTechniques, saveTechnique } from './techniques-store.js'
 import { checkSkillConflicts, getSkillContent, listSkills, setProjectSkills } from './skill-store.js'
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
-import { acceptWorkbench, generateWorkbenchMemory, getWorkbenchState, resumeWorkbenchMemoryJobs, runPlanner, runWorkbenchRole, startWorkbench } from './workbench-core.js'
+import { acceptWorkbench, generateWorkbenchMemory, getWorkbenchState, resumeWorkbenchMemoryJobs, rollbackWorkbenchDraft, runPlanner, runWorkbenchRole, startWorkbench } from './workbench-core.js'
+import { formatGenreExamplesForWriting, getLivingVoiceChecklistText } from './genre-examples-core.js'
 import { createModelInvoker } from './model-bridge.js'
 import {
   getAuditStatus,
@@ -122,6 +123,7 @@ import {
   getDetectorSettings,
   getStyleProfile,
   listAuthorPreferences,
+  planPreferenceLifecycle,
   saveDetectorSettings,
   setAuthorPreferenceStatus,
   undoAuthorPreference,
@@ -898,6 +900,13 @@ export function apply(ctx) {
           autoMemory: request.autoMemory !== false, invoke: createModelInvoker(ctx, sessionId), signal,
         }),
       }))
+      if (endpoint === 'workbenchDraftRollback') return await serialize(async () => ({
+        ok: true,
+        value: await rollbackWorkbenchDraft(ws, projectId(), {
+          runId: text(request.runId, 100), targetFile: text(request.targetFile, 40),
+          reason: text(request.reason, 300), confirmed: request.confirmed === true,
+        }),
+      }))
       if (endpoint === 'workbenchGenerateMemory') return await serialize(async () => ({
         ok: true,
         value: await generateWorkbenchMemory(ws, projectId(), {
@@ -989,6 +998,15 @@ export function apply(ctx) {
       if (endpoint === 'styleDetectorGet') return { ok: true, value: await getDetectorSettings(ws, projectId()) }
       if (endpoint === 'styleDetectorSave') return await serialize(async () => ({ ok: true, value: { settings: await saveDetectorSettings(ws, projectId(), isRecord(request.settings) ? request.settings : request) } }))
       if (endpoint === 'styleEditLearn') return await serialize(async () => ({ ok: true, value: await analyzeAuthorEditPreferences(ws, projectId(), { runId: text(request.runId, 100) }) }))
+      if (endpoint === 'genreExamplesGet') return await serialize(async () => {
+        const project = await getProject(ws, projectId())
+        const genre = text(request.genre, 120) || project.genre || ''
+        return { ok: true, value: { genre, writingText: formatGenreExamplesForWriting({ genre, contextText: text(request.query, 1000) }), reviewChecklist: getLivingVoiceChecklistText() } }
+      })
+      if (endpoint === 'stylePreferenceLifecyclePlan') return await serialize(async () => {
+        const state = await listAuthorPreferences(ws, projectId())
+        return { ok: true, value: planPreferenceLifecycle([...state.project, ...state.global]) }
+      })
       if (endpoint === 'styleDriftCheck') return await serialize(async () => ({ ok: true, value: await checkStyleDrift(ws, projectId(), { chapter: text(request.chapter, 40), version: text(request.version, 20) }) }))
       if (endpoint === 'styleRuleAction') return await serialize(async () => {
         const id = text(request.id, 80)

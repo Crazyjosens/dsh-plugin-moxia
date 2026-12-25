@@ -41,6 +41,9 @@ import {
 import { detectAiTone } from './analytics-core.js'
 import { readStoreSnapshot, withStoreTransaction } from './transaction-store.js'
 import { getStyleProfile, listAuthorPreferences, voiceCompleteness } from './style-core.js'
+import {
+  assessPatchDiscipline, assessPlotInvariance, assessRevisionStopLoss, REVISION_PRIORITY_ORDER,
+} from './revision-discipline-core.js'
 
 /**
  * Three creation modes share the same gates and file-first workflow. Mode only
@@ -249,7 +252,14 @@ function buildWriterUserPrompt({ run, contextText, project, chapter, revision })
       '只输出一个合法 JSON 对象（不要 Markdown 代码围栏、不要额外解释），形状：',
       '{"patches":[{"find":"必须在当前候选正文中逐字且只出现一次的原文片段","replace":"替换后的文本，保留必要标点","reason":"对应哪条必改项及为何这样改","issue":1}],"notes":"可选：哪些建议未采纳及原因"}',
     'patches 数量尽量少（通常 1–6 条，最多 12 条）；find 不能是过短虚词；replace 可以为空字符串以删除。不要给出整章全文，不要输出未修改的段落。若某条审稿建议缺乏证据或会伤害角色/剧情，可不改并在 notes 说明原因。',
+      '',
+      '## 最小干预修订纪律（先守纪律再求分数）',
+      `裁决顺序：${REVISION_PRIORITY_ORDER}。禁止为了降低规则/检测分数改写锁定台词、人物动机、章纲落点或伏笔；冲突时保留作者侧表达并在 notes 说明。`,
+      '只修有证据支撑的片段，片段之外字符级不动（系统会做修改前后哈希比对验证）。短句级修改优先逐字保留片段首句与末句，等长改幅优先（±3% 以内）；整段压缩对话或删去冗长解释可按需调整篇幅，但仍须做到剧情不变。',
     )
+    if (revision.stopLoss?.stopLoss) {
+      lines.push(`## 止损提示（必须遵守）\n${revision.stopLoss.reason}`)
+    }
   } else {
     lines.push('## 本章目标与限制')
     lines.push(`- 本章目标：${run.goals || chapter?.plan?.goal || ''}`)
@@ -962,6 +972,8 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
   let reviewPrefsText = ''
   let reviewSummaries = ''
   let revisionContext = null
+  let revisionDiscipline = null
+  let revisionPlotInvariance = null
   if (action === 'write') {
     if (run.currentDraftFile) throw new LibraryError('draft-exists', '本次运行已有候选正文；请审稿/修改，或新建运行。')
     role = 'writer'; config = adaptiveConfig('writer', { plannedWords: run.plannedWords })
@@ -989,6 +1001,7 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
       draft, chapterPlan: reviewChapterPlan, preferences: reviewPrefsText, memorySummary: reviewSummaries,
       styleProfile: reviewStyleProfile, voiceProfiles: reviewVoiceProfiles, localDetection: reviewLocalDetection,
       mode, focus: revisionContext ? 'affected_only' : null, previousReview: revisionContext, revision: revisionContext,
+      genre: project.genre || '',
     })
   } else if (action === 'revise') {
     if (!run.currentDraftFile || !draft.trim()) throw new LibraryError('draft-required', '请先生成候选正文并审稿。')
@@ -1005,7 +1018,7 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
       .slice(0, 3)
     user = buildWriterUserPrompt({
       run, contextText, project: { title: run.projectTitle }, chapter: null,
-      revision: { draft, mustFix, advisory, round: nextRound, maxRounds },
+      revision: { draft, mustFix, advisory, round: nextRound, maxRounds, stopLoss: assessRevisionStopLoss({ revisions: run.revisions || [], reviews: run.reviews || [] }) },
     })
   } else {
     if (!run.currentDraftFile || !draft.trim()) throw new LibraryError('draft-required', '没有可校对的正文。')
@@ -1127,6 +1140,8 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
         },
       })
       prepared = { modelResult: revised, text: revised.validated.applied.text, applied: revised.validated.applied, notes: revised.validated.notes }
+      revisionDiscipline = assessPatchDiscipline({ draft, applied: prepared.applied, mustFix: run.gate?.mustFix || [] })
+      revisionPlotInvariance = assessPlotInvariance(draft, prepared.text)
     } else {
       const plain = await invokeValidated(input.invoke, config, {
         role, user, signal: input.signal,
@@ -1164,19 +1179,23 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
             formatVersion: 1, round, fromDraftFile: run.currentDraftFile, toDraftFile: file,
             createdAt: now, patches: prepared.applied.patches, notes: prepared.notes || '',
             stats: prepared.applied.stats, diff: prepared.applied.diff, issues: promptIssues,
+            discipline: revisionDiscipline, plotInvariance: revisionPlotInvariance,
           }
           await session.write(`${dir}/${patchFile}`, JSON.stringify(patchRecord, null, 2) + '\n')
           current.revisions = [...(current.revisions || []), {
             round, fromDraftFile: run.currentDraftFile, toDraftFile: file, patchFile, createdAt: now,
             stats: prepared.applied.stats, notes: prepared.notes || '',
+            disciplineOk: revisionDiscipline?.ok !== false, advisoriesCount: revisionDiscipline?.advisories?.length || 0,
           }]
           current.revisionDiff = {
             baseFile: run.currentDraftFile, targetFile: file, createdAt: now,
             ...prepared.applied.diff, patches: prepared.applied.patches, stats: prepared.applied.stats,
+            discipline: revisionDiscipline, plotInvariance: revisionPlotInvariance,
           }
           current.pendingVerification = {
             round, issues: promptIssues, patches: prepared.applied.patches,
             fromDraftFile: run.currentDraftFile, toDraftFile: file,
+            plotInvariance: revisionPlotInvariance,
           }
           pushArtifact('patch', patchFile)
           patchSummary = current.revisionDiff
@@ -1789,3 +1808,51 @@ export async function acceptWorkbench(workspace, projectRef, input = {}) {
   }
   return { run: updated, accepted, usage, memory: memoryResult }
 }
+
+/**
+ * Author-initiated rollback of a non-accepted workbench candidate draft.
+ * Writes a NEW immutable draft-vN.md copied from an earlier candidate version;
+ * never overwrites prior versions, never touches accepted canon drafts, and
+ * does not consume a model revision round.
+ */
+export async function rollbackWorkbenchDraft(workspace, projectRef, input = {}) {
+  if (input.confirmed !== true) throw new LibraryError('confirmation-required', '回滚工作台候选稿需要作者明确确认（confirmed: true）。')
+  const runId = typeof input.runId === 'string' ? input.runId.trim() : ''
+  const dir = runDirectory(runId)
+  const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 300) : ''
+  return withProjectTransaction(workspace, projectRef, async session => {
+    const current = parseJson((await session.read(`${dir}/run.json`)) || '', null)
+    if (!isRecord(current) || current.id !== runId) throw new LibraryError('run-not-found', '工作台运行记录不存在。')
+    if (current.stage === 'accepted') throw new LibraryError('run-accepted', '本次运行已由作者验收定稿，不能用工作台回滚覆盖正典；请走正式草稿版本流程。')
+    const fromDraftFile = current.currentDraftFile || ''
+    let targetFile = typeof input.targetFile === 'string' ? input.targetFile.trim() : ''
+    if (!targetFile) {
+      const prior = [...(current.revisions || [])].reverse().find(item => item.toDraftFile === fromDraftFile)
+      targetFile = prior?.fromDraftFile || (current.revisions || [])[0]?.fromDraftFile || 'draft-v1.md'
+    }
+    if (!/^draft-v\d+\.md$/.test(targetFile) || targetFile === fromDraftFile) throw new LibraryError('invalid-rollback-target', '回滚目标必须是与当前稿不同的既有候选稿文件（draft-vN.md）。')
+    const targetRaw = await session.read(`${dir}/${targetFile}`)
+    if (targetRaw === null) throw new LibraryError('draft-not-found', `找不到回滚目标草稿：${targetFile}`)
+    const now = new Date().toISOString()
+    let maxVersion = 0
+    for (const item of current.artifacts || []) {
+      const match = /^draft-v(\d+)\.md$/.exec(item?.file || '')
+      if (match) maxVersion = Math.max(maxVersion, Number(match[1]))
+    }
+    const file = `draft-v${Math.max(maxVersion, Number(fromDraftFile.match(/\d+/)?.[0] || 0)) + 1}.md`
+    const body = targetRaw.replace(/\r\n?/g, '\n').replace(/\n+$/u, '')
+    await session.write(`${dir}/${file}`, `${body}\n`)
+    current.artifacts = [...(current.artifacts || []), { type: 'draft', file, at: now }]
+    current.lastRollback = { fromDraftFile, targetFile, toDraftFile: file, at: now, reason }
+    current.currentDraftFile = file
+    current.stage = 'revised'
+    current.latestReviewFile = ''
+    current.reviewDraftFile = ''
+    current.proofreadFile = ''
+    current.gate = null
+    current.pendingVerification = null
+    await session.write(`${dir}/run.json`, JSON.stringify(current, null, 2) + '\n')
+    return { run: current, file, text: body, rolledBackTo: targetFile, note: '已生成新的候选版本文件回滚；历史草稿未覆盖，未触碰正典。' }
+  }, { kind: 'workbench-rollback', purpose: 'author rollback of candidate draft to an earlier workbench version' })
+}
+

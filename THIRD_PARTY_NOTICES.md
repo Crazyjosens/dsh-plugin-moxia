@@ -127,5 +127,6 @@ SOFTWARE.
 - [Sepia](https://github.com/Nanako0129/sepia)：叙事结构、叙述与节奏、字词与句式三层诊断清单。
 - [Novel Style Skills](https://github.com/xianzl/novel-style-skills)：结构化文风档案、创作前检查与正文文风评价维度。
 - [DeAI](https://github.com/wei125775-lab/deai)：浅层润色与深层诊断分离、修改强度与误伤保护。
+- Human Writing Skill（human-writing skill，MIT License, Copyright (c) 2026 Human Writing Skill contributors）：P3-3「活人感」正向方法论概念启发（人物眼下要办的事、细节跟视角、对白在做事、设定碰到再讲、闲笔有来路等）。墨匣审稿清单措辞已全部自行改写，题材 ❌/✅ 对照句全部原创自建，未复制其文本或第三方规则文件。
 
 详细固定提交、许可证核对与风险记录见 `docs/upstream-research-round4.md`。

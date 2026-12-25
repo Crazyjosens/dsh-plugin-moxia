@@ -30,6 +30,13 @@ import {
 } from './project-store.js'
 import { acceptedVersionOf, getChapterDraft, getOutline } from './project-outline.js'
 import { runRenweiFingerprint } from './renwei-adapter.js'
+import {
+  sanitizePreferenceText, preferenceSceneFor, planCandidatePreferenceMerges,
+  planPreferenceLifecycle, applyPreferenceUsage,
+} from './preference-diff-core.js'
+
+export { planPreferenceLifecycle, applyPreferenceUsage } from './preference-diff-core.js'
+export { sanitizePreferenceText } from './preference-diff-core.js'
 
 export const STYLE_PROFILE_REL = '.novel/style/profile.json'
 export const STYLE_PREFERENCES_REL = '.novel/style/preferences.json'
@@ -1022,6 +1029,11 @@ function normalizeStoredPreference(item, fallbackScope, code = 'invalid-style-pr
     confirmedAt: typeof item.confirmedAt === 'string' ? item.confirmedAt : '',
     revision: Number.isFinite(item.revision) ? item.revision : 1,
     history: history.slice(-STYLE_LIMITS.maxPreferenceHistory),
+    scene: typeof item.scene === 'string' && item.scene.trim() !== '' ? item.scene.trim().slice(0, 60) : '通用场景',
+    useCount: Number.isFinite(Number(item.useCount)) && Number(item.useCount) >= 0 ? Math.floor(Number(item.useCount)) : 0,
+    unusedCycles: Number.isFinite(Number(item.unusedCycles)) && Number(item.unusedCycles) >= 0 ? Math.floor(Number(item.unusedCycles)) : 0,
+    conflictWith: Array.isArray(item.conflictWith) ? item.conflictWith.filter(id => typeof id === 'string').slice(0, 10) : [],
+    ...(item.permanent === true ? { permanent: true } : {}),
     ...(typeof item.originProjectId === 'string' && item.originProjectId !== '' ? { originProjectId: item.originProjectId } : {}),
   }
 }
@@ -1490,6 +1502,7 @@ function mergeCandidatesFromPairs(pairResults) {
         merged.set(key, {
           text: candidate.text,
           category: candidate.category,
+          scene: preferenceSceneFor(candidate.category, candidate.editType, ''),
           confidence: candidate.confidence,
           strength: candidate.strength,
           evidence: [...candidate.evidence],
@@ -1512,6 +1525,10 @@ function noAuthorEditResult(reason, warnings = []) {
   return {
     candidates: [],
     added: 0,
+    merged: [],
+    mergedCount: 0,
+    conflicts: [],
+    injectionDropped: [],
     reason,
     evidenceSummary: { pairs: 0, editTypes: [], tooLarge: false, warnings: [...warnings] },
     warnings: [...warnings],
@@ -1682,49 +1699,66 @@ export async function analyzeAuthorEditPreferences(workspace, projectRef, input 
       warnings: [...new Set([...warnings, ...pairResults.flatMap(result => result.summary.warnings)])],
     }
   }
-  const merged = mergeCandidatesFromPairs(eligible)
+  const sceneOverride = typeof opts.scene === 'string' ? opts.scene : ''
+  const merged = mergeCandidatesFromPairs(eligible).map(candidate => ({
+    ...candidate,
+    scene: preferenceSceneFor(candidate.category, '', sceneOverride || candidate.scene),
+  }))
   return withProjectTransaction(workspace, projectRef, async (session, meta) => {
     const projectDoc = await readPreferencesFromSession(session)
-    const blocked = new Set(projectDoc.preferences.filter(preference => preference.status === 'pending' || preference.status === 'active').map(preference => preference.normalizedText))
+    const globalDoc = await readGlobalPreferencesDoc(workspace)
+    const plan = planCandidatePreferenceMerges(merged, projectDoc.preferences, globalDoc.preferences)
     const now = nowIso()
-    const newRecords = []
-    const duplicates = []
-    for (const candidate of merged) {
-      const normalizedText = normalizePreferenceText(candidate.text)
-      if (normalizedText === '') continue
-      if (blocked.has(normalizedText)) {
-        duplicates.push({ normalizedText, reason: 'existing-pending-or-active' })
-        continue
-      }
-      blocked.add(normalizedText)
-      newRecords.push({
-        id: `pref_${randomUUID().replace(/-/gu, '').slice(0, 16)}`,
-        text: candidate.text,
-        normalizedText,
-        category: candidate.category,
-        scope: 'project',
-        status: 'pending',
-        source: 'author-edit',
-        confidence: candidate.confidence,
-        evidence: candidate.evidence.slice(0, STYLE_LIMITS.maxEvidencePerPreference),
-        createdAt: now,
-        updatedAt: now,
-        confirmedAt: '',
-        revision: 1,
-        history: [],
-        originProjectId: meta.id,
+    const newRecords = plan.toAdd.map(candidate => ({
+      id: `pref_${randomUUID().replace(/-/gu, '').slice(0, 16)}`,
+      text: candidate.text,
+      normalizedText: normalizePreferenceText(candidate.text),
+      category: candidate.category,
+      scene: candidate.scene || preferenceSceneFor(candidate.category),
+      useCount: 0,
+      unusedCycles: 0,
+      conflictWith: Array.isArray(candidate.conflictWith) ? candidate.conflictWith : [],
+      scope: 'project',
+      status: 'pending',
+      source: 'author-edit',
+      confidence: candidate.confidence,
+      evidence: candidate.evidence.slice(0, STYLE_LIMITS.maxEvidencePerPreference),
+      createdAt: now,
+      updatedAt: now,
+      confirmedAt: '',
+      revision: 1,
+      history: [],
+      originProjectId: meta.id,
+    }))
+    const persistentMerges = plan.merges.filter(merge => merge.targetId)
+    const mergedIds = new Set()
+    let projectPrefs = projectDoc.preferences
+    for (const merge of persistentMerges) {
+      projectPrefs = projectPrefs.map(preference => {
+        if (preference.id !== merge.targetId) return preference
+        mergedIds.add(merge.targetId)
+        return applyPreferenceChange(preference, merge.changes, 'merge-candidate', now)
       })
     }
-    if (newRecords.length > 0) {
-      const preferences = [...projectDoc.preferences, ...newRecords]
+    if (newRecords.length > 0 || mergedIds.size > 0) {
+      const preferences = [...projectPrefs, ...newRecords]
       await session.write(STYLE_PREFERENCES_REL, `${JSON.stringify(preferencesDocObject(projectDoc, preferences, projectDoc.revision + 1, now), null, 2)}\n`)
     }
+    const mergedRecords = projectPrefs.filter(preference => mergedIds.has(preference.id))
+    const injectionNotes = []
+    if (plan.droppedInjection.length > 0) injectionNotes.push(`${plan.droppedInjection.length} 条候选含疑似指令注入或剥离后为空，已丢弃，未写入偏好文件。`)
+
+    if (plan.toAdd.some(item => item.strippedInjectionFlags?.length)) injectionNotes.push('部分候选中的指令性/外部链接文本已被自动剥离，仅保留纯写作偏好表述。')
     return {
       candidates: newRecords,
+      merged: mergedRecords,
       added: newRecords.length,
-      duplicates,
+      mergedCount: mergedRecords.length,
+      duplicates: plan.skips.map(skip => ({ normalizedText: skip.normalizedText, reason: skip.reason, existingId: skip.existingId })),
+      conflicts: plan.conflicts.map(conflict => ({ ...conflict, candidateId: newRecords[conflict.candidateIndex]?.id || '' })),
+      injectionDropped: plan.droppedInjection,
       evidenceSummary,
-      warnings: [...new Set([...warnings, ...pairResults.flatMap(result => result.summary.warnings).slice(0, 5)])],
+      warnings: [...new Set([...warnings, ...pairResults.flatMap(result => result.summary.warnings).slice(0, 5), ...injectionNotes])],
     }
   }, { kind: 'analyze-author-edit-preferences', purpose: 'analyze author edit preferences' })
 }
@@ -1778,7 +1812,10 @@ export async function confirmAuthorPreference(workspace, projectRef, input = {})
       return { preference: current, active: mergedActivePreferences(projectDoc.preferences, globalDoc.preferences), profile }
     }
     if (current.status === 'revoked') throw new LibraryError('preference-revoked', '已撤销的偏好不能直接确认；请先恢复状态，或重新提出候选。')
-    const nextText = editedText !== null ? editedText : current.text
+    const rawNextText = editedText !== null ? editedText : current.text
+    const sanitizedNext = sanitizePreferenceText(rawNextText)
+    if (!sanitizedNext.ok) throw new LibraryError('injection-rejected', '偏好内容为空或包含疑似指令注入文本，已拒绝启用。')
+    const nextText = sanitizedNext.text
     const nextNormalized = normalizePreferenceText(nextText)
     if (nextNormalized === '') throw new LibraryError('invalid-preference-text', '偏好内容不能为空。')
     const duplicate = [...projectDoc.preferences, ...globalDoc.preferences].some(preference => preference.id !== id && (preference.status === 'pending' || preference.status === 'active') && preference.normalizedText === nextNormalized)
@@ -1790,6 +1827,7 @@ export async function confirmAuthorPreference(workspace, projectRef, input = {})
       text: nextText,
       normalizedText: nextNormalized,
       scope: targetScope,
+      conflictWith: [],
       ...(editedCategory !== null && editedCategory !== '' ? { category: editedCategory } : {}),
     }, 'confirm', now)
     const originalProjectPrefs = projectDoc.preferences
@@ -1816,8 +1854,10 @@ export async function updateAuthorPreference(workspace, projectRef, input = {}) 
   if (id === '') throw new LibraryError('invalid-preference-id', '缺少偏好 ID。')
   const patch = {}
   if (opts.text !== undefined) {
-    const text = cleanPreferenceText(opts.text)
-    if (text === '') throw new LibraryError('invalid-preference-text', '偏好内容不能为空。')
+    if (cleanPreferenceText(opts.text) === '') throw new LibraryError('invalid-preference-text', '偏好内容不能为空。')
+    const sanitized = sanitizePreferenceText(opts.text)
+    const text = sanitized.ok ? cleanPreferenceText(sanitized.text) : ''
+    if (text === '') throw new LibraryError('injection-rejected', '偏好内容包含疑似指令注入文本，已拒绝保存。')
     patch.text = text
     patch.normalizedText = normalizePreferenceText(text)
     if (patch.normalizedText === '') throw new LibraryError('invalid-preference-text', '偏好内容不能为空。')

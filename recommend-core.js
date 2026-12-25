@@ -19,6 +19,7 @@ import { commitFileChangesLocked, recoverTransactionsLocked } from './transactio
 import { withWorkspaceLock } from './workspace-lock.js'
 import { readCachedProjectText } from './context-cache.js'
 import { getStyleProfile, listAuthorPreferences } from './style-core.js'
+import { formatGenreExamplesForWriting } from './genre-examples-core.js'
 
 function chapterNo(value) {
   const match = String(value ?? '').match(/\d+/)
@@ -404,6 +405,8 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
   if (volume) pushSection(sections, 3, `当前卷大纲：${volume.title}`, [volume.goal, volume.conflictEscalation, volume.turningPoints, volume.newForeshadowing, volume.emotionalCurve, volume.volumeEnd].filter(Boolean).join('\n'), `${project.directory}/03_outline/${volume.id}.md`)
   if (plan) pushSection(sections, 1, `本章详细章纲（${chapter.id} ${chapter.title}）`, CHAPTER_SECTION_DEFS.map(def => `### ${def.title}\n${plan[def.key] || '（未填写）'}`).join('\n\n'), `${project.directory}/03_outline/${chapter.id}.md`, true)
   else pushSection(sections, 2, '章节规划', '尚未创建章节大纲；当前为全书/卷级规划阶段。', `${project.directory}/03_outline/`)
+  const genreExamplesText = formatGenreExamplesForWriting({ genre: project.genre || '', contextText: `${input.query || ''}\n${planText}`, maxPairs: 3 })
+  if (genreExamplesText) pushSection(sections, 3, '题材正反例参照（同场景同情绪对照，学方法不照搬）', genreExamplesText, 'plugin:genre-examples.json')
 
   if (previous) {
     const summary = (memory.chapterSummaries || []).find(row => row.chapter === previous.id)

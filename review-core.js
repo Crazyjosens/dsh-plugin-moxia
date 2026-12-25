@@ -7,6 +7,7 @@
 import { LibraryError, isRecord } from './core.js'
 import { getSection, nonSpaceLength, parseMarkdownSections } from './project-format.js'
 import { detectAiTone } from './analytics-core.js'
+import { formatLivingVoiceReviewReference } from './genre-examples-core.js'
 
 export const RUBRIC_ITEMS = [
   { key: 'motivation', label: '人物动机', structural: true, description: '每个人的行为是否由欲望/恐惧驱动' },
@@ -97,7 +98,7 @@ function formatStyleContext(styleProfile, voiceProfiles = []) {
 export function buildReviewerUserPrompt({
   draft, chapterPlan = {}, preferences = '', memorySummary = '',
   styleProfile = null, voiceProfiles = [], localDetection = null, mode = 'standard',
-  focus = null, previousReview = null, revision = null,
+  focus = null, previousReview = null, revision = null, genre = '', genreReferenceText = '',
 }) {
   const modeLine = MODE_LINES[mode] || MODE_LINES.standard
   const diagnosticShape = Object.fromEntries(DEEP_DIAGNOSTIC_ITEMS.map(item => [item.key, { status: 'ok|watch|problem', evidence: '原文引用或具体观察', comment: '简短理由' }]))
@@ -113,6 +114,8 @@ export function buildReviewerUserPrompt({
       for (const patch of revision.patches.slice(0, 10)) focusLines.push(`- 原：“${String(patch.find || '').slice(0, 160)}” → 改：“${String(patch.replace || '').slice(0, 160)}”（${patch.reason || '按审稿意见局部修改'}）`)
     }
     focusLines.push('请逐条检查这些必改项是否已经解决，同时检查补丁是否引入新的事实矛盾、机械表达或人物声音变化。未被修改影响的部分沿用上一轮判断，不要重复挑新的审美毛病。')
+    focusLines.push('剧情不变对照：对照上方补丁与下方正文，确认情节事件、人物动机、伏笔与章末落点未被改动（只改表达）；若仅为降分而改写锁定台词、动机或伏笔，列为必改问题。')
+    if (revision?.plotInvariance) focusLines.push(`本地剧情不变启发式对照（仅作线索）：${revision.plotInvariance.detail || JSON.stringify(revision.plotInvariance)}`)
     focusLines.push('仍需返回完整 6 项 rubric（可沿用未受影响项的原分与证据），并额外输出 verifiedIssues 数组。')
   }
   return [
@@ -126,6 +129,8 @@ export function buildReviewerUserPrompt({
     '',
     '## 本地确定性检测证据（不调用模型，只作审稿线索；合法风格偏差请明确说明，不机械罚分）',
     formatLocalDetection(localDetection),
+    '',
+    genreReferenceText || formatLivingVoiceReviewReference({ genre: genre || chapterPlan.genre || '', contextText: `${chapterPlan.goal || ''} ${chapterPlan.plot || ''} ${chapterPlan.emotionalBeat || ''}` }),
     '',
     '## 作者创作偏好（必须检查）',
     preferences || '（未提供偏好文本；使用当前工作区默认规则）',
