@@ -810,6 +810,7 @@ export async function startWorkbench(workspace, projectRef, input = {}) {
     goals: input.goals || '',
     constraints: input.constraints || '',
     materialLimit: input.materialLimit || 2,
+    includePreviousDraft: input.includePreviousDraft === true,
     writeLog: true,
   })
   const recommendedIds = context.cards.map(card => card.cardId)
@@ -867,11 +868,23 @@ export async function startWorkbench(workspace, projectRef, input = {}) {
   return { run, context }
 }
 
+// Tracks model callIds currently running in this process so a DSH restart
+// cannot leave a run permanently blocked by an orphaned activeCall marker.
+const liveModelCallIds = new Set()
+
 async function markRunActive(workspace, projectRef, dir, runId, active) {
   const now = new Date().toISOString()
   return withProjectTransaction(workspace, projectRef, async session => {
     const current = parseJson((await session.read(`${dir}/run.json`)) || '', null)
     if (!isRecord(current) || current.id !== runId) throw new LibraryError('run-not-found', '工作台运行记录不存在。')
+    const existing = current.activeCall
+    const sameOwner = Boolean(active.ownerToken && existing?.ownerToken === active.ownerToken)
+    const ageMs = existing?.startedAt ? Math.max(0, Date.now() - Date.parse(existing.startedAt)) : 0
+    const stale = ageMs > 30 * 60 * 1000 || (Boolean(existing?.callId) && !liveModelCallIds.has(existing.callId) && ageMs > 60 * 1000)
+    if (existing && !sameOwner && !stale) {
+      throw new LibraryError('workbench-model-busy', `本工作台已有模型正在运行（${existing.label || existing.action || '模型调用'}），请等待其完成后再试。`)
+    }
+    liveModelCallIds.add(active.callId)
     current.activeCall = { ...active, callId: active.callId, startedAt: active.startedAt || now }
     current.lastError = null
     current.updatedAt = now
@@ -1002,9 +1015,13 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
   }
 
   let callId = ''
+  const ownerToken = randomUUID()
+  const ownedCallIds = []
   const beginCall = async (callAction, callRole, label) => {
-    callId = `call_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`
-    await markRunActive(workspace, projectRef, dir, runId, { callId, action: callAction, role: callRole, label, startedAt: new Date().toISOString() })
+    const nextCallId = `call_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`
+    await markRunActive(workspace, projectRef, dir, runId, { callId: nextCallId, ownerToken, action: callAction, role: callRole, label, startedAt: new Date().toISOString() })
+    callId = nextCallId
+    ownedCallIds.push(nextCallId)
   }
 
   try {
@@ -1199,6 +1216,8 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
       } catch {}
     }
     throw error
+  } finally {
+    for (const id of ownedCallIds) liveModelCallIds.delete(id)
   }
 }
 

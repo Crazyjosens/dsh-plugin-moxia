@@ -9,7 +9,7 @@
  *
  * Usage:
  *   node project-tool.mjs list <workspace>
- *   node project-tool.mjs context <workspace> <projectId> [--chapter ch_001] [--max-chars 12000] [--query "..."] [--json]
+ *   node project-tool.mjs context <workspace> <projectId> [--chapter ch_001] [--max-chars 36000] [--query "..."] [--json]
  *   node project-tool.mjs recommend <workspace> <projectId> [--chapter ch_001] [--limit 5] [--query "..."] [--emotion "..."] [--include-recent]
  *   node project-tool.mjs propose-memory <workspace> <projectId> <chapterId> --file <payload.json>
  *   node project-tool.mjs proposals <workspace> <projectId>
@@ -46,7 +46,7 @@ async function run() {
     const maxChars = Number(option(rest, '--max-chars'))
     const result = await assembleWritingContext(workspace, projectRef, {
       chapter: option(rest, '--chapter'),
-      maxChars: Number.isFinite(maxChars) && maxChars > 0 ? maxChars : 12000,
+      maxChars: Number.isFinite(maxChars) && maxChars > 0 ? maxChars : 36000,
       query: option(rest, '--query'),
       emotion: option(rest, '--emotion'),
       goals: option(rest, '--goals'),

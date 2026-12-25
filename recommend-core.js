@@ -295,7 +295,7 @@ function cloneContextSections(sections) {
  * included or truncated so a wrong suggestion can be traced to its sources.
  */
 export async function assembleWritingContext(workspace, projectRef, input = {}) {
-  const maxChars = Number.isFinite(Number(input.maxChars)) ? Math.max(2000, Math.min(60000, Math.round(Number(input.maxChars)))) : 12000
+  const maxChars = Number.isFinite(Number(input.maxChars)) ? Math.max(2000, Math.min(60000, Math.round(Number(input.maxChars)))) : 36000
   const project = await getProject(workspace, projectRef)
   const outline = await getOutline(workspace, projectRef)
   const memory = await getMemory(workspace, projectRef, { contextOnly: true })
@@ -343,7 +343,7 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
   if (!sharedBundle) {
     const sharedSections = []
     if (skills.defaultSkill) pushSection(sharedSections, 1, '默认创作偏好（novel-creation-preferences，始终生效）', skills.defaultSkill.content, `.dsh/skills/${skills.defaultSkill.directory}/SKILL.md`, true)
-    for (const skill of skills.specialSkills) pushSection(sharedSections, 8, `作品专项 Skill：${skill.title}（仅本作绑定）`, skill.content, `.dsh/skills/${skill.directory}/SKILL.md`)
+    for (const skill of skills.specialSkills) pushSection(sharedSections, 2, `作品专项 Skill：${skill.title}（仅本作绑定）`, skill.content, `.dsh/skills/${skill.directory}/SKILL.md`)
     pushSection(sharedSections, 1, '作品元数据与创作偏好', `书名：${project.title}\n题材：${project.genre || '未设置'}\n简介：${project.intro || '未填写'}\n创作偏好：${project.preferences || '未另行设置（沿用默认偏好）'}`, `${project.directory}/.novel/project.json`)
     pushSection(sharedSections, 3, '故事内核（00_premise.md）', project.documents.premise, `${project.directory}/00_premise.md`)
     pushSection(sharedSections, 1, '世界观硬性规则（不得擅自变更）', lockedWorldText, `${project.directory}/01_world.md`, true)
@@ -360,6 +360,8 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
   const sections = cloneContextSections(sharedBundle.sections)
 
   // Characters involved in this chapter plan / explicit list, or all if small.
+  // Sorted by chapter relevance; core voice/persona fields get their own high
+  // priority section per character so later characters are never half-cut.
   const planText = plan ? CHAPTER_SECTION_DEFS.map(def => plan[def.key] || '').join('\n') : ''
   const wantedNames = new Set((Array.isArray(input.characters) ? input.characters : []).map(String))
   const involved = characters.filter(character => {
@@ -367,13 +369,36 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     const name = parsed.title || character.id
     return wantedNames.has(character.id) || wantedNames.has(name) || planText.includes(name) || (characters.length <= 4)
   })
-  const states = memory.characterStates.filter(state => involved.some(character => character.id === state.character))
-  const charBlocks = []
-  for (const character of involved) {
-    const state = states.find(item => item.character === character.id)
-    charBlocks.push(`${character.content.trim()}${state ? `\n\n### 04_state 当前状态（权威账本）\n位置：${state['位置']}；状态：${state['状态']}；已知：${state['已知信息']}；未知：${state['未知信息']}；关系：${state['关系']}；持有物：${state['持有物']}；更新章节：${state['更新章节']}；原因：${state['更新原因']}` : ''}`)
+  const charRelevance = character => {
+    const parsed = parseMarkdownSections(character.content)
+    const name = parsed.title || character.id
+    if (wantedNames.has(character.id) || wantedNames.has(name)) return 0
+    const mentions = name && planText ? planText.split(name).length - 1 : 0
+    if (mentions > 0) return 1 / (1 + mentions)
+    if (plan && (plan.pov || '').includes(name)) return 0.5
+    return 2
   }
-  if (charBlocks.length > 0) pushSection(sections, 2, `本章涉及角色档案及当前状态（${involved.length} 人）`, charBlocks.join('\n\n---\n\n'), `${project.directory}/02_characters/, ${project.directory}/04_state/characters_state.md`)
+  const charOrder = new Map(characters.map((item, index) => [item.id, index]))
+  involved.sort((a, b) => (charRelevance(a) - charRelevance(b)) || ((charOrder.get(a.id) || 0) - (charOrder.get(b.id) || 0)))
+  const states = memory.characterStates.filter(state => involved.some(character => character.id === state.character))
+  const coreBlocks = []
+  const detailBlocks = []
+  const CORE_CHAR_TITLES = new Set([
+    '角色地位', '性别', '身份', '别名', '性格', '行为动机', '动机', '核心欲望',
+    '语言习惯', '常用词汇与句式倾向', '说话长短、语气与称呼', '绝不会做的事', '当前状态',
+  ])
+  for (const character of involved) {
+    const parsed = parseMarkdownSections(character.content)
+    const state = states.find(item => item.character === character.id)
+    const stateText = state ? `\n\n### 04_state 当前状态（权威账本）\n位置：${state['位置']}；状态：${state['状态']}；已知：${state['已知信息']}；未知：${state['未知信息']}；关系：${state['关系']}；持有物：${state['持有物']}；更新章节：${state['更新章节']}；原因：${state['更新原因']}` : ''
+    const coreParts = parsed.sections.filter(section => CORE_CHAR_TITLES.has(section.title) && section.content).map(section => `### ${section.title}\n${section.content}`)
+    const detailParts = parsed.sections.filter(section => !CORE_CHAR_TITLES.has(section.title) && section.content).map(section => `### ${section.title}\n${section.content}`)
+    const coreBody = coreParts.length > 0 ? coreParts.join('\n\n') : character.content.trim().slice(0, 1500)
+    coreBlocks.push(`# ${parsed.title || character.id}\n\n${coreBody}${stateText}`)
+    if (detailParts.length > 0) detailBlocks.push(`# ${parsed.title || character.id}（补充档案）\n\n${detailParts.join('\n\n')}`)
+  }
+  if (coreBlocks.length > 0) pushSection(sections, 2, `本章涉及角色核心档案及当前状态（${involved.length} 人，按本章相关度排序）`, coreBlocks.join('\n\n---\n\n'), `${project.directory}/02_characters/, ${project.directory}/04_state/characters_state.md`)
+  if (detailBlocks.length > 0) pushSection(sections, 5, '本章涉及角色补充细节（外貌、背景与关系等，预算宽裕时载入）', detailBlocks.join('\n\n---\n\n'), `${project.directory}/02_characters/`)
 
   const volume = chapter?.volume ? outline.volumes.find(item => item.id === chapter.volume) : null
   if (volume) pushSection(sections, 3, `当前卷大纲：${volume.title}`, [volume.goal, volume.conflictEscalation, volume.turningPoints, volume.newForeshadowing, volume.emotionalCurve, volume.volumeEnd].filter(Boolean).join('\n'), `${project.directory}/03_outline/${volume.id}.md`)
@@ -387,11 +412,23 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     if (previousAccepted) {
       try {
         const draft = await getChapterDraft(workspace, projectRef, previous.id, previousAccepted)
-        pushSection(sections, 1, `上一章定稿结尾 500 字（${previous.id} ${previousAccepted}）`, draft.content.slice(-500), `${project.directory}/05_drafts/${previous.id}/${previousAccepted}.md`)
+        pushSection(sections, 1, `上一章定稿结尾 2500 字（${previous.id} ${previousAccepted}）`, draft.content.slice(-2500), `${project.directory}/05_drafts/${previous.id}/${previousAccepted}.md`)
       } catch {}
     }
     if (!previousAccepted) {
-      pushSection(sections, 4, '上一章正文状态', `上一章 ${previous.id} 尚无作者验收的定稿版本；为避免把未经确认的草稿当成正典，本上下文不加载其最新草稿正文。`, `${project.directory}/04_state/chapter_progress.csv`)
+      let loadedDraft = false
+      if (input.includePreviousDraft === true && previous.current_version) {
+        try {
+          const draft = await getChapterDraft(workspace, projectRef, previous.id, previous.current_version)
+          if (draft.content.trim()) {
+            pushSection(sections, 2, `上一章未定稿草稿全文（${previous.id} ${draft.version}，仅供参考，不当正典）`, `> 注意：以下正文未经作者验收定稿，仅供本次连写语气与动作衔接参考，不属于正典；与已定稿内容、本章章纲或世界观规则冲突时，以后者为准。\n\n${draft.content}`, `${project.directory}/05_drafts/${previous.id}/${draft.version}.md`)
+            loadedDraft = true
+          }
+        } catch {}
+      }
+      pushSection(sections, 4, '上一章正文状态', loadedDraft
+        ? `上一章 ${previous.id} 尚无作者验收的定稿版本；作者本次已明确勾选载入未定稿草稿全文（仅供参考，不当正典）。`
+        : `上一章 ${previous.id} 尚无作者验收的定稿版本；为避免把未经确认的草稿当成正典，本上下文不加载其最新草稿正文。`, `${project.directory}/04_state/chapter_progress.csv`)
     } else if (previous.current_version && previous.current_version !== previousAccepted) {
       pushSection(sections, 4, '上一章版本说明', `上一章最新草稿为 ${previous.current_version}，但正式写作上下文只读取已验收版本 ${previousAccepted}；新草稿未被采用。`, `${project.directory}/04_state/chapter_progress.csv`)
     }

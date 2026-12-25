@@ -814,17 +814,17 @@ export function apply(ctx) {
       // -----------------------------------------------------------------
       // Round 2: file-first novel projects (owner UI RPC only)
       const projectId = () => text(request.projectId, 120)
-      if (endpoint === 'projectsList') return await serialize(async () => ({ ok: true, value: { projects: await listProjects(ws) } }))
-      if (endpoint === 'projectGet') return await serialize(async () => ({ ok: true, value: await getProject(ws, projectId()) }))
+      if (endpoint === 'projectsList') return { ok: true, value: { projects: await listProjects(ws) } }
+      if (endpoint === 'projectGet') return { ok: true, value: await getProject(ws, projectId()) }
       if (endpoint === 'projectCreate') return await serialize(async () => ({ ok: true, value: await createProject(ws, request) }))
       if (endpoint === 'projectUpdate') return await serialize(async () => ({ ok: true, value: await updateProjectMeta(ws, projectId(), isRecord(request.patch) ? request.patch : {}) }))
-      if (endpoint === 'projectDocumentGet') return await serialize(async () => ({ ok: true, value: await getProjectDocument(ws, projectId(), text(request.key, 40)) }))
+      if (endpoint === 'projectDocumentGet') return { ok: true, value: await getProjectDocument(ws, projectId(), text(request.key, 40)) }
       if (endpoint === 'projectDocumentSave') return await serialize(async () => ({ ok: true, value: await saveProjectDocument(ws, projectId(), text(request.key, 40), request.content) }))
-      if (endpoint === 'charactersList') return await serialize(async () => ({ ok: true, value: await getCharacters(ws, projectId()) }))
+      if (endpoint === 'charactersList') return { ok: true, value: await getCharacters(ws, projectId()) }
       if (endpoint === 'characterSave') return await serialize(async () => ({ ok: true, value: { character: await saveCharacter(ws, projectId(), isRecord(request.character) ? request.character : {}) } }))
-      if (endpoint === 'worldGet') return await serialize(async () => ({ ok: true, value: await getWorld(ws, projectId()) }))
+      if (endpoint === 'worldGet') return { ok: true, value: await getWorld(ws, projectId()) }
       if (endpoint === 'worldSectionSave') return await serialize(async () => ({ ok: true, value: await saveWorldSection(ws, projectId(), isRecord(request.section) ? request.section : request) }))
-      if (endpoint === 'outlineGet') return await serialize(async () => ({ ok: true, value: await getOutline(ws, projectId()) }))
+      if (endpoint === 'outlineGet') return { ok: true, value: await getOutline(ws, projectId()) }
       if (endpoint === 'outlineBookSave') return await serialize(async () => ({ ok: true, value: await saveBookOutline(ws, projectId(), isRecord(request.sections) ? request.sections : {}) }))
       if (endpoint === 'volumeSave') return await serialize(async () => ({ ok: true, value: { volume: await saveVolume(ws, projectId(), isRecord(request.volume) ? request.volume : {}) } }))
       if (endpoint === 'chapterPlanSave') return await serialize(async () => ({ ok: true, value: await saveChapterPlan(ws, projectId(), isRecord(request.chapter) ? request.chapter : {}) }))
@@ -833,12 +833,12 @@ export function apply(ctx) {
       if (endpoint === 'sceneSave') return await serialize(async () => ({ ok: true, value: { scene: await saveScene(ws, projectId(), isRecord(request.scene) ? request.scene : {}) } }))
       if (endpoint === 'sceneDelete') return await serialize(async () => ({ ok: true, value: await deleteScene(ws, projectId(), text(request.id, 80)) }))
       if (endpoint === 'scenesReorder') return await serialize(async () => ({ ok: true, value: await reorderScenes(ws, projectId(), { chapter: request.chapter, ids: request.ids }) }))
-      if (endpoint === 'draftGet') return await serialize(async () => ({ ok: true, value: await getChapterDraft(ws, projectId(), text(request.chapter, 40), text(request.version, 20)) }))
+      if (endpoint === 'draftGet') return { ok: true, value: await getChapterDraft(ws, projectId(), text(request.chapter, 40), text(request.version, 20)) }
       if (endpoint === 'draftSave') return await serialize(async () => ({ ok: true, value: await saveChapterDraft(ws, projectId(), { chapter: request.chapter, content: request.content, status: request.status }) }))
       if (endpoint === 'draftRollback') return await serialize(async () => ({ ok: true, value: await rollbackChapterDraft(ws, projectId(), { chapter: request.chapter, version: request.version }) }))
-      if (endpoint === 'draftDiff') return await serialize(async () => ({ ok: true, value: await diffChapterDrafts(ws, projectId(), { chapter: request.chapter, a: request.a, b: request.b }) }))
+      if (endpoint === 'draftDiff') return { ok: true, value: await diffChapterDrafts(ws, projectId(), { chapter: request.chapter, a: request.a, b: request.b }) }
       if (endpoint === 'chapterFinalize') return await serialize(async () => ({ ok: true, value: await finalizeChapter(ws, projectId(), { chapter: request.chapter, version: request.version, confirmed: request.confirmed === true, skipGate: request.skipGate === true, skipReason: request.skipReason }) }))
-      if (endpoint === 'memoryGet') return await serialize(async () => ({ ok: true, value: await getMemory(ws, projectId()) }))
+      if (endpoint === 'memoryGet') return { ok: true, value: await getMemory(ws, projectId()) }
       if (endpoint === 'characterStateSave') return await serialize(async () => ({ ok: true, value: { state: await updateCharacterState(ws, projectId(), isRecord(request.state) ? request.state : request) } }))
       if (endpoint === 'timelineSave') return await serialize(async () => ({ ok: true, value: { event: await upsertTimelineEvent(ws, projectId(), isRecord(request.event) ? request.event : {}) } }))
       if (endpoint === 'timelineDelete') return await serialize(async () => ({ ok: true, value: await deleteTimelineEvent(ws, projectId(), text(request.id, 80)) }))
@@ -849,15 +849,15 @@ export function apply(ctx) {
       if (endpoint === 'memorySummarySave') return await serialize(async () => ({ ok: true, value: await saveMemorySummary(ws, projectId(), request) }))
       if (endpoint === 'memoryProposalApply') return await serialize(async () => ({ ok: true, value: await applyMemoryProposal(ws, projectId(), { proposalId: request.proposalId, confirmed: request.confirmed === true }) }))
       if (endpoint === 'memoryProposalReject') return await serialize(async () => ({ ok: true, value: await rejectMemoryProposal(ws, projectId(), request.proposalId) }))
-      if (endpoint === 'techniquesList') return await serialize(async () => ({ ok: true, value: { techniques: await listTechniques(ws, { query: request.query, scope: request.scope }) } }))
+      if (endpoint === 'techniquesList') return { ok: true, value: { techniques: await listTechniques(ws, { query: request.query, scope: request.scope }) } }
       if (endpoint === 'techniqueSave') return await serialize(async () => ({ ok: true, value: { technique: await saveTechnique(ws, isRecord(request.technique) ? request.technique : {}) } }))
       if (endpoint === 'techniqueDelete') return await serialize(async () => ({ ok: true, value: await deleteTechnique(ws, text(request.id, 80)) }))
-      if (endpoint === 'skillsList') return await serialize(async () => ({ ok: true, value: await listSkills(ws) }))
-      if (endpoint === 'skillGet') return await serialize(async () => ({ ok: true, value: await getSkillContent(ws, text(request.name, 80)) }))
+      if (endpoint === 'skillsList') return { ok: true, value: await listSkills(ws) }
+      if (endpoint === 'skillGet') return { ok: true, value: await getSkillContent(ws, text(request.name, 80)) }
       if (endpoint === 'projectSkillsSet') return await serialize(async () => ({ ok: true, value: await setProjectSkills(ws, projectId(), { skills: request.skills }) }))
-      if (endpoint === 'skillsCheck') return await serialize(async () => ({ ok: true, value: { conflicts: await checkSkillConflicts(ws, Array.isArray(request.names) ? request.names : []) } }))
-      if (endpoint === 'recommendCards') return await serialize(async () => ({ ok: true, value: await recommendCards(ws, projectId(), { chapter: request.chapter || '', query: request.query || '', emotion: request.emotion || '', limit: request.limit, cooldown: request.cooldown, includeRecent: request.includeRecent === true, allowOtherGenre: request.allowOtherGenre === true }) }))
-      if (endpoint === 'writingContext') return await serialize(async () => ({ ok: true, value: await assembleWritingContext(ws, projectId(), { chapter: request.chapter || '', maxChars: request.maxChars, query: request.query || '', emotion: request.emotion || '', goals: request.goals || '', constraints: request.constraints || '', characters: request.characters, materialLimit: request.materialLimit, writeLog: request.writeLog !== false }) }))
+      if (endpoint === 'skillsCheck') return { ok: true, value: { conflicts: await checkSkillConflicts(ws, Array.isArray(request.names) ? request.names : []) } }
+      if (endpoint === 'recommendCards') return { ok: true, value: await recommendCards(ws, projectId(), { chapter: request.chapter || '', query: request.query || '', emotion: request.emotion || '', limit: request.limit, cooldown: request.cooldown, includeRecent: request.includeRecent === true, allowOtherGenre: request.allowOtherGenre === true }) }
+      if (endpoint === 'writingContext') return { ok: true, value: await assembleWritingContext(ws, projectId(), { chapter: request.chapter || '', maxChars: request.maxChars, query: request.query || '', emotion: request.emotion || '', goals: request.goals || '', constraints: request.constraints || '', characters: request.characters, materialLimit: request.materialLimit, includePreviousDraft: request.includePreviousDraft === true, writeLog: request.writeLog !== false }) }
 
       // -----------------------------------------------------------------
       // Round 3: five-role workbench, review center and audit reports
@@ -867,29 +867,29 @@ export function apply(ctx) {
           chapter: request.chapter, goals: request.goals, constraints: request.constraints,
           maxChars: request.maxChars, query: request.query, emotion: request.emotion,
           materialLimit: request.materialLimit, usedCardIds: request.usedCardIds,
-          mode: request.mode,
+          mode: request.mode, includePreviousDraft: request.includePreviousDraft === true,
         }),
       }))
-      if (endpoint === 'workbenchGet') return await serialize(async () => {
+      if (endpoint === 'workbenchGet') {
         const value = await getWorkbenchState(ws, projectId(), { chapterId: request.chapterId || '', runId: request.runId || '' })
         // Resume persisted queued/interrupted candidate-memory jobs when the
         // workbench is opened. Starting is fire-and-forget: never blocks UI.
         try { resumeWorkbenchMemoryJobs(ws, projectId(), createModelInvoker(ctx, sessionId)).catch(() => {}) } catch {}
         return { ok: true, value }
-      })
-      if (endpoint === 'workbenchRole') return await serialize(async () => ({
+      }
+      if (endpoint === 'workbenchRole') return {
         ok: true,
         value: await runWorkbenchRole(ws, projectId(), {
           runId: request.runId, action: request.action, invoke: createModelInvoker(ctx, sessionId), signal,
         }),
-      }))
-      if (endpoint === 'workbenchPlanner') return await serialize(async () => ({
+      }
+      if (endpoint === 'workbenchPlanner') return {
         ok: true,
         value: await runPlanner(ws, projectId(), {
           type: request.type, instructions: request.instructions, chapterIds: request.chapterIds,
           invoke: createModelInvoker(ctx, sessionId), signal,
         }),
-      }))
+      }
       if (endpoint === 'workbenchAccept') return await serialize(async () => ({
         ok: true,
         value: await acceptWorkbench(ws, projectId(), {
@@ -904,37 +904,37 @@ export function apply(ctx) {
           runId: request.runId, invoke: createModelInvoker(ctx, sessionId), signal,
         }),
       }))
-      if (endpoint === 'reviewRun') return await serialize(async () => ({
+      if (endpoint === 'reviewRun') return {
         ok: true,
         value: await runChapterReview(ws, projectId(), { chapter: request.chapter, version: request.version || '', invoke: createModelInvoker(ctx, sessionId), signal }),
-      }))
-      if (endpoint === 'reviewReports') return await serialize(async () => ({ ok: true, value: { reports: await listReviewReports(ws, projectId()) } }))
-      if (endpoint === 'auditStatus') return await serialize(async () => ({ ok: true, value: await getAuditStatus(ws, projectId()) }))
-      if (endpoint === 'continuityAudit') return await serialize(async () => ({
+      }
+      if (endpoint === 'reviewReports') return { ok: true, value: { reports: await listReviewReports(ws, projectId()) } }
+      if (endpoint === 'auditStatus') return { ok: true, value: await getAuditStatus(ws, projectId()) }
+      if (endpoint === 'continuityAudit') return {
         ok: true,
         value: await runContinuityAudit(ws, projectId(), { upToChapter: request.upToChapter || '', invoke: createModelInvoker(ctx, sessionId), signal }),
-      }))
-      if (endpoint === 'volumeReconcile') return await serialize(async () => ({
+      }
+      if (endpoint === 'volumeReconcile') return {
         ok: true,
         value: await runVolumeReconciliation(ws, projectId(), { volumeId: request.volumeId || '', invoke: createModelInvoker(ctx, sessionId), signal }),
-      }))
-      if (endpoint === 'endingForeshadowCheck') return await serialize(async () => ({
+      }
+      if (endpoint === 'endingForeshadowCheck') return {
         ok: true,
         value: await runEndingForeshadowCheck(ws, projectId(), { withAi: request.withAi === true, invoke: createModelInvoker(ctx, sessionId), signal }),
-      }))
-      if (endpoint === 'dashboardGet') return await serialize(async () => {
+      }
+      if (endpoint === 'dashboardGet') {
         const project = await getProject(ws, projectId())
         const outline = await getOutline(ws, projectId())
         const memory = await getMemory(ws, projectId())
         const characters = await getCharacters(ws, projectId())
         return { ok: true, value: buildDashboard(project, outline, memory, characters.characters || [], { currentChapter: request.chapter || undefined }) }
-      })
-      if (endpoint === 'qualityAnalyze') return await serialize(async () => {
+      }
+      if (endpoint === 'qualityAnalyze') {
         const chapter = text(request.chapter, 40)
         if (!/^ch_\d+$/.test(chapter)) throw new LibraryError('invalid-chapter-id', '文本质量分析需要指定章节。')
         const draft = await getChapterDraft(ws, projectId(), chapter, text(request.version, 20))
         return { ok: true, value: { chapter, version: draft.version, words: draft.words, analysis: analyzeText(draft.content), generatedAt: new Date().toISOString(), method: 'script-metrics-only' } }
-      })
+      }
       if (endpoint === 'bookExport') return await serialize(async () => {
         const format = text(request.format, 20)
         if (!['txt', 'markdown', 'docx', 'epub'].includes(format)) throw new LibraryError('invalid-format', '导出格式必须是 txt / markdown / docx / epub。')
@@ -971,7 +971,7 @@ export function apply(ctx) {
       // -----------------------------------------------------------------
       // Round 4: style learning, author preferences and local drift evidence
       if (endpoint === 'styleCenterGet') return await serialize(async () => ({ ok: true, value: await buildStyleCenter(ws, projectId()) }))
-      if (endpoint === 'styleProfileGet') return await serialize(async () => ({ ok: true, value: { profile: await getStyleProfile(ws, projectId()) } }))
+      if (endpoint === 'styleProfileGet') return { ok: true, value: { profile: await getStyleProfile(ws, projectId()) } }
       if (endpoint === 'styleProfileGenerate') return await serialize(async () => ({
         ok: true,
         value: await generateStyleProfile(ws, projectId(), {
@@ -986,7 +986,7 @@ export function apply(ctx) {
         perspective: typeof request.perspective === 'string' ? request.perspective : '',
         notes: typeof request.notes === 'string' ? request.notes : '',
       }) }))
-      if (endpoint === 'styleDetectorGet') return await serialize(async () => ({ ok: true, value: await getDetectorSettings(ws, projectId()) }))
+      if (endpoint === 'styleDetectorGet') return { ok: true, value: await getDetectorSettings(ws, projectId()) }
       if (endpoint === 'styleDetectorSave') return await serialize(async () => ({ ok: true, value: { settings: await saveDetectorSettings(ws, projectId(), isRecord(request.settings) ? request.settings : request) } }))
       if (endpoint === 'styleEditLearn') return await serialize(async () => ({ ok: true, value: await analyzeAuthorEditPreferences(ws, projectId(), { runId: text(request.runId, 100) }) }))
       if (endpoint === 'styleDriftCheck') return await serialize(async () => ({ ok: true, value: await checkStyleDrift(ws, projectId(), { chapter: text(request.chapter, 40), version: text(request.version, 20) }) }))
