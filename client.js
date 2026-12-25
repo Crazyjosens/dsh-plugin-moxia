@@ -1567,60 +1567,6 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
       )
     }
 
-    function autoOpenCurrentSession(ctx, kind) {
-      let stopped = false
-      let timer = null
-      let unsubscribe = null
-      let attempts = 0
-      const cleanup = () => {
-        stopped = true
-        if (timer !== null) {
-          clearTimeout(timer)
-          timer = null
-        }
-        if (unsubscribe !== null) {
-          const stop = unsubscribe
-          unsubscribe = null
-          stop()
-        }
-      }
-      const attempt = () => {
-        if (stopped) return
-        const mounted = ctx.sidebarRight.mounted.getSnapshot()
-        if (mounted === undefined) {
-          if (unsubscribe === null) {
-            unsubscribe = ctx.sidebarRight.mounted.subscribe(() => {
-              attempts = 0
-              attempt()
-            })
-          }
-          return
-        }
-        const exists = ctx.sidebarRight.openTabs.getSnapshot().some(tab => tab.sessionId === mounted && tab.kind === kind)
-        if (exists) {
-          cleanup()
-          return
-        }
-        try {
-          ctx.sidebarRight.openTab(kind)
-          cleanup()
-        } catch (error) {
-          attempts += 1
-          if (attempts > 20) {
-            console.warn('[novel-materials] could not open the right-sidebar tab automatically:', error)
-            cleanup()
-            return
-          }
-          timer = setTimeout(() => {
-            timer = null
-            attempt()
-          }, 150)
-        }
-      }
-      attempt()
-      return cleanup
-    }
-
     function CardDetails({ card, t }) {
       const sourceRows = [
         [t('card.sourceTitle'), card.source.title],
@@ -6011,9 +5957,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               console.warn('[novel-materials] could not close the legacy studio tab:', error)
             }
           }
-          const stopAutoOpen = autoOpenCurrentSession(ctx, KIND)
           return () => {
-            stopAutoOpen()
             const openTabs = ctx.sidebarRight.openTabs.getSnapshot()
             for (const tab of openTabs) {
               if (tab.kind !== KIND) continue
