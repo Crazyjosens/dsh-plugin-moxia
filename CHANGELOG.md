@@ -2,6 +2,12 @@
 
 本项目的重要变更记录在此。版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 新增
+
+- 本地退化检测补强（参照 9.8k Star 的 zenstory-ai/oh-story `check-degeneration.js`，MIT，仅改写保守子集）：`detectAiTone` 新增 `placeholder-leak`、`model-refusal-leak`、`markdown-bold-residue`、`engineering-meta-leak` 四条规则。占位符与段首英文助手开场为 high 级硬错误，Markdown 粗体与旁白工程词为 medium（提示但不拦门禁）；旁白规则豁免成对对话引号内的内容，作者可用 `disabledRules` / `exceptions` 关闭或加白名单。来源与许可见 `THIRD_PARTY_NOTICES.md`。
+
 ## [2.3.0] - 2026-12-25
 
 ### 新增

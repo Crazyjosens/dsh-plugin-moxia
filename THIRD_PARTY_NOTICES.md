@@ -118,11 +118,40 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Oh Story（退化检测规则子集改写）
+
+- **固定来源**：<https://github.com/zenstory-ai/oh-story>，提交 `808b521c84823b7631ddad72049358ef2b0605ac`（main，2026-12-24）。
+- **参考文件**：`skills/story-deslop/scripts/check-degeneration.js`（MIT）。未整体打包该脚本；只把其中保守、低误报的规则子集改写进 `analytics-core.js` 的本地检测：占位符/省略标记泄漏、段首英文助手式开场或拒绝语、Markdown 粗体残留、旁白写作工程词泄漏。对话引号内的疑似词豁免；作者仍可用现有 `disabledRules` / `exceptions` 配置禁用规则或添加例外。与 `duplicate-paragraph` / `truncated-ending` 等已有规则不重复建设。
+- **许可证**：MIT，版权行 `Copyright (c) 2025-2026 oh-story-claudecode`。许可正文如下：
+
+```text
+MIT License
+
+Copyright (c) 2025-2026 oh-story-claudecode
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## 仅借鉴设计、未打包代码的开源项目
 
 以下项目均为 MIT 许可证；本轮只借鉴设计思想与交互/流程规则，没有复制其源码或规则数据到墨匣中，因此不改变运行时依赖与文件清单：
 
-- [Oh Story](https://github.com/zenstory-ai/oh-story)：本地规则问题分级、作者白名单、定点复查与退化检查思路。
 - [Oh Story DSH](https://github.com/zenstory-ai/oh-story-dsh)：DSH 原生会话/Skill 协作、子角色按需授权与运行态如实展示。
 - [Sepia](https://github.com/Nanako0129/sepia)：叙事结构、叙述与节奏、字词与句式三层诊断清单。
 - [Novel Style Skills](https://github.com/xianzl/novel-style-skills)：结构化文风档案、创作前检查与正文文风评价维度。

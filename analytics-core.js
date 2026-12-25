@@ -2015,6 +2015,28 @@ const TONE_GARBLED_PATTERNS = [
   /锟斤拷|烫烫烫|屯屯屯|ï¿½|(?:Ã.|â€.)/gu,
 ]
 
+// P3 degeneration checks adapted from zenstory-ai/oh-story
+// (skills/story-deslop/scripts/check-degeneration.js, MIT, fixed commit
+// 808b521c84823b7631ddad72049358ef2b0605ac). Only conservative, unambiguous
+// patterns are kept. Narration-only rules skip balanced dialogue spans so a
+// character may still talk about "TODO", "卷纲" or writing in-story.
+const TONE_DEGENERATION_PLACEHOLDER_PATTERNS = [
+  /[（(](?:(?:此处|以下|这里|下文|后续)\s*(?:省略|略去|略过|下略)|(?:省略|略去|略过|下略)|略(?=[）)]|[\s。，,、]))[^）)]{0,12}[）)]/gu,
+  /(?:TODO|FIXME|占位符|placeholder|此处待填|此处待补|待补充)/giu,
+]
+
+const TONE_DEGENERATION_REFUSAL_PATTERNS = [
+  /^(?:Sure|Certainly|Here(?:'|’)s|As an AI|I (?:cannot|can't|am unable|apologize))\b/gmu,
+]
+
+const TONE_DEGENERATION_MARKDOWN_PATTERNS = [
+  /\*\*[^*\n]{2,80}\*\*/gu,
+]
+
+const TONE_DEGENERATION_ENGINEERING_PATTERNS = [
+  /细纲|(?<!剧)情节点|卷纲|功能标签|目标情绪|字数目标|字数口径|章首钩子|章尾钩子|这章不能说破|本章禁止提前释放|排纲笔记|排纲底稿|节尾停在哪|结尾承接/gu,
+]
+
 const TONE_CLICHE_PHRASES = normalizeKeywordList([
   '眼中闪过一丝', '眼底闪过一丝', '眼中闪过一抹', '嘴角勾起一抹', '嘴角勾起一丝', '嘴角微微上扬', '嘴角扬起一抹',
   '露出一丝不易察觉', '不易察觉的', '倒吸一口凉气', '瞳孔骤缩', '瞳孔微缩', '心头一震', '身形一震', '猛地一震',
@@ -2216,6 +2238,12 @@ function findRegexToneHits(text, regexList, maxHits = 500) {
     regex.lastIndex = 0
   }
   return hits
+}
+
+function collectNarrationRegexToneHits(layout, regexList) {
+  const dialogue = collectDialogueSegments(layout)
+  return findRegexToneHits(layout.text, regexList)
+    .filter(hit => !dialogue.some(segment => hit.start >= segment.start && hit.start < segment.end))
 }
 
 /** Sort hits by position, preferring the longer match, and drop overlapping hits. */
@@ -2777,6 +2805,54 @@ const RULE_SPECS = [
     threshold: null,
     collect: collectTruncatedEnding,
     message: () => '正文最后一段没有以句末标点或闭合引号结束，疑似在句子中间被截断。',
+  },
+  {
+    id: 'placeholder-leak',
+    category: 'degeneration',
+    title: '占位符或省略标记泄漏',
+    kind: 'hard_error',
+    severity: 'high',
+    suggestion: '把“（此处省略）/TODO/待补充”等占位文字替换成真正的正文；若整段尚未写完，先补完再验收。',
+    threshold: null,
+    collect: layout => collectNarrationRegexToneHits(layout, TONE_DEGENERATION_PLACEHOLDER_PATTERNS),
+    reason: '正文旁白出现占位符或省略标记，不是完整成稿。',
+    message: count => `正文旁白出现 ${count} 处占位符或省略标记（如“（此处省略）”“TODO”“待补充”），属于未完成内容。`,
+  },
+  {
+    id: 'model-refusal-leak',
+    category: 'meta',
+    title: '模型拒绝语或英文开场残留',
+    kind: 'hard_error',
+    severity: 'high',
+    suggestion: '删除段首的“Sure, here is…”“As an AI…”等助手式开场或拒绝语；让章节直接从场景、动作或对白开始。',
+    threshold: null,
+    collect: layout => findRegexToneHits(layout.text, TONE_DEGENERATION_REFUSAL_PATTERNS),
+    reason: '段首命中英文助手式开场或拒绝语。',
+    message: count => `正文有 ${count} 处段首残留英文助手式开场或拒绝语（如“Sure...”“As an AI...”），不属于小说正文。`,
+  },
+  {
+    id: 'markdown-bold-residue',
+    category: 'format',
+    title: 'Markdown 粗体标记残留',
+    kind: 'hard_error',
+    severity: 'medium',
+    suggestion: '去掉正文里的成对星号（**…**），成稿应为纯文本；若这是作者有意保留的 Markdown 排式，可在检测设置中禁用本规则。',
+    threshold: null,
+    collect: layout => findRegexToneHits(layout.text, TONE_DEGENERATION_MARKDOWN_PATTERNS),
+    reason: '正文出现成对的 Markdown 粗体星号。',
+    message: count => `正文有 ${count} 处 Markdown 粗体标记（**…**）残留，疑似模型格式没有清理干净。`,
+  },
+  {
+    id: 'engineering-meta-leak',
+    category: 'degeneration',
+    title: '写作工程词泄漏到正文',
+    kind: 'hard_error',
+    severity: 'medium',
+    suggestion: '把“细纲/卷纲/章首钩子/字数目标”等写作流水线术语改成角色当下能感知的场景表达；若角色在故事内确实讨论创作，请把该词加入规则例外。',
+    threshold: null,
+    collect: layout => collectNarrationRegexToneHits(layout, TONE_DEGENERATION_ENGINEERING_PATTERNS),
+    reason: '正文旁白出现写作工程术语。',
+    message: count => `正文旁白出现 ${count} 处写作工程词（如“细纲”“卷纲”“字数目标”），疑似把提纲或任务信息漏进成稿。`,
   },
   {
     id: 'cliche-lexicon',
