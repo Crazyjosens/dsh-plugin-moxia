@@ -34,6 +34,26 @@
 - 不得加入下载盗版书籍、绕过版权保护或抓取未授权全文的功能。
 - 新增第三方代码或数据必须兼容 MIT 许可证，并在 `THIRD_PARTY_NOTICES.md` 中记录来源与许可证全文；不确定时请先开 issue 讨论。
 
+## 发版步骤（维护者）
+
+1. 更新 `package.json` 的 `version`，在 `CHANGELOG.md` 顶部补对应版本的变更记录，并同步更新 `README.md` 中受影响的功能与安装要求。
+2. 确认 CI 通过（Node 22 / 24；工作区全文检索使用内置 `node:sqlite`，需 Node.js 22.13+，旧版自动降级到 MiniSearch）。
+3. 提交并推送到 `main`：
+
+   ```bash
+   git add package.json CHANGELOG.md README.md
+   git commit -m "chore(release): vX.Y.Z"
+   git push origin main
+   ```
+
+4. 打 tag 并创建 GitHub Release（**push 不会自动创建 Release**）：
+
+   ```bash
+   gh release create vX.Y.Z --title "墨匣 vX.Y.Z" --notes-file <发布说明.md> --latest
+   ```
+
+   tag 应指向本次发版的 `main` 提交；发布说明可摘取 `CHANGELOG.md` 对应小节。
+
 ## 许可证
 
 提交贡献即表示你同意以 [MIT License](LICENSE) 授权你的贡献，并确认你有权作出该授权。无需签署额外的 CLA。
