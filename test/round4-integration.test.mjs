@@ -167,7 +167,9 @@ test('round 4 integration: author edit candidates stay pending until confirmed; 
     const ctxActive = await rpc('writingContext', { projectId: pid, chapter: chapter.id, maxChars: 12000, writeLog: false })
     assert.ok(ctxActive.text.includes(pending.text), 'active confirmed preference enters context')
 
-    await rpc('styleRuleAction', { projectId: pid, id: pending.id, scope: 'project', action: 'edit', text: '删去解释性套话，改用具体动作承载情绪。', category: '叙事' })
+    await assert.rejects(() => rpc('styleRuleAction', { projectId: pid, id: pending.id, scope: 'project', action: 'edit', confidence: 'extreme' }), /confidence|置信度/)
+    const promoted = await rpc('styleRuleAction', { projectId: pid, id: pending.id, scope: 'project', action: 'edit', text: '删去解释性套话，改用具体动作承载情绪。', category: '叙事', confidence: 'high' })
+    assert.equal(promoted.preference.confidence, 'high', 'styleRuleAction edit passes confidence through for lifecycle promotion')
     const ctxEdited = await rpc('writingContext', { projectId: pid, chapter: chapter.id, maxChars: 12000, writeLog: false })
     assert.ok(ctxEdited.text.includes('删去解释性套话，改用具体动作承载情绪。'))
     assert.equal(ctxEdited.text.includes(pending.text), false)

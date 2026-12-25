@@ -1095,6 +1095,7 @@ export function apply(ctx) {
           id, scope,
           ...(typeof request.text === 'string' ? { text: request.text } : {}),
           ...(typeof request.category === 'string' ? { category: request.category } : {}),
+          ...(typeof request.confidence === 'string' ? { confidence: request.confidence } : {}),
         })
         else if (['disable', 'enable', 'revoke'].includes(action)) {
           const status = action === 'disable' ? 'disabled' : action === 'enable' ? 'active' : 'revoked'
