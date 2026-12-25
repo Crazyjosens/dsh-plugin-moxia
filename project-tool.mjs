@@ -15,6 +15,7 @@
  *   node project-tool.mjs proposals <workspace> <projectId>
  *   node project-tool.mjs skills <workspace>
  *   node project-tool.mjs techniques <workspace> [--query "..."]
+ *   node project-tool.mjs search <workspace> --query "..." [--scope card,chapter,memory,skill] [--project <id|目录名>] [--limit 10] [--rebuild]
  */
 import { readFile } from 'node:fs/promises'
 import { LibraryError } from './core.js'
@@ -23,6 +24,7 @@ import { getMemory, proposeChapterMemory } from './project-memory.js'
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
 import { listSkills } from './skill-store.js'
 import { listTechniques } from './techniques-store.js'
+import { rebuildRetrievalIndex, retrievalIndexStats, searchWorkspace, syncRetrievalIndex } from './retrieval.js'
 
 function option(args, name) {
   const index = args.indexOf(name)
@@ -37,10 +39,28 @@ function flag(args, name) {
 
 async function run() {
   const [command, workspace, projectRef, ...rest] = process.argv.slice(2)
-  if (!command || !workspace) throw new LibraryError('usage', '需要命令与工作区路径。支持 list / context / recommend / propose-memory / proposals / skills / techniques。')
+  if (!command || !workspace) throw new LibraryError('usage', '需要命令与工作区路径。支持 list / context / recommend / propose-memory / proposals / skills / techniques / search。')
   if (command === 'list') return { ok: true, projects: await listProjects(workspace) }
   if (command === 'skills') return { ok: true, ...(await listSkills(workspace)) }
   if (command === 'techniques') return { ok: true, techniques: await listTechniques(workspace, { query: option(rest, '--query') }) }
+  if (command === 'search') {
+    const searchArgs = [projectRef, ...rest]
+    if (flag(searchArgs, '--rebuild')) {
+      const rebuilt = await rebuildRetrievalIndex(workspace)
+      if (!option(searchArgs, '--query')) return { ok: true, rebuilt, index: await retrievalIndexStats(workspace) }
+    } else if (flag(searchArgs, '--sync')) {
+      return { ok: true, sync: await syncRetrievalIndex(workspace), index: await retrievalIndexStats(workspace) }
+    }
+    const query = option(searchArgs, '--query')
+    if (!query) throw new LibraryError('usage', '用法：search <workspace> --query "关键词" [--scope card,chapter,memory,skill] [--project <id|目录名>] [--limit 10] [--rebuild]')
+    const limit = Number(option(searchArgs, '--limit'))
+    const result = await searchWorkspace(workspace, query, {
+      limit: Number.isFinite(limit) && limit > 0 ? limit : 10,
+      scopes: option(searchArgs, '--scope') ? option(searchArgs, '--scope').split(',').map(item => item.trim()).filter(Boolean) : [],
+      project: option(searchArgs, '--project'),
+    })
+    return { ok: true, ...result }
+  }
   if (!projectRef) throw new LibraryError('usage', '需要作品 ID 或目录名。')
   if (command === 'context') {
     const maxChars = Number(option(rest, '--max-chars'))
@@ -80,7 +100,7 @@ async function run() {
     const memory = await getMemory(workspace, projectRef)
     return { ok: true, pendingProposals: memory.pendingProposals, proposals: memory.proposals.map(item => ({ ...item, payload: undefined })) }
   }
-  throw new LibraryError('usage', '未知命令。支持 list / context / recommend / propose-memory / proposals / skills / techniques。')
+  throw new LibraryError('usage', '未知命令。支持 list / context / recommend / propose-memory / proposals / skills / techniques / search。')
 }
 
 run().then(result => {
