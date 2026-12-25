@@ -122,6 +122,7 @@ import {
   runChapterReview,
   runContinuityAudit,
   runEndingForeshadowCheck,
+  runStrictChapterCheck,
   runVolumeReconciliation,
 } from './audit-core.js'
 import { exportBook } from './export-core.js'
@@ -946,6 +947,13 @@ export function apply(ctx) {
       if (endpoint === 'reviewRun') return {
         ok: true,
         value: await runChapterReview(ws, projectId(), { chapter: request.chapter, version: request.version || '', invoke: createModelInvoker(ctx, sessionId), signal }),
+      }
+      if (endpoint === 'strictChapterCheck') return {
+        ok: true,
+        value: await runStrictChapterCheck(ws, projectId(), {
+          source: request.source, target: request.target, expected_version: request.expected_version,
+          invoke: createModelInvoker(ctx, sessionId), signal,
+        }),
       }
       if (endpoint === 'reviewReports') return { ok: true, value: { reports: await listReviewReports(ws, projectId()) } }
       if (endpoint === 'auditStatus') return { ok: true, value: await getAuditStatus(ws, projectId()) }

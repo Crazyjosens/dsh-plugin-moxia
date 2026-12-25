@@ -190,3 +190,48 @@ export function createModelInvoker(ctx, sessionId) {
     }
   }
 }
+
+/**
+ * Invoke a model and validate its structured output. Transport-level retries
+ * stay in createModelInvoker; this wrapper adds at most one corrective retry
+ * when the returned text does not satisfy the caller's structured contract.
+ * Invalid output is returned with valid=false and parsed diagnostics; callers
+ * must not treat it as an accepted suggestion.
+ */
+export async function invokeStructuredModel(invoke, request = {}, { parse, maxAttempts = 2 } = {}) {
+  if (typeof invoke !== 'function') throw new LibraryError('model-unavailable', '当前 DSH 没有可用的模型调用适配器。')
+  if (typeof parse !== 'function') throw new LibraryError('invalid-argument', '结构化输出校验器必须是函数。')
+  const baseUser = String(request.user || '')
+  const attempts = []
+  let currentRequest = { ...request }
+  let last = null
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const result = await invoke(currentRequest)
+    if (!isRecord(result) || typeof result.text !== 'string' || result.text.trim() === '') {
+      throw new LibraryError('model-empty-output', '模型未返回可用于结构化校验的文本。')
+    }
+    let parsed
+    try {
+      parsed = await parse(result.text)
+    } catch (error) {
+      parsed = { valid: false, errors: [errorMessage(error)] }
+    }
+    const valid = parsed?.valid === true
+    const errors = Array.isArray(parsed?.errors) ? parsed.errors.map(item => String(item)) : []
+    attempts.push({ attempt, valid, errors })
+    last = { ...result, parsed, valid, attempts: attempts.slice() }
+    if (valid) return last
+    if (attempt >= maxAttempts || currentRequest.signal?.aborted) return last
+    currentRequest = {
+      ...request,
+      user: [
+        baseUser,
+        '',
+        '## 系统校验反馈（上一次结构化输出未通过，最多再试一次）',
+        `校验错误：${errors.join('；') || '输出不符合约定结构。'}`,
+        '请只按约定 JSON 形状完整修正后重新输出；不要解释，不要 Markdown 代码围栏。',
+      ].join('\n'),
+    }
+  }
+  return last
+}
