@@ -821,6 +821,7 @@ test('round 4: minimal patches are exact/local, model budgets are role-specific,
   assert.equal(WRITING_MODES.standard.maxRevisionRounds, 2)
   assert.equal(WRITING_MODES.refined.maxRevisionRounds, 2)
   assert.ok(ROLE_CONFIGS.reviewer.maxTokens < ROLE_CONFIGS.writer.maxTokens)
+  assert.ok(ROLE_CONFIGS.reviewer.maxTokens >= 12000, '审稿需为隐藏推理与完整 JSON 报告留足输出预算')
   assert.ok(ROLE_CONFIGS.memory.maxTokens < ROLE_CONFIGS.memory.system.length + 12000)
   assert.notEqual(ROLE_CONFIGS.memory.reasoningEffort, 'high')
   assert.notEqual(ROLE_CONFIGS.reviewer.reasoningEffort, 'high')

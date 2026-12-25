@@ -5476,6 +5476,9 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
               const statusLabels = { context_ready: '上下文已准备，等待写手初稿', draft_ready: '有初稿，等待审稿', reviewed: '已审稿/质量门已判定', review_invalid: '审稿输出格式无效，需重审', revised: '已修改，需重新审稿', proofread_ready: '已校对，等待作者验收', accepted: '作者已验收' }
               const modeLabels = { fast: '快速模式', standard: '标准模式', refined: '精细模式' }
               const maxRounds = run?.maxRevisionRounds || (run?.mode === 'fast' ? 1 : 2)
+              const isAgentSource = run?.draftSource === 'agent'
+              const stageLabel = isAgentSource && run?.stage === 'context_ready' ? '等待 AI 供稿' : (statusLabels[run?.stage] || run?.stage || '')
+              const draftSourceLabel = isAgentSource ? 'AI 供稿' : '工作台写手'
               const wbRevisions = Array.isArray(run?.revisions) ? run.revisions : []
               const maxUndoRound = wbRevisions.reduce((max, item) => Math.max(max, Number(item.round) || 0), 0)
               const undoRoundValue = wbRevisions.some(item => Number(item.round) === Number(form.wbUndoRound)) ? Number(form.wbUndoRound) : maxUndoRound
@@ -5526,7 +5529,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 try {
                   const value = await callChecked('workbenchStart', { projectId, chapter: form.wbChapter, mode: form.wbMode || 'fast', goals: form.wbGoals || '', constraints: form.wbConstraints || '', maxTokens: parseWbMaxTokens(), includePreviousDraft: includePreviousDraft === true })
                   await loadWbFor(form.wbChapter, value.run.id)
-                  setNotice(`已组装本章上下文与推荐 1–2 张素材（${value.run.modeLabel || modeLabels[value.run.mode] || value.run.mode}，上下文 ${value.run.contextChars} 字符 / ${value.run.contextTokens ?? '—'} tokens，预算 ${value.run.contextBudget ?? '—'} ${value.run.contextBudgetUnit === 'tokens' ? 'tokens' : '字符'}），等待写手生成候选正文。`)
+                  setNotice(`已组装本章上下文与推荐 1–2 张素材（${value.run.modeLabel || modeLabels[value.run.mode] || value.run.mode}，上下文 ${value.run.contextChars} 字符 / ${value.run.contextTokens ?? '—'} tokens，预算 ${value.run.contextBudget ?? '—'} ${value.run.contextBudgetUnit === 'tokens' ? 'tokens' : '字符'}），${value.run.draftSource === 'agent' ? '等待 AI 供稿' : '等待写手生成候选正文'}。`)
                 } catch (err) { setError(errorText(err, '')) } finally { setBusy(false) }
               }
               const requestStartWbRun = () => {
@@ -5599,7 +5602,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                 h(ForecastPanel, { projectId, chapters: outline.chapters || [], defaultChapter: form.wbChapter || '', callChecked, setError, setNotice, externalBusy: wbBusy }),
                 run ? h('div', { style: { marginTop: '10px' } },
                   h('h3', { className: 'nml-section-title' }, `本次运行：${run.id}`),
-                  h('div', { className: 'nml-notice' }, `模式：${run.modeLabel || modeLabels[run.mode] || '快速模式'} · 阶段：${run.activeCall ? (run.activeCall.label || run.activeCall.action) : (statusLabels[run.stage] || run.stage)}${run.acceptedVersion ? ` · 验收版本 ${run.acceptedVersion}` : ''}${run.gate ? ` · 质量门 ${run.gate.verdict}（${run.gate.score ?? '—'}）` : ''}`),
+                  h('div', { className: 'nml-notice' }, `模式：${run.modeLabel || modeLabels[run.mode] || '快速模式'} · 草稿来源：${draftSourceLabel} · 阶段：${run.activeCall ? (run.activeCall.label || run.activeCall.action) : stageLabel}${run.acceptedVersion ? ` · 验收版本 ${run.acceptedVersion}` : ''}${run.gate ? ` · 质量门 ${run.gate.verdict}（${run.gate.score ?? '—'}）` : ''}`),
                   (run.activeCall || wbWaiting) ? h('div', { className: 'nml-notice', role: 'status', style: { borderColor: 'var(--nml-accent)', background: 'var(--nml-accent-soft)' } },
                     h('strong', null, `正在生成：${run.activeCall?.label || (wbWaiting === 'write' ? '写手初稿' : wbWaiting === 'review' ? '综合审稿' : wbWaiting === 'revise' ? '局部修改稿' : wbWaiting === 'proofread' ? '校对稿' : '模型调用')}（已用时 ${formatElapsed(run.activeCall?.startedAt ? Date.now() - Date.parse(run.activeCall.startedAt) : 0)}）`),
                     h('div', { className: 'nml-hint' }, '模型在后台运行期间可以自由切换会话、作品或右侧页签；每 1.4 秒自动刷新进度，写完后新稿会自动出现在下方。')
@@ -5648,7 +5651,7 @@ button.nml-badge:focus-visible{outline:2px solid var(--nml-accent);outline-offse
                   ) : null,
                   h('p', { className: 'nml-hint' }, `推荐素材 ${run.recommendedCardIds?.length || 0} 张${run.recommendedCards?.length ? '：' + run.recommendedCards.map(card => card.title).join('、') : ''}。正式使用记录只在作者验收后写入。`),
                   h('div', { className: 'nml-card-actions' },
-                    h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: wbBusy || !!run.currentDraftFile, onClick: () => runAction('write') }, wbWaiting === 'write' ? '写手中…' : '① 写手生成候选正文'),
+                    h('button', { type: 'button', className: 'nml-btn nml-btn-primary', disabled: wbBusy || !!run.currentDraftFile || isAgentSource, title: isAgentSource ? '本次运行使用 AI 供稿模式，请由当前 AI 通过 moxia_workbench_submit_draft 提交正文。' : '', onClick: () => runAction('write') }, wbWaiting === 'write' ? '写手中…' : isAgentSource ? '等待 AI 供稿' : '① 写手生成候选正文'),
                     h('button', { type: 'button', className: 'nml-btn', disabled: wbBusy || !run.currentDraftFile, onClick: () => runAction('review') }, wbWaiting === 'review' ? '审稿中…' : '② 综合审稿 + 本地检测 + 质量门'),
                     h('button', { type: 'button', className: 'nml-btn', disabled: wbBusy || !run.gate || run.gate.verdict !== 'revise' || (run.revisionRound || 0) >= maxRounds, onClick: () => runAction('revise') }, wbWaiting === 'revise' ? '局部修改中…' : `③ 局部修改补丁（最多 ${maxRounds} 轮）`),
                     h('button', { type: 'button', className: 'nml-btn', disabled: wbBusy || !run.gate || run.gate.verdict !== 'pass' || run.reviewDraftFile !== run.currentDraftFile, onClick: () => runAction('proofread') }, wbWaiting === 'proofread' ? '校对中…' : '④ 校对（不改风格句式）')

@@ -118,7 +118,8 @@ import {
 import { deleteTechnique, listTechniques, saveTechnique } from './techniques-store.js'
 import { checkSkillConflicts, getSkillContent, listSkills, setProjectSkills } from './skill-store.js'
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
-import { acceptWorkbench, generateWorkbenchMemory, getWorkbenchState, resumeWorkbenchBudget, resumeWorkbenchMemoryJobs, rollbackWorkbenchDraft, runPlanner, runWorkbenchRole, startWorkbench, undoWorkbenchRevision } from './workbench-core.js'
+import { acceptWorkbench, generateWorkbenchMemory, getWorkbenchState, resumeWorkbenchBudget, resumeWorkbenchMemoryJobs, rollbackWorkbenchDraft, runPlanner, runWorkbenchRole, startWorkbench, submitAgentDraft, undoWorkbenchRevision } from './workbench-core.js'
+import { registerMoxiaTools } from './moxia-tools.js'
 import { formatGenreExamplesForWriting, getLivingVoiceChecklistText } from './genre-examples-core.js'
 import { getUsageLedger, resolveBudgetRequest } from './usage-ledger.js'
 import { createModelInvoker } from './model-bridge.js'
@@ -155,7 +156,7 @@ import {
 } from './style-core.js'
 
 export const name = 'novel-materials'
-export const inject = ['connection', 'webServer', 'agents', 'workingDirectory', 'systemPrompt']
+export const inject = ['connection', 'webServer', 'agents', 'workingDirectory', 'systemPrompt', 'tools']
 
 const PACKAGE = 'dsh-plugin-moxia'
 // Package-unique RPC route: avoids colliding with any other plugin or an old
@@ -960,7 +961,7 @@ export function apply(ctx) {
           maxChars: request.maxChars, maxTokens: request.maxTokens, query: request.query, emotion: request.emotion,
           materialLimit: request.materialLimit, usedCardIds: request.usedCardIds,
           mode: request.mode, includePreviousDraft: request.includePreviousDraft === true,
-          budgetTokens: request.budgetTokens,
+          budgetTokens: request.budgetTokens, draftSource: request.draftSource,
         }),
       }))
       if (endpoint === 'workbenchGet') {
@@ -976,6 +977,10 @@ export function apply(ctx) {
           runId: request.runId, action: request.action, invoke: createModelInvoker(ctx, sessionId), signal,
         }),
       }
+      if (endpoint === 'workbenchSubmitDraft') return await serialize(async () => ({
+        ok: true,
+        value: await submitAgentDraft(ws, projectId(), { runId: request.runId, text: request.text }),
+      }))
       if (endpoint === 'workbenchUndoRevision') return await serialize(async () => ({
         ok: true,
         value: await undoWorkbenchRevision(ws, projectId(), {
@@ -1198,4 +1203,5 @@ export function apply(ctx) {
     interpolate: false,
     text: PROMPT,
   }), 'novel-materials: model reading note')
+  registerMoxiaTools(ctx, { resolveWorkspace, invokeFactory: createModelInvoker })
 }

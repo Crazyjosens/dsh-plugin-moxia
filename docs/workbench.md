@@ -2,6 +2,26 @@
 
 > 本文对应墨匣第四轮的“三模式 + 动态审稿 + 最小修改 + 异步候选记忆”。规则依据是工作区 `Chuangzuo.md`（尤其 §2.1）；字段、状态与错误码以插件源码及当前界面为准。旧版“默认三稿/重写全文”“验收时立即同步生成候选记忆”的描述已废止。
 
+## Agent 工具与草稿来源（AI 供稿模式）
+
+DSH Host 通过 `moxia-tools.js` 注册五个 Agent 工具，和右侧工作台共用 `workbench-core.js` 的同一批函数与 `.novel/workbench/wb_.../` 运行文件，不另建存储：
+
+| 工具 | 用途 |
+| --- | --- |
+| `moxia_list_projects` | 只读列出项目 `id / title / chapterCount / nextChapter?`，用于定位 `projectId` 与待写章节。 |
+| `moxia_workbench_start` | 组装上下文、推荐素材并创建运行；`draftSource` 默认 `workbench`，可显式设为 `agent`。不调用模型、不写正式草稿。 |
+| `moxia_workbench_step` | 执行 `write / review / revise / proofread` 之一，复用当前会话模型路由并透传 `exec.signal`；`draftSource=agent` 的运行会拒绝 `write`（`agent-draft-source`），且不调用模型。 |
+| `moxia_workbench_status` | 只读返回阶段、模式、草稿来源、活动调用、质量门摘要、当前候选稿路径、推荐素材与最近必改项；不回传整章正文。 |
+| `moxia_workbench_submit_draft` | AI 供稿模式（`draftSource=agent`）提交纯小说正文，写入新的不可变 `draft-vN.md`；最多 30000 字符。 |
+
+- **草稿来源**：`run.draftSource` 取 `workbench`（默认，工作台写手）或 `agent`（当前 AI 供稿）。`startWorkbench`、RPC `workbenchStart`、工具 `moxia_workbench_start` 均支持该字段；旧运行缺少该字段时按 `workbench` 处理。
+- **AI 供稿流程**：`moxia_workbench_start(draftSource:"agent")` → AI 用 `project-tool context` 读上下文后写正文 → `moxia_workbench_submit_draft` → `moxia_workbench_step(review)` → 需要时 `revise` 或再次提交修订稿 → `proofread` → 作者在界面验收。`review` 前 `modelCallCount` 保持 0，不再有写手调用。
+- **提交校验与版本**：正文 trim 后必须非空、最多 30000 字符；拒绝 Markdown 标题行、代码围栏、`【写作说明】`/`[写作说明]` 等明显元文本，以及 `detectAiTone` 的本地硬格式错误（元说明、截断、占位符、明显格式损坏等）。偏离 `plannedWords` 的 0.5–1.5 倍仅返回 warning，不阻止进入审稿与质量门。每次提交都选下一个未占用的 `draft-vN.md`，绝不覆盖已有候选；`run.currentDraftFile / revisionRound / stage / draftSubmittedAt / agentDraftHash` 与 `run.artifacts[]` 同步记录摘要与来源，不写 `05_drafts/`。
+- **预算语义**：`moxia_workbench_start.budgetTokens` 只控制本次上下文组装预算（默认 36000，范围 2000–60000），不调用 `setChapterBudget` 设置本章花费上限，避免上下文用量挤占首轮模型调用额度；本章花费上限仍由作者在界面单独管理。
+- **审后再提交**：在 `reviewed / review_invalid / revised / proofread_ready` 阶段再次提交，会清除旧审稿、质量门与校对结果，写入新版本，`revisionRound + 1` 且不超过该模式上限（`revision-limit`）；在 `draft_ready` 阶段再次提交则替换尚未审稿的候选且不增加修订轮次。
+- **界面与作者门禁**：运行头部显示“草稿来源：工作台写手 / AI 供稿”；`draftSource=agent` 时禁用“写手生成候选正文”并显示“等待 AI 供稿”，其余审稿/修改/校对/验收按钮保持原有门禁。RPC 同时提供 `workbenchSubmitDraft` 便于界面后续使用。工具不注册 `accept`、记忆应用、章纲/世界观/正典编辑操作；验收与记忆入库仍只能由作者完成。
+- **工具结果大小**：工具只返回精简状态和 `.novel/workbench/<runId>/...` 文件路径，正文、上下文与完整审稿报告通过文件工具或工作台界面读取。
+
 ## 三种创作模式（快速 / 标准 / 精细）
 
 工作台启动运行时以 `mode` 显式指定模式（`startWorkbench(workspace, projectRef, { mode })`，RPC `workbenchStart` 透传 `mode`）：
@@ -28,7 +48,7 @@
 入口：右侧边栏「墨匣 → 作品创作 → 创作工作台」。
 
 - 表单包含“章节”“创作模式（默认快速；不会因计划字数多自动升级）”“写作目标补充”“本章限制”；按钮“组装上下文 / 开始新运行”把所选模式传给 `workbenchStart`。
-- 运行头部显示：模式、当前阶段/正在调用的角色、模型调用次数、累计耗时、模型用时、修改轮次 `已用/上限`、上下文用量、上次失败原因（`run.lastError`）。
+- 运行头部显示：草稿来源（工作台写手 / AI 供稿）、模式、当前阶段/正在调用的角色、模型调用次数、累计耗时、模型用时、修改轮次 `已用/上限`、上下文用量、上次失败原因（`run.lastError`）。
 - 修改后显示“局部修改差异”（上一稿 → 当前稿、补丁条数、保留原文比例与逐行 diff）；审稿区可展开“审稿意见”“定向复核结果”“本地确定性检测线索”。
 - “⑤ 作者确认验收 / 定稿”见下文门禁；验收后的候选记忆状态与“生成 / 重新生成候选记忆”按钮见“验收后的异步候选记忆”。
 
@@ -43,20 +63,20 @@
 | 角色（`role`） | 默认 `maxTokens` | 推理 / 档位 | 温度 |
 | --- | ---: | --- | ---: |
 | 策划 `planner` | 8000 | 开 / medium | 0.4 |
-| 写手 `writer` | 6000–24000 自适应 | 关 | 0.85 |
-| 审稿 `reviewer` | 6500 | 开 / medium | 0.3 |
-| 校对 `proofreader` | 6000–24000 自适应 | 关 | 0.2 |
+| 写手 `writer` | 12000–24000 自适应 | 关 | 0.85 |
+| 审稿 `reviewer` | 12000 | 开 / medium | 0.3 |
+| 校对 `proofreader` | 12000–24000 自适应 | 关 | 0.2 |
 | 连续性审计 `continuity` | 5000 | 开 / medium | 0.2 |
 | 记忆整理 `memory` | 4000 | 开 / low | 0.2 |
 | 声线专项 `voiceReview` | 3500 | 开 / low | 0.25 |
 | 结构专项 `structureReview` | 4500 | 开 / medium | 0.3 |
 
-- **自适应输出预算**（`adaptiveConfig`）：写手 `max(6000, min(24000, ceil(max(计划字数, 当前稿字数×0.9)×1.7 + 1400)))`；校对 `max(6000, min(24000, ceil(当前稿字数×1.65 + 1200)))`。只为实际任务留足输出空间，不给每个小 JSON 调用套用超大预算。
+- **自适应输出预算**（`adaptiveConfig`）：写手 `max(12000, min(24000, ceil(max(计划字数, 当前稿字数×0.9)×1.7 + 1400) + 6000))`；校对 `max(12000, min(24000, ceil(当前稿字数×1.65 + 1200) + 6000))`。`+6000` 与 12000 下限是隐藏推理的预留：即使请求“关推理”，模型桥接也可能选用模型支持的最低推理档，其思考 token 同样计入 `maxTokens`（实测短稿校对在 6000 上限内未输出任何正文即被截断）。只为实际任务留足输出空间，不给每个小 JSON 调用套用超大预算。
 - **传输层有限重试**（`model-bridge.js`）：空输出或 `finish.kind === "max-tokens"`（截断）时，用同一路由、同一请求重试一次；截断或空输出不会作为稿件返回或保存。仍失败分别抛 `model-empty-output` / `model-call-failed`（含截断说明）。取消/中断不重试。
 - **派发前落账与人工核对**（`usage-ledger.js`）：真正调用流之前先写 `dispatched`，并继续保留预占；超时、中断、异常或服务商未返回可确认回执时转为 `dispatched_unknown` 并暂停为 `manual_recovery`。同一运行不会再自动派发未核对请求；作者在「用量与待核对请求」中通过 `usageResolve` 确认“未计费/失败”（释放预占）或“已计费”（按 `billedTokens` / 合法 `usage` 入账），请求行和审计字段保留。
 - **结构层有限重试**（`workbench-core.js`）：审稿 JSON、专项 JSON、记忆 JSON 或局部补丁契约校验失败时，带校验反馈最多再试一次（审稿由 `invokeReviewWithRetry`，其余由 `invokeValidated`）；仍非法则本次失败，不保存不合格工件。不存在无限重复生成。
 - **写手输出与元说明清洗**：写手提示词明确禁止输出标题、作者按、章节号、创作说明、提纲、总结，以及“本次使用小说 skill…”等元说明（工作台界面负责向作者说明所用 Skill）。保存前 `cleanOutput` 会剥离开头形如 `本次使用小说 skill：…` 的前导行（含其后可选的分隔线）及整篇代码围栏，只做这一可识别清洗，不做泛化删改。
-- **运行状态与审计**：`run.activeCall`（当前调用 `callId/action/role/label/startedAt`）、`run.modelCallCount`（累计调用次数）、`run.modelCalls`（保留最近 60 条：角色、路由、温度、推理档、`maxTokens`、`durationMs`、`usage`、`finish`、输入输出字符数、尝试记录及补丁/审稿重试等附加信息）、`run.lastError` 持久化在 `run.json`。`getWorkbenchState` 额外返回 `run.runtime = { mode, stage, activeCall, callCount, recordedCallCount, elapsedMs, modelDurationMs, lastError }` 供界面显示。
+- **运行状态与审计**：`run.draftSource`、`run.activeCall`（当前调用 `callId/action/role/label/startedAt`）、`run.modelCallCount`（累计调用次数）、`run.modelCalls`（保留最近 60 条：角色、路由、温度、推理档、`maxTokens`、`durationMs`、`usage`、`finish`、输入输出字符数、尝试记录及补丁/审稿重试等附加信息）、`run.lastError` 持久化在 `run.json`；AI 供稿另记录 `draftSubmittedAt` 与 `agentDraftHash`。`getWorkbenchState` 额外返回 `run.runtime = { mode, stage, activeCall, callCount, recordedCallCount, elapsedMs, modelDurationMs, lastError }` 供界面显示。
 
 ## 单模型五角色流程（第四轮）
 
@@ -67,7 +87,7 @@
    - 文风学习：`文风学习`页从作者已验收稿件（及确认有权使用的参考材料）做本地确定性统计，生成 `.novel/style/profile.json`；统计与作者主观偏好分开保存，只作观察基线/偏好，不是硬模板。偏好候选可来自作者在验收时相对 AI 底稿的真实人工修改（核对 `authorEdit` 的基线/验收版本与哈希，纯 AI 自动修改不算），作者点“确认”后（`active`）才进入写作与审稿上下文；未确认、已停用/撤销的不生效。
    - 人物声线档案保存在人物卡（`02_characters/`），已有资料时审稿直接读取，不另起独立声线采集角色。
 3. **策划**（可选）：生成故事内核/全书/分卷/章节/批次规划建议，保存到 `.novel/proposals/plan_*.md`，文件头标明“未确认提案”，不改正式大纲。任务说明要求一次策划覆盖所需连续章节即可，不逐章重复输出，也不调用子角色。
-4. **写手**：读取上下文，只输出正文；保存为工作台工件 `draft-v1.md`，**不是**正式草稿版本，作者验收前不进入 `05_drafts/`。章纲有 `planned_words` 时提示按约 85%–115%（最多不超过 120%）控制篇幅，写到章末钩子即止。
+4. **写手 / AI 供稿**：`draftSource=workbench` 时写手读取上下文，只输出正文；`draftSource=agent` 时跳过写手模型调用，由当前 AI 通过 `moxia_workbench_submit_draft` 提交。两者都保存为工作台工件 `draft-v1.md`（再次提交另建 `draft-vN.md`），**不是**正式草稿版本，作者验收前不进入 `05_drafts/`。章纲有 `planned_words` 时提示按约 85%–115%（最多不超过 120%）控制篇幅，写到章末钩子即止；AI 供稿超出 0.5–1.5 倍只警告，后续仍由审稿与质量门判断。
 5. **综合审稿 + 本地检测 + 质量门**（`action: "review"`）：
    - 审稿前先用纯脚本 `detectAiTone` 做本地确定性检测，读取已保存的本书检测设置（`genre`、阈值、禁用规则、例外、自定义规则与本书字面 `whitelist`），与文风档案、人物声线、作者偏好、前情摘要一起作为审稿证据；提示词明确“风格信号（`style_signal`）是主观写作风险，不得直接当作 AI 味扣分；只有 `kind=hard_error` 且 `severity=blocker/high` 的客观错误才必须处理”。白名单只过滤风格提示，硬错误始终保留。
    - 审稿输出严格 JSON：6 项 Rubric（人物动机/信息增量/场景目标/伏笔/结尾钩子/AI 味）各 1–5 分 + 证据，个人偏好符合度 `preferencesScore` 1–5，问题列表（`severity` `blocker|high|medium|low`、`dimension`、`quote`、`problem`、`suggestion`），深层诊断 `deepDiagnostics`（行为动机真实性、台词替作者发言、人物声音区分度、情绪重复解释、冲突刻意程度、章节结构机械、过度追求钩子/反转/金句、场景详略），`strengths`、`summary`，改稿后定向复核时另含 `verifiedIssues`。每条问题必须有原文引用与修改建议；主观审美分歧最多列 `low`/`medium` 建议，只有确证的结构、连续性、人物一致性或硬错误才列 `high`/`blocker`。
@@ -78,7 +98,7 @@
 8. **校对**：仅当当前稿已通过质量门且审稿针对同一稿（`reviewDraftFile === currentDraftFile`）时允许；校对角色只改错别字、标点、明显字词错误，不改风格句式与情节，输出 `proofread.md`。
 9. **作者验收**：界面显示校对稿并允许作者最后修改；正常验收要求当前稿通过质量门且基于同一稿完成校对（未满足时须作者显式特批，见下节）。点击“⑤ 作者确认验收 / 定稿”并二次确认后，`acceptWorkbench` 原子写入不可变定稿版本、记录验收方式，并在验收成功后把本次运行选用的素材写入正式使用记录。随后创建后台候选记忆任务并立即返回 `memory.status = "queued"`（详见“验收后的异步候选记忆”）。
 
-工作台产物在 `.novel/workbench/<runId>/`：`run.json`、`context.md/json`、`draft-vN.md`、`patch-vN.json`、`review-N.json/md`、`proofread.md`、`final.md`。
+工作台产物在 `.novel/workbench/<runId>/`：`run.json`、`context.md/json`、`draft-vN.md`（工作台写手与 AI 供稿共用，AI 提交另在 `run.artifacts[]` 标记 `source:"agent"` 与哈希）、`patch-vN.json`、`review-N.json/md`、`proofread.md`、`final.md`。
 
 ## 最小局部修改：补丁契约与差异预览
 

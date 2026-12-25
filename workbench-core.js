@@ -44,7 +44,7 @@ import {
   createRevisionSnapshot,
   restoreAnchoredRevision,
 } from './review-core.js'
-import { detectAiTone } from './analytics-core.js'
+import { detectAiTone, extractHardErrorFindings } from './analytics-core.js'
 import { readStoreSnapshot, withStoreTransaction } from './transaction-store.js'
 import { getDetectorSettings, getStyleProfile, listAuthorPreferences, voiceCompleteness } from './style-core.js'
 import {
@@ -85,6 +85,15 @@ export function normalizeWritingMode(value, { fallback = 'fast' } = {}) {
   return mode
 }
 
+export function normalizeDraftSource(value, { fallback = 'workbench' } = {}) {
+  const source = String(value || '').trim()
+  if (!source) return fallback
+  if (!['workbench', 'agent'].includes(source)) {
+    throw new LibraryError('invalid-draft-source', '草稿来源必须是 workbench（工作台写手）或 agent（AI 供稿）。')
+  }
+  return source
+}
+
 function maxRevisionRoundsFor(run) {
   return WRITING_MODES[normalizeWritingMode(run?.mode, { fallback: 'fast' })].maxRevisionRounds
 }
@@ -105,7 +114,10 @@ export const ROLE_CONFIGS = {
   system: '你是职业小说家。只输出小说正文本身：不要输出标题、作者按、章节号、创作说明、提纲、总结或任何“本次使用小说 skill”之类的元声明。工作台界面负责向作者说明所用 skill，你绝不可把它写进正文。必须遵守写作上下文中的作者创作偏好、硬性设定、章纲目标与限制。只借鉴素材的叙事方法，不照搬来源角色、专名、具体桥段或表达。不得自行改写正典记忆。',
   },
   reviewer: {
-    label: '审稿', temperature: 0.3, reasoning: 'on', reasoningEffort: 'medium', maxTokens: 6500,
+    // Review is hidden reasoning + a full structured JSON report. 6500 was hit
+    // exactly on deepseek-v4.1-flash (max-tokens truncation), so leave room for
+    // both; still bounded below the writer's base budget.
+    label: '审稿', temperature: 0.3, reasoning: 'on', reasoningEffort: 'medium', maxTokens: 12000,
     system: REVIEWER_SYSTEM_PROMPT,
   },
   proofreader: {
@@ -141,7 +153,11 @@ function adaptiveConfig(role, { draft = '', plannedWords = 0 } = {}) {
     const estimate = role === 'writer'
       ? Math.ceil(Math.max(Number(plannedWords) || 0, draft.length * 0.9) * 1.7 + 1400)
       : Math.ceil(draft.length * 1.65 + 1200)
-    config.maxTokens = Math.max(6000, Math.min(24000, estimate))
+    // Even with reasoning requested "off", model-bridge may select the model's
+    // lowest supported reasoning effort. Hidden reasoning counts toward
+    // maxTokens (observed: 6000 tokens consumed before any visible output), so
+    // keep a reserve on top of the visible-text estimate.
+    config.maxTokens = Math.max(12000, Math.min(24000, estimate + 6000))
   }
   return config
 }
@@ -157,6 +173,40 @@ function cleanOutput(textValue) {
 
 function normalizeDraftText(textValue) {
   return String(textValue ?? '').replace(/\r\n?/g, '\n').replace(/\n$/, '')
+}
+
+const AGENT_DRAFT_MAX_CHARS = 30000
+const AGENT_DRAFT_META_PATTERNS = [
+  { pattern: /^[ \t]*#{1,6}[ \t]+/mu, label: 'Markdown 标题行' },
+  { pattern: /^[ \t]*【[ \t]*(?:写作|创作|修改|润色|改写|审稿)?说明[ \t]*】/mu, label: '写作说明标记' },
+  { pattern: /^[ \t]*\[[ \t]*(?:写作|创作|修改|润色|改写|审稿)?说明[ \t]*\]/mu, label: '写作说明标记' },
+  { pattern: /^[ \t]*```/mu, label: '代码围栏' },
+]
+
+function validateAgentDraft(textValue, { plannedWords = 0 } = {}) {
+  if (typeof textValue !== 'string') throw new LibraryError('invalid-request', '提交正文必须是字符串。')
+  const raw = textValue.replace(/\r\n?/g, '\n')
+  if (!raw.trim()) throw new LibraryError('draft-required', '提交正文不能为空。')
+  if (raw.length > AGENT_DRAFT_MAX_CHARS) {
+    throw new LibraryError('field-too-long', `提交正文不能超过 ${AGENT_DRAFT_MAX_CHARS} 字符。`)
+  }
+  const meta = AGENT_DRAFT_META_PATTERNS.find(item => item.pattern.test(raw))
+  if (meta) {
+    throw new LibraryError('agent-draft-meta', `提交正文含明显元文本（${meta.label}），请只提交纯小说正文。`)
+  }
+  const hardErrors = extractHardErrorFindings(detectAiTone(raw))
+  if (hardErrors.length > 0) {
+    const code = hardErrors.some(item => item.ruleId === 'meta-writing-instruction') ? 'agent-draft-meta' : 'agent-draft-format'
+    const summary = hardErrors.slice(0, 3).map(item => item.message).join('；')
+    throw new LibraryError(code, `提交正文未通过本地格式检查：${summary}`)
+  }
+  const words = nonSpaceLength(raw)
+  const warnings = []
+  const planned = Number(plannedWords) || 0
+  if (planned > 0 && (words < planned * 0.5 || words > planned * 1.5)) {
+    warnings.push(`正文 ${words} 字，偏离本章计划字数 ${planned} 字的 0.5–1.5 倍区间；仅作提醒，仍需进入审稿与质量门。`)
+  }
+  return { text: raw, words, warnings }
 }
 
 function validateRunId(runId) {
@@ -844,6 +894,7 @@ export async function startWorkbench(workspace, projectRef, input = {}) {
   // Mode is explicit (default fast). Planned word count never upgrades a task:
   // only the author selects standard/refined for important chapters.
   const mode = normalizeWritingMode(input.mode, { fallback: 'fast' })
+  const draftSource = normalizeDraftSource(input.draftSource)
   const modePolicy = WRITING_MODES[mode]
   const outline = await getOutline(workspace, projectRef)
   const chapter = outline.chapters.find(item => item.id === chapterId)
@@ -891,6 +942,7 @@ export async function startWorkbench(workspace, projectRef, input = {}) {
     createdAt: now,
     updatedAt: now,
     stage: 'context_ready',
+    draftSource,
     mode,
     modeLabel: modePolicy.label,
     maxRevisionRounds: modePolicy.maxRevisionRounds,
@@ -1087,6 +1139,9 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
   let revisionDiscipline = null
   let revisionPlotInvariance = null
   if (action === 'write') {
+    if (run.draftSource === 'agent') {
+      throw new LibraryError('agent-draft-source', '本运行使用 AI 供稿模式（draftSource=agent），请通过 moxia_workbench_submit_draft 提交正文，不能调用写手生成。')
+    }
     if (run.currentDraftFile) throw new LibraryError('draft-exists', '本次运行已有候选正文；请审稿/修改，或新建运行。')
     role = 'writer'; config = adaptiveConfig('writer', { plannedWords: run.plannedWords })
     if (continuation) config = { ...config, system: CONTINUATION_WRITER_SYSTEM }
@@ -1496,6 +1551,89 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
   } finally {
     for (const id of ownedCallIds) liveModelCallIds.delete(id)
   }
+}
+
+/**
+ * Store an AI-supplied candidate draft for a draftSource=agent run. Every
+ * submission writes a NEW immutable draft-vN.md (never overwrites an older
+ * candidate), clears reviews/gates tied to the previous candidate, and never
+ * touches canonical 05_drafts/. A submission after review counts as one
+ * revision round and is bounded by the run mode's maxRevisionRounds.
+ */
+export async function submitAgentDraft(workspace, projectRef, input = {}) {
+  const runId = String(input.runId || '')
+  const dir = runDirectory(runId)
+  return withProjectTransaction(workspace, projectRef, async session => {
+    const raw = await session.read(`${dir}/run.json`)
+    if (raw === null) throw new LibraryError('run-not-found', '找不到创作工作台运行记录。')
+    const current = parseJson(raw, null)
+    if (!isRecord(current) || current.id !== runId) throw new LibraryError('invalid-run', '工作台运行记录损坏。')
+    if (current.draftSource !== 'agent') {
+      throw new LibraryError('draft-source-mismatch', '本次运行不是 AI 供稿模式（draftSource=agent）；请用工作台写手生成，或新建 draftSource=agent 的运行。')
+    }
+    if (current.activeCall) {
+      throw new LibraryError('workbench-busy', '本工作台正在运行模型调用，请等待完成后再提交正文。')
+    }
+    if (current.stage === 'accepted') {
+      throw new LibraryError('run-accepted', '本次运行已由作者验收；请新建一次运行继续修改。')
+    }
+    if (current.paused) {
+      throw new LibraryError('workbench-paused', '当前运行处于暂停状态，需先由作者解除暂停后才能提交正文。')
+    }
+    const hasDraft = Boolean(current.currentDraftFile)
+    const initial = !hasDraft && current.stage === 'context_ready'
+    const preReviewReplace = hasDraft && current.stage === 'draft_ready'
+    const postReviewRevision = hasDraft && ['reviewed', 'review_invalid', 'revised', 'proofread_ready'].includes(current.stage)
+    if (!initial && !preReviewReplace && !postReviewRevision) {
+      throw new LibraryError('invalid-stage', `当前阶段（${current.stage || '未知'}）不能提交 AI 供稿正文。`)
+    }
+    const validated = validateAgentDraft(input.text, { plannedWords: current.plannedWords || 0 })
+    if (postReviewRevision) {
+      const mode = normalizeWritingMode(current.mode, { fallback: 'fast' })
+      const maxRounds = WRITING_MODES[mode].maxRevisionRounds
+      if ((current.revisionRound || 0) >= maxRounds) {
+        throw new LibraryError('revision-limit', `本章自动修改已达${WRITING_MODES[mode].label}上限（${maxRounds} 轮）；不再接受新的修订稿，请交作者裁决。`)
+      }
+    }
+    let maxVersion = 0
+    for (const entry of await session.list(dir)) {
+      const match = entry?.isFile ? /^draft-v(\d+)\.md$/.exec(entry.name || '') : null
+      if (match) maxVersion = Math.max(maxVersion, Number(match[1]))
+    }
+    const file = `draft-v${maxVersion + 1}.md`
+    const now = new Date().toISOString()
+    const hash = sha256Text(validated.text)
+    await session.write(`${dir}/${file}`, validated.text)
+    const nextRound = postReviewRevision ? (current.revisionRound || 0) + 1 : (current.revisionRound || 0)
+    current.draftSource = 'agent'
+    current.currentDraftFile = file
+    current.currentContentRev = analyzeTextBlocks(validated.text).content_rev
+    current.revisionRound = nextRound
+    current.stage = postReviewRevision ? 'revised' : 'draft_ready'
+    current.latestReviewFile = ''
+    current.reviewDraftFile = ''
+    current.proofreadFile = ''
+    current.proofreadDraftFile = ''
+    current.gate = null
+    current.pendingVerification = null
+    current.revisionDiff = null
+    current.lastError = null
+    current.activeCall = null
+    current.draftSubmittedAt = now
+    current.agentDraftHash = hash
+    current.updatedAt = now
+    current.artifacts = [...(Array.isArray(current.artifacts) ? current.artifacts : []), {
+      type: 'draft', file, at: now, source: 'agent', hash,
+    }]
+    await session.write(`${dir}/run.json`, JSON.stringify(current, null, 2) + '\n')
+    return {
+      stage: current.stage,
+      file,
+      words: validated.words,
+      hash,
+      warnings: validated.warnings,
+    }
+  }, { kind: 'workbench-agent-submit' })
 }
 
 /**

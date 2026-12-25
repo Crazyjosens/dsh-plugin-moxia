@@ -61,6 +61,7 @@
     "recommend-core.js",
     "review-core.js",
     "workbench-core.js",
+    "moxia-tools.js",
     "audit-core.js",
     "model-bridge.js",
     "context-cache.js",
