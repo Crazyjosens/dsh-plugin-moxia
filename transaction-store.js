@@ -11,11 +11,12 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rm, unlink } from 'node:fs/promises'
+import { hostname as osHostname } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fsyncDirectory, writeFileAtomic, writeFileDurable, writeJsonAtomic } from './atomic-write.js'
 import { LIBRARY_RELATIVE, LibraryError, SOURCES_RELATIVE, libraryPath, sourcesPath } from './core.js'
 import { assertValidDocuments, migrateLibraryDocument, migrateSourcesDocument } from './schema.js'
-import { controlDirectory, withWorkspaceLock } from './workspace-lock.js'
+import { controlDirectory, isProcessAlive, withWorkspaceLock } from './workspace-lock.js'
 
 export const TRANSACTIONS_RELATIVE = '.dsh/novel-materials/.control/transactions'
 const TX_STATES = new Set(['staging', 'prepared', 'committing', 'committed', 'rolling-back', 'rolled-back'])
@@ -71,6 +72,7 @@ function serialize(value) {
 
 async function writeManifest(directory, manifest) {
   manifest.updatedAt = new Date().toISOString()
+  manifest.phase = manifest.state
   await writeJsonAtomic(manifestFile(directory), manifest)
   await fsyncDirectory(directory)
 }
@@ -130,6 +132,23 @@ async function cleanupTransaction(directory) {
   await rm(directory, { recursive: true, force: true })
 }
 
+const ACTIVE_TX_STATES = new Set(['staging', 'prepared', 'committing', 'rolling-back'])
+
+/**
+ * Owner liveness for a journal. Legacy manifests without a pid are treated as
+ * orphaned (recoverable). The same-process case covers explicit recovery of a
+ * simulated crash inside one process; another live pid on this host means the
+ * journal must be left alone.
+ */
+function transactionOwnerState(manifest) {
+  const pid = Number.isInteger(manifest.pid) ? manifest.pid : 0
+  const hostname = typeof manifest.hostname === 'string' ? manifest.hostname : ''
+  if (pid <= 0) return { known: false, alive: false, pid: 0 }
+  if (hostname && hostname !== osHostname()) return { known: true, alive: null, pid }
+  if (pid === process.pid) return { known: true, alive: false, pid, self: true }
+  return { known: true, alive: isProcessAlive(pid), pid }
+}
+
 async function recoverOne(workspace, directory) {
   let manifest
   try {
@@ -138,22 +157,34 @@ async function recoverOne(workspace, directory) {
     if (error?.code === 'ENOENT' || error instanceof SyntaxError) {
       // No prepared journal exists, so no target could have been touched.
       await cleanupTransaction(directory)
-      return
+      return { recovered: true, action: 'cleaned' }
     }
     throw error
   }
+  const owner = transactionOwnerState(manifest)
+  if (ACTIVE_TX_STATES.has(manifest.state) && owner.alive === true) {
+    return { recovered: false, skipped: true, reason: 'owner-alive', ownerPid: owner.pid, txId: manifest.txId }
+  }
+  if (ACTIVE_TX_STATES.has(manifest.state) && owner.alive === null) {
+    return { recovered: false, skipped: true, reason: 'owner-unknown-host', ownerPid: owner.pid, txId: manifest.txId }
+  }
   if (manifest.state === 'staging' || manifest.state === 'prepared') {
+    // The dead owner never started touching targets, but restore the old
+    // copies idempotently anyway (prepared -> rolled back).
+    if (Array.isArray(manifest.changes) && manifest.changes.length > 0) {
+      await rollbackManifest(workspace, directory, manifest)
+    }
     await cleanupTransaction(directory)
-    return
+    return { recovered: true, action: 'rolled-back', ownerPid: owner.pid, ownerAlive: owner.alive }
   }
   if (manifest.state === 'committed' || manifest.state === 'rolled-back') {
     await cleanupTransaction(directory)
-    return
+    return { recovered: true, action: 'cleaned', ownerPid: owner.pid, ownerAlive: owner.alive }
   }
   if (manifest.state === 'rolling-back') {
     await rollbackManifest(workspace, directory, manifest)
     await cleanupTransaction(directory)
-    return
+    return { recovered: true, action: 'rolled-back', ownerPid: owner.pid, ownerAlive: owner.alive }
   }
   if (manifest.state === 'committing') {
     try {
@@ -161,7 +192,7 @@ async function recoverOne(workspace, directory) {
       manifest.state = 'committed'
       await writeManifest(directory, manifest)
       await cleanupTransaction(directory)
-      return
+      return { recovered: true, action: 'rolled-forward', ownerPid: owner.pid, ownerAlive: owner.alive }
     } catch (error) {
       // A forward recovery that cannot finish is converted to an explicit
       // rollback state before any old file is touched.
@@ -176,28 +207,66 @@ async function recoverOne(workspace, directory) {
         blocked.details = { txId: manifest.txId, directory }
         throw blocked
       }
-      return
+      return { recovered: true, action: 'rolled-back', ownerPid: owner.pid, ownerAlive: owner.alive }
     }
   }
+  return { recovered: true, action: 'cleaned' }
 }
 
 /** Must be called while holding the workspace lock. */
-export async function recoverTransactionsLocked(workspace) {
+export async function recoverTransactionsLocked(workspace, options = {}) {
   const root = txRoot(workspace)
   let entries
   try {
     entries = await readdir(root, { withFileTypes: true })
   } catch (error) {
-    if (error?.code === 'ENOENT') return { recovered: 0 }
+    if (error?.code === 'ENOENT') return { recovered: 0, pending: [] }
     throw error
   }
   let recovered = 0
+  const pending = []
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
-    await recoverOne(workspace, join(root, entry.name))
-    recovered += 1
+    const result = await recoverOne(workspace, join(root, entry.name))
+    if (result?.skipped) pending.push(result)
+    else recovered += 1
   }
-  return { recovered }
+  if (pending.length > 0 && options.requireClean !== false) {
+    const first = pending[0]
+    throw new LibraryError('recovery-pending', `仍有未完成事务（pid ${first.ownerPid || '未知'}，${first.reason}），为保护数据已停止操作；请等待持有者结束或稍后重试。`)
+  }
+  return { recovered, pending }
+}
+
+async function pendingManifestsLocked(workspace) {
+  const root = txRoot(workspace)
+  let entries
+  try { entries = await readdir(root, { withFileTypes: true }) } catch (error) { if (error?.code === 'ENOENT') return []; throw error }
+  const manifests = []
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    try {
+      const manifest = await readManifest(join(root, entry.name))
+      if (ACTIVE_TX_STATES.has(manifest.state)) manifests.push(manifest)
+    } catch { /* malformed journals are reported by recovery */ }
+  }
+  return manifests
+}
+
+/**
+ * A file must never belong to two unresolved transactions at once. Must be
+ * called while holding the workspace lock, after dead-owner recovery.
+ */
+export async function assertNoPendingPathOverlapLocked(workspace, relPaths) {
+  const wanted = new Set((relPaths || []).map(rel => String(rel).replace(/\\/g, '/')))
+  for (const manifest of await pendingManifestsLocked(workspace)) {
+    for (const change of manifest.changes || []) {
+      const rel = safeTarget(workspace, change.path).rel
+      if (wanted.has(rel)) {
+        throw new LibraryError('transaction-overlap', `文件 ${rel} 仍被未决事务 ${manifest.txId}（pid ${manifest.pid || '未知'}）占用，不能开始新的写入。`)
+      }
+    }
+  }
 }
 
 export async function recoverTransactions(workspace) {
@@ -222,7 +291,8 @@ export async function commitFileChangesLocked(workspace, changes, options = {}) 
   }
   if (prepared.length === 0) return { txId: '', state: 'committed', changes: [] }
   if (options.lock) await options.lock.assertHeld()
-  await recoverTransactionsLocked(workspace)
+  await recoverTransactionsLocked(workspace, { requireClean: false })
+  await assertNoPendingPathOverlapLocked(workspace, prepared.map(item => item.path))
   const txId = randomUUID()
   const directory = txDir(workspace, txId)
   await mkdir(directory, { recursive: true })
@@ -230,6 +300,10 @@ export async function commitFileChangesLocked(workspace, changes, options = {}) 
     formatVersion: 1,
     txId,
     state: 'staging',
+    phase: 'staging',
+    pid: process.pid,
+    hostname: osHostname(),
+    lockToken: options.lock?.token || '',
     kind: options.kind || 'workspace-files',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
