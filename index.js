@@ -125,6 +125,7 @@ import {
   runStrictChapterCheck,
   runVolumeReconciliation,
 } from './audit-core.js'
+import { generateForecast, getForecast, listForecasts, selectForecastBranch } from './forecast.js'
 import { exportBook } from './export-core.js'
 import { analyzeText, buildDashboard } from './analytics-core.js'
 import {
@@ -968,6 +969,22 @@ export function apply(ctx) {
       if (endpoint === 'endingForeshadowCheck') return {
         ok: true,
         value: await runEndingForeshadowCheck(ws, projectId(), { withAi: request.withAi === true, invoke: createModelInvoker(ctx, sessionId), signal }),
+      }
+      if (endpoint === 'forecastGenerate') return {
+        ok: true,
+        value: await generateForecast(ws, projectId(), {
+          chapter: request.chapter || '', count: request.count, horizon: request.horizon,
+          intent: typeof request.intent === 'string' ? request.intent : '',
+          invoke: createModelInvoker(ctx, sessionId), signal,
+        }),
+      }
+      if (endpoint === 'forecastsList') return { ok: true, value: await listForecasts(ws, projectId()) }
+      if (endpoint === 'forecastGet') return { ok: true, value: await getForecast(ws, projectId(), { id: request.id }) }
+      if (endpoint === 'forecastSelect') return {
+        ok: true,
+        value: await selectForecastBranch(ws, projectId(), {
+          id: request.id, branchId: request.branchId, note: typeof request.note === 'string' ? request.note : '',
+        }),
       }
       if (endpoint === 'dashboardGet') {
         const project = await getProject(ws, projectId())

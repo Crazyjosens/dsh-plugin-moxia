@@ -16,6 +16,10 @@
  *   node project-tool.mjs outline-batches <workspace> <projectId>
  *   node project-tool.mjs proposals <workspace> <projectId>
  *   node project-tool.mjs references <workspace> <projectId>
+ *   node project-tool.mjs forecast <workspace> <projectId> --list
+ *   node project-tool.mjs forecast <workspace> <projectId> --show <id>
+ *   node project-tool.mjs forecast <workspace> <projectId> --select <id> --branch <branch-1> [--note "..."]
+ *   node project-tool.mjs forecast <workspace> <projectId> --create --file <branches.json> [--chapter ch_003] [--count 3] [--horizon 5] [--intent "..."]
  *   node project-tool.mjs skills <workspace>
  *   node project-tool.mjs techniques <workspace> [--query "..."]
  *   node project-tool.mjs search <workspace> --query "..." [--scope card,chapter,memory,skill] [--project <id|目录名>] [--limit 10] [--rebuild]
@@ -24,6 +28,7 @@ import { readFile } from 'node:fs/promises'
 import { LibraryError } from './core.js'
 import { listProjects } from './project-store.js'
 import { createOutlineBatchProposal, listOutlineBatches } from './project-outline.js'
+import { createForecastFromBranches, getForecast, listForecasts, selectForecastBranch } from './forecast.js'
 import { annotateReferencesStale, getMemory, listReferenceReport, proposeChapterMemory } from './project-memory.js'
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
 import { listSkills } from './skill-store.js'
@@ -43,7 +48,7 @@ function flag(args, name) {
 
 async function run() {
   const [command, workspace, projectRef, ...rest] = process.argv.slice(2)
-  if (!command || !workspace) throw new LibraryError('usage', '需要命令与工作区路径。支持 list / context / recommend / propose-memory / propose-outline / outline-batches / proposals / skills / techniques / search。')
+  if (!command || !workspace) throw new LibraryError('usage', '需要命令与工作区路径。支持 list / context / recommend / propose-memory / propose-outline / outline-batches / forecast / proposals / skills / techniques / search。')
   if (command === 'list') return { ok: true, projects: await listProjects(workspace) }
   if (command === 'skills') return { ok: true, ...(await listSkills(workspace)) }
   if (command === 'techniques') return { ok: true, techniques: await listTechniques(workspace, { query: option(rest, '--query') }) }
@@ -126,7 +131,49 @@ async function run() {
     return { ok: true, pendingProposals: memory.pendingProposals, proposals }
   }
   if (command === 'references') return { ok: true, ...(await listReferenceReport(workspace, projectRef)) }
-  throw new LibraryError('usage', '未知命令。支持 list / context / recommend / propose-memory / propose-outline / outline-batches / proposals / skills / techniques / search。')
+  if (command === 'forecast') {
+    if (flag(rest, '--list') || rest.length === 0) return { ok: true, ...(await listForecasts(workspace, projectRef)) }
+    if (flag(rest, '--show')) {
+      const id = option(rest, '--show')
+      if (!id) throw new LibraryError('usage', '用法：forecast <workspace> <projectId> --show <id>')
+      return { ok: true, forecast: await getForecast(workspace, projectRef, { id }) }
+    }
+    if (flag(rest, '--select')) {
+      const id = option(rest, '--select')
+      const branchId = option(rest, '--branch')
+      if (!id || !branchId) throw new LibraryError('usage', '用法：forecast <workspace> <projectId> --select <id> --branch <branch-1> [--note "..."]')
+      const selected = await selectForecastBranch(workspace, projectRef, { id, branchId, note: option(rest, '--note') })
+      return {
+        ok: true,
+        note: '仅写入 .novel/forecasts/<id>/selected-branch-plan.md 候选计划，未修改 03_outline/ 或任何正典；应用到章纲仍需作者确认。',
+        selection: selected,
+      }
+    }
+    if (flag(rest, '--create')) {
+      const file = option(rest, '--file')
+      if (!file) throw new LibraryError('usage', '用法：forecast <workspace> <projectId> --create --file <branches.json> [--chapter ch_003] [--count 3] [--horizon 5] [--intent "..."]')
+      let payload
+      try { payload = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')) } catch (error) { throw new LibraryError('bad-json', `剧情分支 JSON 读取失败：${error.message || error}`) }
+      if (!payload || typeof payload !== 'object') throw new LibraryError('bad-json', '剧情分支 JSON 必须是对象或数组。')
+      const countRaw = option(rest, '--count')
+      const horizonRaw = option(rest, '--horizon')
+      const forecast = await createForecastFromBranches(workspace, projectRef, {
+        branches: Array.isArray(payload) ? payload : payload.branches,
+        forecast: payload,
+        chapter: option(rest, '--chapter'),
+        count: countRaw ? Number(countRaw) : undefined,
+        horizon: horizonRaw ? Number(horizonRaw) : undefined,
+        intent: option(rest, '--intent'),
+      })
+      return {
+        ok: true,
+        note: '仅保存为隔离推演（.novel/forecasts/<id>/），未修改任何正典；选择分支只生成候选计划。',
+        forecast,
+      }
+    }
+    throw new LibraryError('usage', '用法：forecast <workspace> <projectId> --list | --show <id> | --select <id> --branch <branch-1> | --create --file <branches.json>')
+  }
+  throw new LibraryError('usage', '未知命令。支持 list / context / recommend / propose-memory / propose-outline / outline-batches / forecast / proposals / skills / techniques / search。')
 }
 
 run().then(result => {

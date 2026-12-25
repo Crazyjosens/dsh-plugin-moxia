@@ -49,6 +49,7 @@
     "project-format.js",
     "project-store.js",
     "project-outline.js",
+    "forecast.js",
     "project-memory.js",
     "techniques-store.js",
     "skill-store.js",
