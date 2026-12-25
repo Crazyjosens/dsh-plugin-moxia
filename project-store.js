@@ -7,7 +7,7 @@
  * All writes use the same workspace lock + journaled transaction engine as the
  * material library, so project edits are atomic and crash-recoverable.
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { LibraryError, isRecord, text } from './core.js'
@@ -27,6 +27,7 @@ import {
 } from './project-format.js'
 import { commitFileChangesLocked, recoverTransactionsLocked } from './transaction-store.js'
 import { withWorkspaceLock } from './workspace-lock.js'
+import { analyzeProposalImpact, buildParagraphAnchors, evaluateWriteGuard, removeDependencyCycles, validateProposalGraph, valuesEqual } from './write-guard.js'
 
 export const PROJECT_META_REL = '.novel/project.json'
 export const REGISTRY_REL = '.dsh/novel-projects/registry.json'
@@ -748,4 +749,436 @@ export async function saveProjectDocument(workspace, projectRef, key, content) {
     await session.write(rel, `${value}\n`)
     return { key, content: `${value}\n` }
   }, { kind: 'save-project-document' })
+}
+
+// ---------------------------------------------------------------------------
+// P2-3 write proposals (proposal-only; canon changes only after author confirm)
+
+const WRITE_PROPOSAL_TYPES = new Set(['character', 'world', 'chapter_outline', 'book_outline', 'volume_outline', 'premise', 'prose', 'generic'])
+
+function hashProposalText(value) {
+  return createHash('sha256').update(String(value ?? '')).digest('hex')
+}
+
+function allowedWritePath(path, kind) {
+  if (kind === 'prose') return /^05_drafts\/ch_\d+\/v\d+\.md$/.test(path) || /^05_drafts\/ch_\d+\/[A-Za-z0-9_.-]+\.md$/.test(path)
+  return path === '00_premise.md' || path === '01_world.md'
+    || /^02_characters\/[A-Za-z0-9_-]+\.md$/.test(path)
+    || /^03_outline\/(book|vol_\d+|ch_\d+)\.md$/.test(path)
+    || path === '03_outline/scenes.csv'
+}
+
+async function proposalTargetInfo(session, input, proposalId) {
+  const kind = String(input.kind || '')
+  if (!WRITE_PROPOSAL_TYPES.has(kind)) throw new LibraryError('invalid-proposal-kind', `不支持的提议类型：${kind}`)
+  const target = isRecord(input.target) ? { ...input.target } : {}
+  const afterInput = isRecord(input.after) ? input.after : {}
+  let path = ''
+  let beforeText = ''
+  let afterText = ''
+  let beforeValue = undefined
+  let afterValue = undefined
+  let manualLocked = target.manualLocked === true
+  if (kind === 'character') {
+    const id = String(target.id || target.characterId || '')
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) throw new LibraryError('invalid-character-id', '角色提议需要有效角色 ID。')
+    path = `02_characters/${id}.md`
+    beforeText = (await session.read(path)) ?? null
+    if (beforeText === null) throw new LibraryError('character-not-found', `找不到角色：${id}`)
+    const before = characterFromText(`${id}.md`, beforeText)
+    beforeValue = before
+    if (typeof input.afterText === 'string') afterText = input.afterText
+    else {
+      const after = {
+        ...before,
+        name: afterInput.name !== undefined ? cleanText(afterInput.name, 120) : before.name,
+        fields: { ...before.fields },
+      }
+      for (const [key, value] of Object.entries(isRecord(afterInput.fields) ? afterInput.fields : {})) {
+        if (value !== undefined) after.fields[key] = cleanText(value, 12000)
+      }
+      afterValue = after
+      afterText = renderCharacter(after)
+    }
+    target.id = id
+  } else if (kind === 'world') {
+    path = '01_world.md'
+    beforeText = (await session.read(path)) ?? initialWorldText('世界观圣经')
+    const worldBefore = parseWorld(beforeText)
+    const sectionTitle = cleanText(target.section || target.title || afterInput.title || '', 120)
+    if (!sectionTitle) throw new LibraryError('invalid-field', '世界观提议需要条目名称。')
+    const beforeSection = worldBefore.sections.find(section => section.title === sectionTitle) || null
+    beforeValue = beforeSection
+    manualLocked = beforeSection?.locked === true || target.manualLocked === true
+    if (typeof input.afterText === 'string') afterText = input.afterText
+    else {
+      const worldAfter = { ...worldBefore, sections: worldBefore.sections.map(section => ({ ...section })) }
+      let targetSection = worldAfter.sections.find(section => section.title === sectionTitle)
+      if (!targetSection) { targetSection = { title: sectionTitle, content: '', locked: false }; worldAfter.sections.push(targetSection) }
+      targetSection.content = cleanText(afterInput.content ?? '', 50000)
+      afterValue = targetSection
+      afterText = renderWorld(worldAfter)
+    }
+    target.section = sectionTitle
+  } else if (kind === 'chapter_outline') {
+    const id = String(target.chapter || target.id || '')
+    if (!/^ch_\d+$/.test(id)) throw new LibraryError('invalid-chapter-id', '章纲提议需要有效章节 ID。')
+    path = `03_outline/${id}.md`
+    beforeText = (await session.read(path)) ?? null
+    if (beforeText === null) throw new LibraryError('chapter-not-found', `找不到章节：${id}`)
+    afterText = typeof input.afterText === 'string' ? input.afterText : (typeof input.after === 'string' ? input.after : '')
+    beforeValue = beforeText
+    afterValue = afterText
+    target.id = id
+  } else if (kind === 'book_outline') {
+    path = '03_outline/book.md'
+    beforeText = (await session.read(path)) ?? ''
+    afterText = typeof input.afterText === 'string' ? input.afterText : (typeof input.after === 'string' ? input.after : '')
+    beforeValue = beforeText
+    afterValue = afterText
+  } else if (kind === 'volume_outline') {
+    const id = String(target.volume || target.id || '')
+    if (!/^vol_\d+$/.test(id)) throw new LibraryError('invalid-volume-id', '卷纲提议需要有效卷 ID。')
+    path = `03_outline/${id}.md`
+    beforeText = (await session.read(path)) ?? ''
+    afterText = typeof input.afterText === 'string' ? input.afterText : (typeof input.after === 'string' ? input.after : '')
+    beforeValue = beforeText
+    afterValue = afterText
+    target.id = id
+  } else if (kind === 'premise') {
+    path = '00_premise.md'
+    beforeText = (await session.read(path)) ?? ''
+    afterText = typeof input.afterText === 'string' ? input.afterText : (typeof input.after === 'string' ? input.after : '')
+    beforeValue = beforeText
+    afterValue = afterText
+  } else if (kind === 'prose') {
+    const chapterId = String(target.chapter || target.chapterId || '')
+    if (!/^ch_\d+$/.test(chapterId)) throw new LibraryError('invalid-chapter-id', '正文提议需要有效章节 ID。')
+    path = target.path ? normalizeProjectRel(String(target.path)) : ''
+    if (!path) {
+      const files = (await session.list(`05_drafts/${chapterId}`))
+        .filter(entry => entry.isFile && /^v\d+\.md$/.test(entry.name))
+        .sort((a, b) => Number(a.name.slice(1, -3)) - Number(b.name.slice(1, -3)))
+      if (files.length === 0) throw new LibraryError('draft-not-found', '本章没有可引用的正文草稿。')
+      path = `05_drafts/${chapterId}/${files[files.length - 1].name}`
+    }
+    beforeText = (await session.read(path)) ?? ''
+    afterText = typeof input.afterText === 'string' ? input.afterText : (typeof afterInput.text === 'string' ? afterInput.text : '')
+    beforeValue = beforeText
+    afterValue = afterText
+    target.chapter = chapterId
+    manualLocked = false
+  } else {
+    path = normalizeProjectRel(String(target.path || ''))
+    beforeText = path ? ((await session.read(path)) ?? '') : ''
+    afterText = typeof input.afterText === 'string' ? input.afterText : (typeof input.after === 'string' ? input.after : '')
+    beforeValue = beforeText
+    afterValue = afterText
+  }
+  if (!allowedWritePath(path, kind)) throw new LibraryError('invalid-proposal-target', `该提议路径不在允许的设定/角色/章纲范围内：${path}`)
+  if (typeof afterText !== 'string') throw new LibraryError('invalid-proposal-after', '提议缺少 afterText 或结构化 after。')
+  if (afterText.length > 4000000) throw new LibraryError('field-too-long', '提议内容超过 4,000,000 字符上限。')
+  target.path = path
+  return { kind, target, path, beforeText, afterText, beforeValue, afterValue, manualLocked }
+}
+
+async function collectWriteResources(session) {
+  const resources = []
+  try {
+    for (const character of await listCharacters(session)) {
+      resources.push({ type: 'character', id: character.id, name: character.name, fields: character.fields || {}, title: character.name })
+    }
+  } catch {}
+  try {
+    const world = parseWorld((await session.read('01_world.md')) || initialWorldText('世界观圣经'))
+    for (const section of world.sections) resources.push({ type: 'world', id: section.title, name: section.title, content: section.content, locked: section.locked === true })
+  } catch {}
+  try {
+    for (const entry of await session.list('03_outline')) {
+      if (!entry.isFile || !/\.md$/i.test(entry.name)) continue
+      const textValue = (await session.read(`03_outline/${entry.name}`)) || ''
+      const titleMatch = textValue.match(/^#\s+(.+)$/m)
+      resources.push({ type: 'outline', id: entry.name.replace(/\.md$/i, ''), name: titleMatch ? titleMatch[1].trim() : entry.name, text: textValue })
+    }
+  } catch {}
+  for (const rel of ['04_state/characters_state.md', '04_state/timeline.md', '04_state/foreshadowing.csv', '04_state/memory/items.csv']) {
+    const textValue = await session.read(rel)
+    if (typeof textValue === 'string' && textValue.trim()) resources.push({ type: 'state', id: rel, name: rel, text: textValue })
+  }
+  return resources
+}
+
+async function relatedContextHash(session, excludePath = '') {
+  const files = ['00_premise.md', '01_world.md']
+  for (const dir of ['02_characters', '03_outline', '04_state']) {
+    const entries = await session.list(dir)
+    for (const entry of entries) {
+      if (entry.isFile && !entry.name.startsWith('.keep')) files.push(`${dir}/${entry.name}`)
+    }
+  }
+  const unique = [...new Set(files)].filter(rel => rel !== excludePath).sort()
+  const parts = []
+  for (const rel of unique) {
+    const content = await session.read(rel)
+    if (content !== null) parts.push(`${rel}\n${hashProposalText(content)}`)
+  }
+  return hashProposalText(parts.join('\n'))
+}
+
+async function proposalVersionFor(session, kind, path, currentText) {
+  if (kind === 'chapter_outline' || /^03_outline\/ch_\d+\.md$/.test(path)) {
+    const progress = ensureCsvColumns((await session.read('04_state/chapter_progress.csv')) || '', PROGRESS_HEADERS).rows
+    const chapterId = path.match(/ch_\d+/)?.[0] || ''
+    const row = progress.find(item => item.id === chapterId)
+    if (row && (row.current_version || row.accepted_version)) return String(row.current_version || row.accepted_version)
+  }
+  return hashProposalText(currentText).slice(0, 24)
+}
+
+function proposalNames(kind, target, beforeValue, afterValue) {
+  const names = []
+  const add = value => { if (typeof value === 'string' && value.trim().length >= 2) names.push(value.trim()) }
+  for (const value of [beforeValue, afterValue]) {
+    if (isRecord(value)) { add(value.name); add(value.title) }
+  }
+  add(target.name)
+  if (kind === 'world') add(target.section || target.title)
+  for (const name of Array.isArray(target.names) ? target.names : []) add(name)
+  return [...new Set(names)]
+}
+
+async function readWriteProposal(session, proposalId) {
+  if (!/^wp_[A-Za-z0-9_-]{6,80}$/.test(String(proposalId || ''))) throw new LibraryError('invalid-proposal', '提议 ID 无效。')
+  const rel = `.novel/proposals/write-${proposalId}.json`
+  const raw = await session.read(rel)
+  if (raw === null) throw new LibraryError('proposal-not-found', '找不到改设定提议。')
+  let proposal
+  try { proposal = JSON.parse(raw) } catch { throw new LibraryError('invalid-proposal', '改设定提议不是合法 JSON。') }
+  if (!isRecord(proposal) || proposal.type !== 'write-proposal' || proposal.id !== proposalId) throw new LibraryError('invalid-proposal', '改设定提议格式无效。')
+  return { proposal, rel }
+}
+
+async function evaluateStoredProposal(session, proposal) {
+  const kind = proposal.kind
+  const path = proposal.target?.path || ''
+  const currentText = (await session.read(path)) ?? ''
+  let currentValue = currentText
+  let manualLocked = proposal.guard?.manualLocked === true
+  if (kind === 'character') currentValue = characterFromText(`${proposal.target.id}.md`, currentText)
+  else if (kind === 'world') {
+    const world = parseWorld(currentText)
+    const section = world.sections.find(item => item.title === proposal.target.section) || null
+    currentValue = section
+    manualLocked = section?.locked === true || proposal.guard?.manualLocked === true
+  }
+  const currentVersion = await proposalVersionFor(session, kind, path, currentText)
+  const currentRelated = await relatedContextHash(session, path)
+  const guard = evaluateWriteGuard({
+    sourceVersion: proposal.guard?.sourceVersion,
+    currentVersion,
+    manualLocked,
+    expectedValue: proposal.guard?.expectedValue,
+    currentValue,
+    expectedRelatedContext: proposal.guard?.relatedContextHash,
+    currentRelatedContext: currentRelated,
+  })
+  // Build the DAG across all write proposals so a cancelled prerequisite is
+  // surfaced as missing_upstream at preview/apply time.
+  const allOperations = []
+  const ownIds = new Set()
+  for (const entry of await session.list('.novel/proposals')) {
+    if (!entry.isFile || !entry.name.startsWith('write-') || !entry.name.endsWith('.json')) continue
+    let other
+    try { other = JSON.parse((await session.read(`.novel/proposals/${entry.name}`)) || '{}') } catch { continue }
+    if (!isRecord(other) || other.type !== 'write-proposal') continue
+    const status = other.status === 'rejected' ? 'rejected' : other.status === 'cancelled' ? 'cancelled' : other.status === 'applied' ? 'applied' : 'pending'
+    for (const operation of (Array.isArray(other.operations) ? other.operations : [])) {
+      const id = String(operation.id || other.id)
+      if (other.id === proposal.id) ownIds.add(id)
+      allOperations.push({ ...operation, id, status: other.id === proposal.id ? (operation.status || 'pending') : status })
+    }
+  }
+  const graph = validateProposalGraph(allOperations)
+  const missingUpstream = graph.missingUpstream.filter(item => ownIds.has(item.operationId))
+  const reasons = [...guard.reasons]
+  if (missingUpstream.length > 0) reasons.push('missing_upstream')
+  const action = guard.action !== 'apply' ? guard.action : (missingUpstream.length > 0 ? 'conflict' : 'apply')
+  return { guard: { ...guard, action, reasons }, currentText, currentValue, currentVersion, currentRelated, missingUpstream, graph }
+}
+
+function summarizeWriteProposal(proposal) {
+  return {
+    id: proposal.id, type: proposal.type, kind: proposal.kind, status: proposal.status,
+    target: proposal.target, createdAt: proposal.createdAt, createdBy: proposal.createdBy,
+    requiresManualReview: proposal.requiresManualReview === true,
+    impact: proposal.impact ? {
+      changedChars: proposal.impact.changedChars, affectedResources: proposal.impact.affectedResources,
+      largeChange: proposal.impact.largeChange, requiresManualReview: proposal.impact.requiresManualReview,
+    } : null,
+    paragraphAnchors: proposal.paragraphAnchors, affectedResources: proposal.affectedResources,
+    dependsOn: proposal.dependsOn || [], operations: proposal.operations || [],
+  }
+}
+
+/** Create a pending write proposal with before snapshot, paragraph anchors and impact preview. */
+export async function createWriteProposal(workspace, projectRef, input = {}) {
+  const proposalId = `wp_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`
+  return withProjectTransaction(workspace, projectRef, async session => {
+    const info = await proposalTargetInfo(session, input, proposalId)
+    if (valuesEqual(info.beforeText, info.afterText)) throw new LibraryError('proposal-no-change', '提议内容与当前正典一致，无需创建。')
+    const beforeHash = hashProposalText(info.beforeText)
+    const sourceVersion = input.sourceVersion ?? input.target?.version ?? await proposalVersionFor(session, info.kind, info.path, info.beforeText)
+    const paragraphAnchors = Array.isArray(input.paragraphAnchors) && input.paragraphAnchors.length > 0
+      ? input.paragraphAnchors : buildParagraphAnchors(info.beforeText)
+    const resources = await collectWriteResources(session)
+    const names = proposalNames(info.kind, info.target, info.beforeValue, info.afterValue)
+    const impact = analyzeProposalImpact({
+      kind: info.kind, before: info.beforeValue, after: info.afterValue,
+      beforeText: info.beforeText, afterText: info.afterText, resources, names,
+      semanticFields: input.semanticFields,
+      proseTouched: info.kind === 'prose' || /^05_drafts\//.test(info.path),
+    })
+    const affectedResources = Array.isArray(input.affectedResources) ? input.affectedResources : impact.affectedResources
+    const expectedValue = input.guard?.expectedValue !== undefined ? input.guard.expectedValue
+      : (input.expectedValue !== undefined ? input.expectedValue : (info.beforeValue !== undefined ? info.beforeValue : info.beforeText))
+    const relatedHash = await relatedContextHash(session, info.path)
+    const dependsOn = Array.isArray(input.dependsOn) ? input.dependsOn.map(String).filter(Boolean) : []
+    const rawOperations = Array.isArray(input.operations) && input.operations.length > 0
+      ? input.operations : [{ id: proposalId, dependsOn, status: 'pending' }]
+    const sanitizedGraph = removeDependencyCycles(rawOperations)
+    const operations = sanitizedGraph.operations
+    const graph = validateProposalGraph(operations)
+    const explicitOperations = Array.isArray(input.operations) && input.operations.length > 0
+    if (graph.errors.length > 0 || graph.cycles.length > 0 || (explicitOperations && graph.missingRefs.length > 0)) {
+      const error = new LibraryError('invalid-proposal-graph', '提议操作依赖图无效或存在环，已拒绝创建。')
+      error.details = graph
+      throw error
+    }
+    const proposal = {
+      formatVersion: 1, id: proposalId, type: 'write-proposal', status: 'pending',
+      kind: info.kind, target: info.target, createdAt: new Date().toISOString(),
+      createdBy: String(input.createdBy || 'session-ai'),
+      before: {
+        snapshot: info.beforeValue !== undefined ? info.beforeValue : info.beforeText,
+        text: info.beforeText, hash: beforeHash, version: sourceVersion,
+      },
+      after: { text: info.afterText, value: info.afterValue !== undefined ? info.afterValue : info.afterText },
+      paragraphAnchors, affectedResources, impact,
+      requiresManualReview: impact.requiresManualReview === true,
+      guard: {
+        sourceVersion, expectedValue, manualLocked: info.manualLocked, relatedContextHash: relatedHash,
+      },
+      dependsOn, operations, operationGraph: { ...graph, removedEdges: sanitizedGraph.removedEdges },
+    }
+    const rel = `.novel/proposals/write-${proposalId}.json`
+    await session.write(rel, JSON.stringify(proposal, null, 2) + '\n')
+    return { proposal, fileName: rel }
+  }, { kind: 'create-write-proposal' })
+}
+
+export async function listWriteProposals(workspace, projectRef) {
+  return withProjectRead(workspace, projectRef, async session => {
+    const proposals = []
+    for (const entry of await session.list('.novel/proposals')) {
+      if (!entry.isFile || !entry.name.startsWith('write-') || !entry.name.endsWith('.json')) continue
+      try {
+        const proposal = JSON.parse((await session.read(`.novel/proposals/${entry.name}`)) || '{}')
+        if (isRecord(proposal) && proposal.type === 'write-proposal') proposals.push(summarizeWriteProposal(proposal))
+      } catch {}
+    }
+    proposals.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    return { proposals }
+  })
+}
+
+export async function previewWriteProposal(workspace, projectRef, input = {}) {
+  return withProjectRead(workspace, projectRef, async session => {
+    const { proposal } = await readWriteProposal(session, String(input.proposalId || input.id || ''))
+    const evaluated = await evaluateStoredProposal(session, proposal)
+    const resources = await collectWriteResources(session)
+    const impact = analyzeProposalImpact({
+      kind: proposal.kind, before: proposal.before?.snapshot, after: proposal.after?.value,
+      beforeText: proposal.before?.text || '', afterText: proposal.after?.text || '', resources,
+      names: proposalNames(proposal.kind, proposal.target || {}, proposal.before?.snapshot, proposal.after?.value),
+      semanticFields: proposal.impact?.semanticFields,
+      proseTouched: proposal.kind === 'prose' || /^05_drafts\//.test(proposal.target?.path || ''),
+    })
+    const manualReviewSatisfied = input.manualReviewConfirmed === true || input.reviewed === true
+    const requiresManualReview = proposal.requiresManualReview === true || impact.requiresManualReview === true
+    const proseBlocked = proposal.kind === 'prose'
+    const canApply = proposal.status === 'pending' && evaluated.guard.action === 'apply'
+      && (!requiresManualReview || manualReviewSatisfied) && !proseBlocked
+    return {
+      proposalId: proposal.id, status: proposal.status, kind: proposal.kind, target: proposal.target,
+      action: evaluated.guard.action, allowed: evaluated.guard.allowed, reasons: evaluated.guard.reasons,
+      guard: evaluated.guard, impact, requiresManualReview, manualReviewSatisfied,
+      missingUpstream: evaluated.missingUpstream, canApply,
+      note: proseBlocked ? '正文提议只供审阅；请通过创作工作台的草稿版本流程应用，不能直接覆盖正典。' : undefined,
+    }
+  })
+}
+
+export async function applyWriteProposal(workspace, projectRef, input = {}) {
+  if (input.confirmed !== true) throw new LibraryError('confirmation-required', '应用改设定提议必须由作者明确确认。')
+  const proposalId = String(input.proposalId || input.id || '')
+  return withProjectTransaction(workspace, projectRef, async session => {
+    const { proposal, rel } = await readWriteProposal(session, proposalId)
+    if (proposal.status === 'applied') throw new LibraryError('proposal-applied', '这份改设定提议已经应用过。')
+    if (proposal.status === 'rejected' || proposal.status === 'cancelled') throw new LibraryError('proposal-closed', '这份改设定提议已被驳回或取消。')
+    const manualReviewSatisfied = input.manualReviewConfirmed === true || input.reviewed === true
+    if (proposal.requiresManualReview === true && !manualReviewSatisfied) {
+      return {
+        proposalId, applied: false, action: 'manual_review_required', reasons: ['manual_review_required'],
+        requiresManualReview: true, message: '大改动（涉及正文或超过 6000 字）必须完成人工 review 后才能应用。',
+      }
+    }
+    if (proposal.kind === 'prose') {
+      return {
+        proposalId, applied: false, action: 'conflict', reasons: ['prose_requires_draft_workflow'],
+        message: '正文提议不能直接写入不可变版本；请通过创作工作台的草稿版本流程应用。',
+      }
+    }
+    if (!allowedWritePath(proposal.target?.path || '', proposal.kind)) throw new LibraryError('invalid-proposal-target', '提议目标路径不在允许范围内。')
+    const evaluated = await evaluateStoredProposal(session, proposal)
+    if (evaluated.guard.action !== 'apply') {
+      return {
+        proposalId, applied: false, action: evaluated.guard.action, reasons: evaluated.guard.reasons,
+        guard: evaluated.guard, missingUpstream: evaluated.missingUpstream,
+      }
+    }
+    await session.write(proposal.target.path, proposal.after.text)
+    const now = new Date().toISOString()
+    const updated = {
+      ...proposal, status: 'applied', appliedAt: now, appliedBy: 'author-confirmed',
+      appliedGuard: evaluated.guard, manualReviewConfirmed: manualReviewSatisfied,
+    }
+    await session.write(rel, JSON.stringify(updated, null, 2) + '\n')
+    return {
+      proposalId, applied: true, action: 'apply', path: proposal.target.path,
+      guard: evaluated.guard, impact: proposal.impact, requiresManualReview: proposal.requiresManualReview === true,
+      beforeHash: proposal.before?.hash, afterHash: hashProposalText(proposal.after.text),
+    }
+  }, { kind: 'apply-write-proposal' })
+}
+
+export async function rejectWriteProposal(workspace, projectRef, input = {}) {
+  return setWriteProposalClosed(workspace, projectRef, input, 'rejected')
+}
+
+export async function cancelWriteProposal(workspace, projectRef, input = {}) {
+  return setWriteProposalClosed(workspace, projectRef, input, 'cancelled')
+}
+
+async function setWriteProposalClosed(workspace, projectRef, input, status) {
+  const proposalId = String(input.proposalId || input.id || '')
+  return withProjectTransaction(workspace, projectRef, async session => {
+    const { proposal, rel } = await readWriteProposal(session, proposalId)
+    if (proposal.status === 'applied') throw new LibraryError('proposal-applied', '已应用的提议不能驳回或取消。')
+    const now = new Date().toISOString()
+    const updated = {
+      ...proposal, status, ...(status === 'rejected' ? { rejectedAt: now } : { cancelledAt: now }),
+    }
+    await session.write(rel, JSON.stringify(updated, null, 2) + '\n')
+    return { proposalId, status }
+  }, { kind: `${status}-write-proposal` })
 }

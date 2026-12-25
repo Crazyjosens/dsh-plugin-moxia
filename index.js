@@ -67,6 +67,12 @@ import {
   saveWorldSection,
   updateProjectMeta,
   withProjectRead,
+  applyWriteProposal,
+  cancelWriteProposal,
+  createWriteProposal,
+  listWriteProposals,
+  previewWriteProposal,
+  rejectWriteProposal,
 } from './project-store.js'
 import {
   assertChapterAcceptedForUsage,
@@ -102,7 +108,8 @@ import {
 import { deleteTechnique, listTechniques, saveTechnique } from './techniques-store.js'
 import { checkSkillConflicts, getSkillContent, listSkills, setProjectSkills } from './skill-store.js'
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
-import { acceptWorkbench, generateWorkbenchMemory, getWorkbenchState, resumeWorkbenchMemoryJobs, runPlanner, runWorkbenchRole, startWorkbench } from './workbench-core.js'
+import { acceptWorkbench, generateWorkbenchMemory, getWorkbenchState, resumeWorkbenchBudget, resumeWorkbenchMemoryJobs, runPlanner, runWorkbenchRole, startWorkbench, undoWorkbenchRevision } from './workbench-core.js'
+import { getUsageLedger } from './usage-ledger.js'
 import { createModelInvoker } from './model-bridge.js'
 import {
   getAuditStatus,
@@ -849,6 +856,12 @@ export function apply(ctx) {
       if (endpoint === 'memorySummarySave') return await serialize(async () => ({ ok: true, value: await saveMemorySummary(ws, projectId(), request) }))
       if (endpoint === 'memoryProposalApply') return await serialize(async () => ({ ok: true, value: await applyMemoryProposal(ws, projectId(), { proposalId: request.proposalId, confirmed: request.confirmed === true }) }))
       if (endpoint === 'memoryProposalReject') return await serialize(async () => ({ ok: true, value: await rejectMemoryProposal(ws, projectId(), request.proposalId) }))
+      if (endpoint === 'writeProposalCreate') return await serialize(async () => ({ ok: true, value: await createWriteProposal(ws, projectId(), request) }))
+      if (endpoint === 'writeProposalsList') return { ok: true, value: await listWriteProposals(ws, projectId()) }
+      if (endpoint === 'writeProposalPreview') return { ok: true, value: await previewWriteProposal(ws, projectId(), { proposalId: request.proposalId, manualReviewConfirmed: request.manualReviewConfirmed === true || request.reviewed === true }) }
+      if (endpoint === 'writeProposalApply') return await serialize(async () => ({ ok: true, value: await applyWriteProposal(ws, projectId(), { proposalId: request.proposalId, confirmed: request.confirmed === true, manualReviewConfirmed: request.manualReviewConfirmed === true || request.reviewed === true }) }))
+      if (endpoint === 'writeProposalReject') return await serialize(async () => ({ ok: true, value: await rejectWriteProposal(ws, projectId(), { proposalId: request.proposalId }) }))
+      if (endpoint === 'writeProposalCancel') return await serialize(async () => ({ ok: true, value: await cancelWriteProposal(ws, projectId(), { proposalId: request.proposalId }) }))
       if (endpoint === 'techniquesList') return { ok: true, value: { techniques: await listTechniques(ws, { query: request.query, scope: request.scope }) } }
       if (endpoint === 'techniqueSave') return await serialize(async () => ({ ok: true, value: { technique: await saveTechnique(ws, isRecord(request.technique) ? request.technique : {}) } }))
       if (endpoint === 'techniqueDelete') return await serialize(async () => ({ ok: true, value: await deleteTechnique(ws, text(request.id, 80)) }))
@@ -868,6 +881,7 @@ export function apply(ctx) {
           maxChars: request.maxChars, query: request.query, emotion: request.emotion,
           materialLimit: request.materialLimit, usedCardIds: request.usedCardIds,
           mode: request.mode, includePreviousDraft: request.includePreviousDraft === true,
+          budgetTokens: request.budgetTokens,
         }),
       }))
       if (endpoint === 'workbenchGet') {
@@ -883,6 +897,20 @@ export function apply(ctx) {
           runId: request.runId, action: request.action, invoke: createModelInvoker(ctx, sessionId), signal,
         }),
       }
+      if (endpoint === 'workbenchUndoRevision') return await serialize(async () => ({
+        ok: true,
+        value: await undoWorkbenchRevision(ws, projectId(), {
+          runId: request.runId, round: request.round, snapshotFile: request.snapshotFile, confirmed: request.confirmed === true,
+        }),
+      }))
+      if (endpoint === 'workbenchResumeBudget') return await serialize(async () => ({
+        ok: true,
+        value: await resumeWorkbenchBudget(ws, projectId(), {
+          runId: request.runId, addTokens: request.addTokens, limitTokens: request.limitTokens,
+          resume: request.resume === true, stop: request.stop === true, confirmed: request.confirmed === true,
+        }),
+      }))
+      if (endpoint === 'usageLedgerGet') return { ok: true, value: await getUsageLedger(ws, projectId()) }
       if (endpoint === 'workbenchPlanner') return {
         ok: true,
         value: await runPlanner(ws, projectId(), {

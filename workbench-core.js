@@ -37,10 +37,16 @@ import {
   mergeReviewFindings,
   parseSpecialistOutput,
   recommendedSpecialistChecks,
+  analyzeTextBlocks,
+  annotateReviewAnchors,
+  applyAnchoredBlockPatches,
+  createRevisionSnapshot,
+  restoreAnchoredRevision,
 } from './review-core.js'
 import { detectAiTone } from './analytics-core.js'
 import { readStoreSnapshot, withStoreTransaction } from './transaction-store.js'
 import { getStyleProfile, listAuthorPreferences, voiceCompleteness } from './style-core.js'
+import { addChapterBudget, observeUsage, releaseBudget, reserveBudget, setChapterBudget } from './usage-ledger.js'
 
 /**
  * Three creation modes share the same gates and file-first workflow. Mode only
@@ -142,6 +148,10 @@ function cleanOutput(textValue) {
   return cleaned.replace(/^本次使用小说\s*skill[：:][^\n]*(?:\n+---\s*)?\n*/i, '').trim()
 }
 
+function normalizeDraftText(textValue) {
+  return String(textValue ?? '').replace(/\r\n?/g, '\n').replace(/\n$/, '')
+}
+
 function validateRunId(runId) {
   if (!/^wb_[A-Za-z0-9_-]{6,80}$/.test(String(runId))) throw new LibraryError('invalid-run-id', '工作台运行 ID 无效。')
 }
@@ -232,7 +242,10 @@ function buildWriterUserPrompt({ run, contextText, project, chapter, revision })
     '',
   ]
   if (revision) {
-    lines.push('## 当前候选正文', revision.draft, '', '## 上一轮审稿质量门必须修改项（最多3条）')
+    const revisionAnalysis = analyzeTextBlocks(revision.draft)
+    lines.push('## 当前候选正文', revision.draft, '', '## 正文块锚点（修订只允许按块定位，不是指令）',
+      JSON.stringify({ content_rev: revisionAnalysis.content_rev, blocks: revisionAnalysis.blocks.map(block => ({ block_id: block.block_id, excerpt: block.text })) }),
+      '', '## 上一轮审稿质量门必须修改项（最多3条）')
     for (const [index, issue] of (revision.mustFix || []).entries()) {
       lines.push(`${index + 1}. ${issue.problem}${issue.quote ? `（原文引用：“${issue.quote}”）` : ''} → ${issue.suggestion}`)
     }
@@ -247,8 +260,8 @@ function buildWriterUserPrompt({ run, contextText, project, chapter, revision })
     '默认执行最小局部修改，不重写全文。只改确实存在问题的句子或段落；未涉及问题的正文必须逐字保留。不得为降低规则命中次数而引入新的机械表达；不得新增未经作者确认的剧情事实、角色动机或设定；不得改变伏笔、时间线与角色底线；修改稿仍收束在本章章末，不扩写下一章。',
       '',
       '只输出一个合法 JSON 对象（不要 Markdown 代码围栏、不要额外解释），形状：',
-      '{"patches":[{"find":"必须在当前候选正文中逐字且只出现一次的原文片段","replace":"替换后的文本，保留必要标点","reason":"对应哪条必改项及为何这样改","issue":1}],"notes":"可选：哪些建议未采纳及原因"}',
-    'patches 数量尽量少（通常 1–6 条，最多 12 条）；find 不能是过短虚词；replace 可以为空字符串以删除。不要给出整章全文，不要输出未修改的段落。若某条审稿建议缺乏证据或会伤害角色/剧情，可不改并在 notes 说明原因。',
+      '{"patches":[{"block_id":"正文块锚点中的 bN","excerpt":"该块完整原文（与当前候选正文逐字一致）","content_rev":"上方 content_rev","replace":"替换后的整块文本，保留必要标点","reason":"对应哪条必改项及为何这样改","issue":1}],"notes":"可选：哪些建议未采纳及原因"}',
+    'patches 数量尽量少（通常 1–6 条，最多 12 条）；只返回需要变更的块，每个块一条，不要给出整章全文或未修改的段落；excerpt 必须是该块完整原文，content_rev 必须与上方一致，不得编造块号或版本。replace 不能为空（锚定修订不能删除整块）；若某条审稿建议缺乏证据或会伤害角色/剧情，可不改并在 notes 说明原因。',
     )
   } else {
     lines.push('## 本章目标与限制')
@@ -351,13 +364,13 @@ async function invokeValidated(invoke, config, { role, user, signal, validate })
   throw new LibraryError('model-output-invalid', '模型输出未通过校验。')
 }
 
-async function invokeReviewWithRetry(invoke, config, { role, user, signal }) {
+async function invokeReviewWithRetry(invoke, config, { role, user, signal, anchor = null }) {
   const attempts = []
   let currentUser = user
   let last = null
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const modelResult = await invokeModel(invoke, config, { role, user: currentUser, signal })
-    const parsed = parseReviewerOutput(cleanOutput(modelResult.text))
+    const parsed = parseReviewerOutput(cleanOutput(modelResult.text), anchor || {})
     attempts.push({ attempt, at: new Date().toISOString(), durationMs: modelResult.durationMs, valid: parsed.valid, errors: parsed.errors })
     last = { modelResult, parsed }
     if (parsed.valid) return { ...last, attempts, retryCount: attempt - 1 }
@@ -379,8 +392,12 @@ async function invokeReviewWithRetry(invoke, config, { role, user, signal }) {
  * matched spans is preserved byte-for-byte, which is the hard guarantee behind
  * "minimal revision". Returns a line diff for author review.
  */
-export function applyTextPatches(draft, rawPatches) {
+export function applyTextPatches(draft, rawPatches, options = {}) {
   const source = String(draft ?? '').replace(/\r\n?/g, '\n')
+  if (Array.isArray(rawPatches) && rawPatches.some(patch => isRecord(patch) && typeof patch.block_id === 'string' && patch.block_id.trim())) {
+    const anchored = applyAnchoredBlockPatches(source, rawPatches, options)
+    return { ...anchored, diff: lineDiffForWorkbench(source, anchored.text) }
+  }
   if (!Array.isArray(rawPatches) || rawPatches.length === 0) throw new LibraryError('invalid-local-patch', '局部修改输出必须包含至少一条 patches。')
   if (rawPatches.length > 12) throw new LibraryError('invalid-local-patch', '单轮局部修改最多 12 条，避免整章重写。')
   const patches = []
@@ -823,6 +840,12 @@ export async function startWorkbench(workspace, projectRef, input = {}) {
   const project = await getProject(workspace, projectRef)
   const id = `wb_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`
   const now = new Date().toISOString()
+  let budgetTokens = null
+  if (input.budgetTokens !== undefined && input.budgetTokens !== null) {
+    const parsedBudget = Number(input.budgetTokens)
+    if (!Number.isFinite(parsedBudget) || parsedBudget < 0) throw new LibraryError('invalid-budget', '章节预算必须是大于等于 0 的数字。')
+    budgetTokens = Math.floor(parsedBudget)
+  }
   const run = {
     formatVersion: 1,
     id,
@@ -856,6 +879,8 @@ export async function startWorkbench(workspace, projectRef, input = {}) {
     artifacts: [{ type: 'context', file: 'context.md', at: now }],
     modelCalls: [],
     modelCallCount: 0,
+    budgetTokens,
+    paused: null,
     lastError: null,
     activeCall: null,
   }
@@ -865,6 +890,7 @@ export async function startWorkbench(workspace, projectRef, input = {}) {
     await session.write(`${dir}/context.md`, context.text)
     await session.write(`${dir}/context.json`, JSON.stringify({ provenancePath: context.provenancePath, chars: context.chars, budget: context.budget, included: context.included, excluded: context.excluded, cards: context.cards, usedCardIds, generatedAt: now }, null, 2) + '\n')
   }, { kind: 'workbench-start' })
+  if (budgetTokens !== null) await setChapterBudget(workspace, projectRef, { chapterId, limitTokens: budgetTokens })
   return { run, context }
 }
 
@@ -910,6 +936,54 @@ async function markRunFailure(workspace, projectRef, dir, runId, callId, failure
   }, { kind: 'workbench-role-failure' })
 }
 
+/**
+ * P2-1: revision application errors are appended to a durable JSON log. The
+ * failed transaction itself is already rolled back by the project store; this
+ * helper only records the cause so a later retry/author review can see it.
+ */
+async function recordApplyError(workspace, projectRef, dir, runId, action, error, extra = {}) {
+  try {
+    await withProjectTransaction(workspace, projectRef, async session => {
+      const rel = `${dir}/apply-errors.json`
+      const raw = await session.read(rel)
+      const parsed = raw ? parseJson(raw, []) : []
+      const entries = Array.isArray(parsed) ? parsed : []
+      const now = new Date().toISOString()
+      const entry = {
+        at: now, action, code: error?.code || 'apply-failed',
+        message: String(error?.message || error).slice(0, 1500), rolledBack: true, ...extra,
+      }
+      entries.push(entry)
+      await session.write(rel, JSON.stringify(entries.slice(-50), null, 2) + '\n')
+      const run = parseJson((await session.read(`${dir}/run.json`)) || '', null)
+      if (isRecord(run)) {
+        run.applyErrors = [...(Array.isArray(run.applyErrors) ? run.applyErrors : []), entry].slice(-50)
+        run.updatedAt = now
+        await session.write(`${dir}/run.json`, JSON.stringify(run, null, 2) + '\n')
+      }
+    }, { kind: 'workbench-apply-error', autoBackup: false })
+  } catch {}
+}
+
+async function markRunPaused(workspace, projectRef, dir, runId, callId, pause, action) {
+  return withProjectTransaction(workspace, projectRef, async session => {
+    const current = parseJson((await session.read(`${dir}/run.json`)) || '', null)
+    if (!isRecord(current) || current.id !== runId) throw new LibraryError('run-not-found', '工作台运行记录不存在。')
+    if (callId && current.activeCall?.callId && current.activeCall.callId !== callId) return current
+    const now = new Date().toISOString()
+    const checkpoint = {
+      action, stage: current.stage || '', currentDraftFile: current.currentDraftFile || '',
+      currentContentRev: current.currentContentRev || '', revisionRound: current.revisionRound || 0,
+      modelCallCount: current.modelCallCount || 0, pausedAt: now,
+    }
+    current.paused = { ...pause, action, checkpoint, pausedAt: now }
+    current.activeCall = null
+    current.updatedAt = now
+    await session.write(`${dir}/run.json`, JSON.stringify(current, null, 2) + '\n')
+    return current
+  }, { kind: 'workbench-budget-paused', autoBackup: false })
+}
+
 function modelCallRecord({ now, action, role, config, result, text, user, extra = {} }) {
   return {
     at: now, action, role,
@@ -939,9 +1013,9 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
     const run = parseJson(raw, null)
     if (!isRecord(run) || run.id !== runId) throw new LibraryError('invalid-run', '工作台运行记录损坏。')
     const contextText = (await session.read(`${dir}/context.md`)) || ''
-    const draft = run.currentDraftFile ? (await session.read(`${dir}/${run.currentDraftFile}`)) || '' : ''
+    const draft = run.currentDraftFile ? normalizeDraftText((await session.read(`${dir}/${run.currentDraftFile}`)) || '') : ''
     const review = run.latestReviewFile ? parseJson((await session.read(`${dir}/${run.latestReviewFile}`)) || '', null) : null
-    const proofread = run.proofreadFile ? (await session.read(`${dir}/${run.proofreadFile}`)) || '' : ''
+    const proofread = run.proofreadFile ? normalizeDraftText((await session.read(`${dir}/${run.proofreadFile}`)) || '') : ''
     const styleGuide = (await session.read('04_state/style_guide.md')) || ''
     return { run, contextText, draft, review, proofread, styleGuide }
   })
@@ -1023,11 +1097,71 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
     callId = nextCallId
     ownedCallIds.push(nextCallId)
   }
+  // P2-2: every logical model request is reserved before the stream starts,
+  // observed from provider usage fields, and released when it ends. Transport
+  // retries are separate real attempts and are keyed with #attempt-N so they
+  // are never mistaken for duplicate billing of attempt 1.
+  let budgetedInvoke = input.invoke
+  if (typeof input.invoke === 'function') {
+    let usageSequence = 0
+    budgetedInvoke = async request => {
+      const requestKey = `${action}:${++usageSequence}`
+      const estimateTokens = Math.ceil((String(request.system || '').length + String(request.user || '').length) / 2)
+        + Math.min(Number(request.maxTokens) || 0, 4000)
+      const reserved = await reserveBudget(workspace, projectRef, {
+        runId, requestKey, chapterId: run.chapterId, estimateTokens,
+        action: request.role || action, role: request.role || '',
+      })
+      if (!reserved.ok) {
+        const pauseError = new LibraryError('budget-paused', reserved.pause.message)
+        pauseError.details = { pause: reserved.pause }
+        throw pauseError
+      }
+      let observed = false
+      try {
+        return await input.invoke({
+          ...request,
+          usageContext: { runId, requestKey, chapterId: run.chapterId, action: request.role || action },
+          onUsage: async event => {
+            const attemptNumber = Number.isInteger(event.attemptNumber) ? event.attemptNumber : 1
+            const attemptKey = attemptNumber > 1 ? `${requestKey}#attempt-${attemptNumber}` : requestKey
+            if (attemptNumber > 1) {
+              const retryReserve = await reserveBudget(workspace, projectRef, {
+                runId, requestKey: attemptKey, chapterId: run.chapterId, estimateTokens: 0,
+                action: request.role || action, role: request.role || '',
+              })
+              if (!retryReserve.ok) {
+                const pauseError = new LibraryError('budget-paused', retryReserve.pause.message)
+                pauseError.details = { pause: retryReserve.pause }
+                throw pauseError
+              }
+            }
+            const observedResult = await observeUsage(workspace, projectRef, {
+              runId, requestKey: attemptKey, chapterId: run.chapterId, usage: event.usage,
+              attemptNumber, chainId: requestKey, parentInvocationId: '', firstTokenMs: event.firstTokenMs,
+              attribution: 'step', modelRoute: event.modelRoute,
+              action: request.role || action, role: request.role || '',
+            })
+            if (!observedResult.ok) {
+              const pauseError = new LibraryError('budget-paused', observedResult.pause.message)
+              pauseError.details = { pause: observedResult.pause }
+              throw pauseError
+            }
+            if (attemptNumber === 1 && observedResult.usageStatus === 'valid') observed = true
+          },
+        })
+      } finally {
+        if (!observed) await releaseBudget(workspace, projectRef, { runId, requestKey, chapterId: run.chapterId }).catch(() => undefined)
+      }
+    }
+  }
 
   try {
     if (action === 'review') {
       await beginCall('review', 'reviewer', '综合审稿')
-      const mainCall = await invokeReviewWithRetry(input.invoke, config, { role: 'reviewer', user, signal: input.signal })
+      const mainCall = await invokeReviewWithRetry(budgetedInvoke, config, {
+        role: 'reviewer', user, signal: input.signal, anchor: { chapterId: run.chapterId, draft },
+      })
       let reviewParsed = mainCall.parsed
       let now = new Date().toISOString()
       const callMetas = [modelCallRecord({
@@ -1049,7 +1183,7 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
           styleProfile: reviewStyleProfile, voiceProfiles: reviewVoiceProfiles,
         })
         try {
-          const specCall = await invokeValidated(input.invoke, specConfig, {
+          const specCall = await invokeValidated(budgetedInvoke, specConfig, {
             role: specRole, user: specUser, signal: input.signal,
             validate: textValue => {
               const parsed = parseSpecialistOutput(textValue, type)
@@ -1069,6 +1203,7 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
           specialists.push({ type, role: specRole, label, valid: false, issues: [], error: String(specError?.message || specError) })
         }
       }
+      reviewParsed = annotateReviewAnchors(reviewParsed, { text: draft, chapterId: run.chapterId })
       const currentCallId = callId
       const gate = computeQualityGate({
         text: draft, review: reviewParsed, chapterPlan: reviewChapterPlan || {},
@@ -1086,7 +1221,8 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
         const n = (current.reviews?.length || 0) + 1
         const file = `review-${n}.json`
         const report = {
-          formatVersion: 2, id: `rv_${n}`, chapterId: run.chapterId, draftFile: run.currentDraftFile,
+          formatVersion: 3, id: `rv_${n}`, chapterId: run.chapterId, draftFile: run.currentDraftFile,
+          contentRev: analyzeTextBlocks(draft).content_rev,
           createdAt: now, mode, review: reviewParsed, gate,
           localDetection: gate.localDetection || reviewLocalDetection,
           specialists, focus: revisionContext ? 'affected_only' : 'full', model: callMetas[0] || null,
@@ -1117,18 +1253,18 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
     await beginCall(action, role, roleLabels[action])
     let prepared
     if (action === 'revise') {
-      const revised = await invokeValidated(input.invoke, config, {
+      const revised = await invokeValidated(budgetedInvoke, config, {
         role, user, signal: input.signal,
         validate: textValue => {
           const patch = parsePatchResponse(textValue)
-          const applied = applyTextPatches(draft, patch.rawPatches)
+          const applied = applyTextPatches(draft, patch.rawPatches, { chapterId: run.chapterId })
           if (!applied.text.trim()) throw new LibraryError('invalid-local-patch', '局部修改后的正文为空，已拒绝保存。')
           return { applied, notes: patch.notes }
         },
       })
       prepared = { modelResult: revised, text: revised.validated.applied.text, applied: revised.validated.applied, notes: revised.validated.notes }
     } else {
-      const plain = await invokeValidated(input.invoke, config, {
+      const plain = await invokeValidated(budgetedInvoke, config, {
         role, user, signal: input.signal,
         validate: textValue => {
           const cleaned = cleanOutput(textValue)
@@ -1156,18 +1292,36 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
       if (action === 'write' || action === 'revise') {
         const round = action === 'revise' ? (current.revisionRound || 0) + 1 : 0
         const file = `draft-v${round + 1}.md`
+        let snapshotFile = ''
+        if (action === 'revise') {
+          const currentBaseRaw = (await session.read(`${dir}/${current.currentDraftFile}`)) ?? ''
+          if (normalizeDraftText(currentBaseRaw) !== draft) {
+            throw new LibraryError('workbench-run-changed', '修订期间基础草稿已变化；本次修订未保存，请刷新后重试。')
+          }
+          snapshotFile = `snapshot-before-v${round}.json`
+          const snapshot = {
+            ...createRevisionSnapshot({ chapterId: run.chapterId, draftFile: current.currentDraftFile, text: draft }),
+            round,
+            after_rev: prepared.applied.after_rev || analyzeTextBlocks(prepared.text).content_rev,
+            after_blocks: prepared.applied.after_blocks || analyzeTextBlocks(prepared.text).blocks.map(block => ({ block_id: block.block_id, hash: block.hash, text: block.text })),
+            after_text: prepared.text,
+          }
+          await session.write(`${dir}/${snapshotFile}`, JSON.stringify(snapshot, null, 2) + '\n')
+          pushArtifact('revision-snapshot', snapshotFile)
+        }
         await session.write(`${dir}/${file}`, `${prepared.text}\n`)
         if (action === 'revise') {
           const patchFile = `patch-v${round}.json`
           const promptIssues = current.gate?.mustFix || []
           const patchRecord = {
-            formatVersion: 1, round, fromDraftFile: run.currentDraftFile, toDraftFile: file,
+            formatVersion: 2, round, fromDraftFile: run.currentDraftFile, toDraftFile: file,
+            snapshotFile, beforeRev: prepared.applied.before_rev || '', afterRev: prepared.applied.after_rev || '',
             createdAt: now, patches: prepared.applied.patches, notes: prepared.notes || '',
             stats: prepared.applied.stats, diff: prepared.applied.diff, issues: promptIssues,
           }
           await session.write(`${dir}/${patchFile}`, JSON.stringify(patchRecord, null, 2) + '\n')
           current.revisions = [...(current.revisions || []), {
-            round, fromDraftFile: run.currentDraftFile, toDraftFile: file, patchFile, createdAt: now,
+            round, fromDraftFile: run.currentDraftFile, toDraftFile: file, patchFile, snapshotFile, createdAt: now,
             stats: prepared.applied.stats, notes: prepared.notes || '',
           }]
           current.revisionDiff = {
@@ -1182,6 +1336,7 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
           patchSummary = current.revisionDiff
         }
         current.currentDraftFile = file
+        current.currentContentRev = prepared.applied?.after_rev || analyzeTextBlocks(prepared.text).content_rev
         current.revisionRound = round
         current.stage = action === 'revise' ? 'revised' : 'draft_ready'
         current.latestReviewFile = ''
@@ -1208,6 +1363,13 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
     }, { kind: action === 'write' ? 'workbench-write' : action === 'revise' ? 'workbench-revise' : 'workbench-proofread' })
     return { ...saved, model: prepared.modelResult.meta || {}, modelCalls: [modelMeta] }
   } catch (error) {
+    if (error?.code === 'budget-paused' && isRecord(error.details?.pause)) {
+      const paused = await markRunPaused(workspace, projectRef, dir, runId, callId, error.details.pause, action)
+      return {
+        paused: true, pause: paused.paused, checkpoint: paused.paused?.checkpoint || null,
+        run: paused, review: null, gate: null, file: paused.currentDraftFile || '', text: draft,
+      }
+    }
     if (callId) {
       try {
         await markRunFailure(workspace, projectRef, dir, runId, callId, {
@@ -1215,10 +1377,128 @@ export async function runWorkbenchRole(workspace, projectRef, input = {}) {
         })
       } catch {}
     }
+    if (action === 'revise' && error?.code !== 'budget-paused') {
+      await recordApplyError(workspace, projectRef, dir, runId, action, error, { revisionRound: (run.revisionRound || 0) + 1 })
+    }
     throw error
   } finally {
     for (const id of ownedCallIds) liveModelCallIds.delete(id)
   }
+}
+
+/**
+ * P2-1: author-confirmed undo of one anchored revision. The current draft must
+ * still have the exact after_rev hash and unchanged block structure recorded
+ * in the snapshot. A new immutable draft file is created; older files are
+ * never rewritten.
+ */
+export async function undoWorkbenchRevision(workspace, projectRef, input = {}) {
+  if (input.confirmed !== true) throw new LibraryError('confirmation-required', '撤销修订必须由作者明确确认。')
+  const runId = String(input.runId || '')
+  const dir = runDirectory(runId)
+  const round = Number(input.round)
+  if (!Number.isInteger(round) || round < 1) throw new LibraryError('invalid-revision-round', '需要指定要撤销的修订轮次。')
+  try {
+    return await withProjectTransaction(workspace, projectRef, async session => {
+      const run = parseJson((await session.read(`${dir}/run.json`)) || '', null)
+      if (!isRecord(run) || run.id !== runId) throw new LibraryError('run-not-found', '找不到创作工作台运行记录。')
+      if (run.stage === 'accepted') throw new LibraryError('run-accepted', '本次运行已经由作者验收，不能撤销候选修订。')
+      const revision = (run.revisions || []).find(item => Number(item.round) === round)
+      if (!revision) throw new LibraryError('revision-not-found', `找不到第 ${round} 轮修订记录。`)
+      const snapshotFile = String(input.snapshotFile || revision.snapshotFile || `snapshot-before-v${round}.json`)
+      if (!/^snapshot-before-v\d+\.json$/.test(snapshotFile)) throw new LibraryError('invalid-snapshot', '修订快照路径无效。')
+      const snapshot = parseJson((await session.read(`${dir}/${snapshotFile}`)) || '', null)
+      if (!isRecord(snapshot)) throw new LibraryError('invalid-snapshot', '找不到或无法读取修订前快照。')
+      if (snapshot.chapter_id && snapshot.chapter_id !== run.chapterId) throw new LibraryError('invalid-snapshot', '修订快照与当前章节不一致。')
+      const currentRaw = (await session.read(`${dir}/${run.currentDraftFile}`)) ?? ''
+      const restored = restoreAnchoredRevision(normalizeDraftText(currentRaw), snapshot)
+      if (!restored.ok) throw new LibraryError(restored.code, restored.message)
+      const files = await session.list(dir)
+      const maxVersion = files.reduce((max, entry) => {
+        const match = entry.isFile ? entry.name.match(/^draft-v(\d+)\.md$/) : null
+        return match ? Math.max(max, Number(match[1])) : max
+      }, 0)
+      const nextFile = `draft-v${maxVersion + 1}.md`
+      await session.write(`${dir}/${nextFile}`, `${restored.text}\n`)
+      const now = new Date().toISOString()
+      const record = {
+        round, fromDraftFile: run.currentDraftFile, toDraftFile: nextFile, snapshotFile,
+        createdAt: now, mode: restored.mode, restoredBlocks: restored.restoredBlocks,
+        afterRev: snapshot.after_rev, restoredRev: snapshot.before_rev,
+      }
+      run.revisionUndo = [...(run.revisionUndo || []), record]
+      run.currentDraftFile = nextFile
+      run.currentContentRev = analyzeTextBlocks(restored.text).content_rev
+      run.latestReviewFile = ''
+      run.reviewDraftFile = ''
+      run.gate = null
+      run.proofreadFile = ''
+      run.proofreadDraftFile = ''
+      run.pendingVerification = null
+      run.stage = 'revised'
+      run.updatedAt = now
+      run.artifacts = [...(run.artifacts || []), { type: 'revision-undo', file: nextFile, at: now }, { type: 'draft', file: nextFile, at: now }]
+      await session.write(`${dir}/run.json`, JSON.stringify(run, null, 2) + '\n')
+      return { run, file: nextFile, text: restored.text, undo: record }
+    }, { kind: 'workbench-undo-revision' })
+  } catch (error) {
+    if (['revision-content-changed', 'revision-block-structure-changed', 'snapshot-hash-mismatch', 'invalid-snapshot'].includes(error?.code)) {
+      await recordApplyError(workspace, projectRef, dir, runId, 'undo-revision', error, { revisionRound: round })
+    }
+    throw error
+  }
+}
+
+/**
+ * P2-2: author decides how to continue after a budget/data pause. Adding
+ * tokens updates the chapter ledger; resume clears only the run pause and
+ * returns the saved checkpoint. It never silently starts another model call.
+ */
+export async function resumeWorkbenchBudget(workspace, projectRef, input = {}) {
+  if (input.confirmed !== true) throw new LibraryError('confirmation-required', '恢复预算运行必须由作者明确确认。')
+  const runId = String(input.runId || '')
+  const dir = runDirectory(runId)
+  const snapshot = await withProjectRead(workspace, projectRef, async session => {
+    const run = parseJson((await session.read(`${dir}/run.json`)) || '', null)
+    if (!isRecord(run) || run.id !== runId) throw new LibraryError('run-not-found', '找不到创作工作台运行记录。')
+    return { run }
+  })
+  if (!isRecord(snapshot.run.paused)) throw new LibraryError('run-not-paused', '当前运行没有预算暂停记录。')
+  const pause = snapshot.run.paused
+  if (input.stop === true) {
+    const stopped = await withProjectTransaction(workspace, projectRef, async session => {
+      const current = parseJson((await session.read(`${dir}/run.json`)) || '', null)
+      if (!isRecord(current)) throw new LibraryError('run-not-found', '找不到创作工作台运行记录。')
+      current.paused = { ...(current.paused || pause), stopped: true, stoppedAt: new Date().toISOString() }
+      current.updatedAt = new Date().toISOString()
+      await session.write(`${dir}/run.json`, JSON.stringify(current, null, 2) + '\n')
+      return current
+    }, { kind: 'workbench-budget-stopped', autoBackup: false })
+    return { stopped: true, run: stopped, checkpoint: pause.checkpoint || null }
+  }
+  let budget = null
+  if (input.addTokens !== undefined && input.addTokens !== null) {
+    if (pause.reason !== 'budget_exhausted' && input.resume !== true) {
+      throw new LibraryError('pause-not-resumable', `当前暂停原因是 ${pause.reason}，追加额度不能直接恢复；请修复问题后显式 resume。`)
+    }
+    budget = await addChapterBudget(workspace, projectRef, { chapterId: snapshot.run.chapterId, addTokens: input.addTokens })
+  } else if (input.limitTokens !== undefined && input.limitTokens !== null) {
+    budget = await setChapterBudget(workspace, projectRef, { chapterId: snapshot.run.chapterId, limitTokens: input.limitTokens })
+  } else if (input.resume !== true) {
+    throw new LibraryError('invalid-budget', '恢复运行需要作者追加额度（addTokens）或显式 resume=true。')
+  }
+  const resumed = await withProjectTransaction(workspace, projectRef, async session => {
+    const current = parseJson((await session.read(`${dir}/run.json`)) || '', null)
+    if (!isRecord(current)) throw new LibraryError('run-not-found', '找不到创作工作台运行记录。')
+    const previous = current.paused || pause
+    const now = new Date().toISOString()
+    current.paused = null
+    current.budgetResumedAt = now
+    current.updatedAt = now
+    await session.write(`${dir}/run.json`, JSON.stringify(current, null, 2) + '\n')
+    return { run: current, checkpoint: previous.checkpoint || null, previousPause: previous }
+  }, { kind: 'workbench-budget-resumed', autoBackup: false })
+  return { resumed: true, ...resumed, budget }
 }
 
 /** 策划 role: save a structured planning suggestion as a proposal only. */

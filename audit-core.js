@@ -21,6 +21,8 @@ import {
   computeQualityGate,
   parseReviewerOutput,
   renderReviewMarkdown,
+  annotateReviewAnchors,
+  analyzeTextBlocks,
 } from './review-core.js'
 import { parseCsv } from './project-format.js'
 import { detectAiTone } from './analytics-core.js'
@@ -87,16 +89,18 @@ export async function runChapterReview(workspace, projectRef, input = {}) {
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     modelResult = await invokeRoleModel(input.invoke, 'reviewer', user, input.signal)
     const text = cleanOutput(modelResult.text)
-    review = parseReviewerOutput(text)
+    review = parseReviewerOutput(text, { chapterId, draft: draft.content })
     attempts.push({ attempt, valid: review.valid, errors: review.errors })
     if (review.valid || attempt >= 2 || input.signal?.aborted) break
     user = `${baseUser}\n\n## 系统校验反馈（上一次审稿 JSON 无效，最多再试一次）\n${review.errors.join('；')}\n请重新输出完整合法的 JSON，保留六项 rubric 与 evidence，不要 Markdown 围栏。`
   }
+  review = annotateReviewAnchors(review, { text: draft.content, chapterId })
   const gate = computeQualityGate({ text: draft.content, review, chapterPlan: chapter.plan || {}, memory, styleGuide, characters: [], detectorOptions: { genre: project.genre || '' } })
   const id = timestampId('review')
   const createdAt = new Date().toISOString()
   const report = {
-    formatVersion: 2, id, type: 'chapter-review', projectId: project.id,
+    formatVersion: 3, id, type: 'chapter-review', projectId: project.id,
+    contentRev: analyzeTextBlocks(draft.content).content_rev,
     chapterId, chapterTitle: chapter.title, version: draft.version, draftFile: `05_drafts/${chapterId}/${draft.version}.md`,
     createdAt, review, gate, localDetection: gate.localDetection || localDetection, reviewAttempts: attempts,
     model: modelResult.meta || {}, status: 'report-only',
