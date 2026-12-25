@@ -20,6 +20,8 @@
  *   node project-tool.mjs forecast <workspace> <projectId> --show <id>
  *   node project-tool.mjs forecast <workspace> <projectId> --select <id> --branch <branch-1> [--note "..."]
  *   node project-tool.mjs forecast <workspace> <projectId> --create --file <branches.json> [--chapter ch_003] [--count 3] [--horizon 5] [--intent "..."]
+ *   node project-tool.mjs volume-plan <workspace> <projectId> [--list | --show <id> | --create --file <pkg.json>]
+ *   node project-tool.mjs graph <workspace> <projectId> [--save] [--diff <snapshotId>] [--diff-latest]
  *   node project-tool.mjs skills <workspace>
  *   node project-tool.mjs techniques <workspace> [--query "..."]
  *   node project-tool.mjs search <workspace> --query "..." [--scope card,chapter,memory,skill] [--project <id|目录名>] [--limit 10] [--rebuild]
@@ -29,6 +31,8 @@ import { LibraryError } from './core.js'
 import { listProjects } from './project-store.js'
 import { createOutlineBatchProposal, listOutlineBatches } from './project-outline.js'
 import { createForecastFromBranches, getForecast, listForecasts, selectForecastBranch } from './forecast.js'
+import { createVolumePlanCandidate, getVolumePlanCandidate, listVolumePlanCandidates } from './volume-planning.js'
+import { getRelationshipGraph, listRelationshipGraphSnapshots } from './relationship-graph.js'
 import { annotateReferencesStale, getMemory, listReferenceReport, proposeChapterMemory } from './project-memory.js'
 import { assembleWritingContext, recommendCards } from './recommend-core.js'
 import { listSkills } from './skill-store.js'
@@ -48,7 +52,7 @@ function flag(args, name) {
 
 async function run() {
   const [command, workspace, projectRef, ...rest] = process.argv.slice(2)
-  if (!command || !workspace) throw new LibraryError('usage', '需要命令与工作区路径。支持 list / context / recommend / propose-memory / propose-outline / outline-batches / forecast / proposals / skills / techniques / search。')
+  if (!command || !workspace) throw new LibraryError('usage', '需要命令与工作区路径。支持 list / context / recommend / propose-memory / propose-outline / outline-batches / forecast / volume-plan / graph / proposals / skills / techniques / search。')
   if (command === 'list') return { ok: true, projects: await listProjects(workspace) }
   if (command === 'skills') return { ok: true, ...(await listSkills(workspace)) }
   if (command === 'techniques') return { ok: true, techniques: await listTechniques(workspace, { query: option(rest, '--query') }) }
@@ -173,7 +177,33 @@ async function run() {
     }
     throw new LibraryError('usage', '用法：forecast <workspace> <projectId> --list | --show <id> | --select <id> --branch <branch-1> | --create --file <branches.json>')
   }
-  throw new LibraryError('usage', '未知命令。支持 list / context / recommend / propose-memory / propose-outline / outline-batches / forecast / proposals / skills / techniques / search。')
+  if (command === 'volume-plan') {
+    if (flag(rest, '--show')) {
+      const id = option(rest, '--show')
+      if (!id) throw new LibraryError('usage', '用法：volume-plan <workspace> <projectId> --show <id>')
+      return { ok: true, candidate: await getVolumePlanCandidate(workspace, projectRef, { id }) }
+    }
+    if (flag(rest, '--create')) {
+      const file = option(rest, '--file')
+      if (!file) throw new LibraryError('usage', '用法：volume-plan <workspace> <projectId> --create --file <pkg.json>')
+      let payload
+      try { payload = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')) } catch (error) { throw new LibraryError('bad-json', `四层规划 JSON 读取失败：${error.message || error}`) }
+      const result = await createVolumePlanCandidate(workspace, projectRef, { ...payload, createdBy: 'project-tool-ai' })
+      return { ok: true, ...result }
+    }
+    return { ok: true, ...(await listVolumePlanCandidates(workspace, projectRef)) }
+  }
+  if (command === 'graph') {
+    if (flag(rest, '--snapshots')) return { ok: true, ...(await listRelationshipGraphSnapshots(workspace, projectRef)) }
+    const diffId = option(rest, '--diff')
+    const result = await getRelationshipGraph(workspace, projectRef, {
+      save: flag(rest, '--save'),
+      baseSnapshotId: diffId,
+      diffFromLatest: flag(rest, '--diff-latest'),
+    })
+    return { ok: true, ...result }
+  }
+  throw new LibraryError('usage', '未知命令。支持 list / context / recommend / propose-memory / propose-outline / outline-batches / forecast / volume-plan / graph / proposals / skills / techniques / search。')
 }
 
 run().then(result => {

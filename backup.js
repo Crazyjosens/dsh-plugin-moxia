@@ -8,7 +8,7 @@
  * engine as normal edits.
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fsyncDirectory, writeFileAtomic, writeJsonAtomic } from './atomic-write.js'
 import {
@@ -31,6 +31,7 @@ import {
   recoverTransactionsLocked,
 } from './transaction-store.js'
 import { controlDirectory, withWorkspaceLock } from './workspace-lock.js'
+import { PROJECT_META_REL, REGISTRY_REL, safeDirName } from './project-store.js'
 
 export const BACKUP_FORMAT_VERSION = 1
 export const BACKUPS_RELATIVE = '.dsh/novel-materials/backups'
@@ -594,4 +595,219 @@ export async function applyRestore(workspace, planId, options = {}) {
 export async function restoreFullBackup(workspace, idOrPath, options = {}) {
   const preview = await previewRestore(workspace, idOrPath, options)
   return applyRestore(workspace, preview.id, options)
+}
+
+// ---------------------------------------------------------------------------
+// P4-4 Restore a project from a verified backup as a NEW project directory.
+// Flow: verify backup → extract into a hidden staging directory on the same
+// volume → validate the staged project loads → atomic rename to new name.
+// Existing target directories and the original project/backup are never touched.
+// ---------------------------------------------------------------------------
+
+function findBackupProjectRoots(verified) {
+  const keys = new Set(verified.dataByPath.keys())
+  const dirs = new Set()
+  for (const rel of keys) {
+    const slash = rel.indexOf('/')
+    if (slash > 0) {
+      const top = rel.slice(0, slash)
+      if (top !== '.dsh' && (keys.has(`${top}/${PROJECT_META_REL}`) || keys.has(`${top}/00_premise.md`))) dirs.add(top)
+    }
+  }
+  if (keys.has(PROJECT_META_REL) || keys.has('00_premise.md')) dirs.add('')
+  return [...dirs].sort().map(sourceDir => {
+    let projectId = ''
+    let title = sourceDir
+    const rawMeta = verified.dataByPath.get(sourceDir ? `${sourceDir}/${PROJECT_META_REL}` : PROJECT_META_REL)
+    if (rawMeta) {
+      try {
+        const meta = JSON.parse(rawMeta.toString('utf8').replace(/^\uFEFF/, ''))
+        if (isRecord(meta)) {
+          if (typeof meta.title === 'string') title = meta.title
+          if (typeof meta.id === 'string') projectId = meta.id
+        }
+      } catch {}
+    }
+    return { sourceDir, projectId, title: title || sourceDir || '根目录作品' }
+  })
+}
+
+function selectBackupProject(verified, sourceProject) {
+  const roots = findBackupProjectRoots(verified)
+  if (roots.length === 0) throw new LibraryError('project-not-in-backup', '备份中未找到可识别的小说项目目录（缺少 .novel/project.json 或 00_premise.md）。')
+  const wanted = String(sourceProject || '').trim()
+  if (wanted) {
+    const matches = roots.filter(root => root.sourceDir === wanted || root.projectId === wanted || root.title === wanted)
+    if (matches.length === 1) return matches[0]
+    const error = new LibraryError(matches.length === 0 ? 'project-not-in-backup' : 'project-ambiguous',
+      matches.length === 0 ? `备份中找不到指定作品：${wanted}` : `备份中匹配到多个同名作品，请用目录名指定 sourceProject：${wanted}`)
+    error.details = { candidates: roots }
+    throw error
+  }
+  if (roots.length === 1) return roots[0]
+  const error = new LibraryError('project-ambiguous', '备份中包含多个小说项目，请用 sourceProject 指定要恢复为新项目的那一本。')
+  error.details = { candidates: roots }
+  throw error
+}
+
+function backupProjectFiles(verified, sourceDir) {
+  const prefix = sourceDir ? `${sourceDir}/` : ''
+  const out = []
+  for (const [rel, bytes] of verified.dataByPath.entries()) {
+    if (prefix && !rel.startsWith(prefix)) continue
+    const relPath = prefix ? rel.slice(prefix.length) : rel
+    if (relPath === '' || relPath.startsWith('.dsh/')) continue
+    validateRelativePath(relPath)
+    if (relPath.endsWith('.json') && bytes.includes(0)) throw new LibraryError('invalid-backup', `备份项目文件包含非法空字节：${relPath}`)
+    out.push({ relPath, bytes })
+  }
+  out.sort((a, b) => a.relPath.localeCompare(b.relPath))
+  if (out.length === 0) throw new LibraryError('project-not-in-backup', '备份中该作品没有可恢复的文件。')
+  const relSet = new Set(out.map(item => item.relPath))
+  if (!relSet.has(PROJECT_META_REL) && !relSet.has('00_premise.md')) {
+    throw new LibraryError('invalid-project-meta', '备份中的作品缺少 .novel/project.json 与 00_premise.md，无法加载。')
+  }
+  if (relSet.has(PROJECT_META_REL)) {
+    const raw = out.find(item => item.relPath === PROJECT_META_REL).bytes.toString('utf8')
+    try {
+      const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''))
+      if (!isRecord(parsed)) throw new Error('not object')
+    } catch { throw new LibraryError('invalid-project-meta', '备份中的 .novel/project.json 不是合法 JSON 对象，已拒绝恢复。') }
+  }
+  return out
+}
+
+async function pathExists(abs) {
+  try { await lstat(abs); return true } catch (error) { if (error?.code === 'ENOENT') return false; throw error }
+}
+
+/** Read-only validation + persisted restore-as-new-project plan. */
+export async function previewRestoreProjectAsNew(workspace, idOrPath, options = {}) {
+  return withWorkspaceLock(workspace, { purpose: 'restore project as new preview', timeoutMs: options.timeoutMs }, async () => {
+    await recoverTransactionsLocked(workspace)
+    const directory = await locateBackup(workspace, idOrPath)
+    const verified = await verifyBackup(directory)
+    const source = selectBackupProject(verified, options.sourceProject)
+    const files = backupProjectFiles(verified, source.sourceDir)
+    const targetDir = safeDirName(options.directory || options.newName || options.name || source.title)
+    const title = String(options.title || '').trim().slice(0, 200) || source.title || targetDir
+    if (await pathExists(join(workspace, targetDir))) {
+      throw new LibraryError('project-exists', `目标作品目录“${targetDir}”已存在，恢复为新项目不会覆盖已有目录。`)
+    }
+    const now = new Date()
+    const plan = {
+      formatVersion: 1,
+      kind: 'restore-project-as-new',
+      id: randomUUID(),
+      backupId: verified.manifest.id,
+      backupDirectory: directory,
+      backupCreatedAt: verified.manifest.createdAt || '',
+      sourceDir: source.sourceDir,
+      sourceTitle: source.title,
+      sourceProjectId: source.projectId,
+      targetDir,
+      title,
+      fileCount: files.length,
+      totalBytes: files.reduce((sum, item) => sum + item.bytes.length, 0),
+      createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + PLAN_TTL_MS).toISOString(),
+    }
+    await mkdir(restoreRoot(workspace), { recursive: true })
+    await writeJsonAtomic(join(restoreRoot(workspace), `${plan.id}.json`), plan)
+    return plan
+  })
+}
+
+async function validateStagedProject(stagingDir, expectedId, expectedTitle) {
+  let meta
+  try {
+    meta = JSON.parse((await readFile(join(stagingDir, PROJECT_META_REL), 'utf8')).replace(/^\uFEFF/, ''))
+  } catch { throw new LibraryError('restore-project-invalid', '暂存项目元数据无法解析，已中止恢复。') }
+  if (!isRecord(meta) || meta.id !== expectedId || typeof meta.title !== 'string' || meta.title !== expectedTitle || meta.title === '') {
+    throw new LibraryError('restore-project-invalid', '暂存项目元数据校验未通过，已中止恢复。')
+  }
+  let hasLayout = false
+  for (const marker of ['00_premise.md', '03_outline', '04_state']) {
+    if (await pathExists(join(stagingDir, marker))) { hasLayout = true; break }
+  }
+  if (!hasLayout) throw new LibraryError('restore-project-invalid', '暂存目录缺少项目布局标记（00_premise.md / 03_outline / 04_state），已中止恢复。')
+  return true
+}
+
+/** Apply a previewed restore-project-as-new plan. Never overwrites any existing path. */
+export async function applyRestoreProjectAsNew(workspace, planId, options = {}) {
+  if (!/^[0-9a-f-]{36}$/i.test(String(planId || ''))) throw new LibraryError('invalid-plan', '恢复计划 ID 非法。')
+  const result = await withWorkspaceLock(workspace, { purpose: 'restore project as new apply', timeoutMs: options.timeoutMs }, async () => {
+    await recoverTransactionsLocked(workspace)
+    const planPath = join(restoreRoot(workspace), `${planId}.json`)
+    const plan = await readJsonIfExists(planPath)
+    if (!plan || plan.kind !== 'restore-project-as-new') throw new LibraryError('plan-not-found', '恢复为新项目计划不存在或类型不匹配。')
+    if (plan.usedAt) throw new LibraryError('plan-used', '这个恢复计划已经应用过，请重新预览。')
+    if (Date.now() > Date.parse(plan.expiresAt)) throw new LibraryError('plan-expired', '恢复预览已过期，请重新预览。')
+    const verified = await verifyBackup(plan.backupDirectory)
+    if (verified.manifest.id !== plan.backupId) throw new LibraryError('backup-changed', '备份在预览后发生了变化，请重新预览。')
+    const files = backupProjectFiles(verified, plan.sourceDir)
+    const targetAbs = resolveInside(workspace, plan.targetDir).target
+    if (await pathExists(targetAbs)) throw new LibraryError('project-exists', `目标作品目录“${plan.targetDir}”已存在，拒绝覆盖。`)
+
+    // Hidden dot-directory staging on the same filesystem; projectCandidateDirs skips dot dirs.
+    const staging = join(workspace, `.restore-project-${randomUUID().slice(0, 8)}.staging`)
+    const now = new Date().toISOString()
+    const projectId = randomUUID()
+    let renamed = false
+    try {
+      await mkdir(staging, { recursive: false })
+      for (const item of files) {
+        const { target } = resolveInside(staging, item.relPath)
+        await mkdir(dirname(target), { recursive: true })
+        await writeFile(target, item.bytes)
+      }
+      let originalMeta = {}
+      try {
+        const raw = JSON.parse((await readFile(join(staging, PROJECT_META_REL), 'utf8')).replace(/^\uFEFF/, ''))
+        if (isRecord(raw)) originalMeta = raw
+      } catch {}
+      const meta = {
+        ...originalMeta,
+        formatVersion: 1,
+        id: projectId,
+        title: plan.title || originalMeta.title || plan.targetDir,
+        updatedAt: now,
+      }
+      await writeJsonAtomic(join(staging, PROJECT_META_REL), meta)
+      await writeJsonAtomic(join(staging, '.novel', 'restore-origin.json'), {
+        formatVersion: 1, backupId: plan.backupId, sourceDir: plan.sourceDir,
+        originalProjectId: plan.sourceProjectId || originalMeta.id || '', restoredAt: now, planId: plan.id,
+      })
+      await validateStagedProject(staging, projectId, meta.title)
+      await fsyncDirectory(staging)
+      if (await pathExists(targetAbs)) throw new LibraryError('project-exists', `目标作品目录“${plan.targetDir}”已存在，拒绝覆盖。`)
+      await rename(staging, targetAbs)
+      renamed = true
+      await fsyncDirectory(workspace)
+
+      // Non-authoritative registry index (same entry shape as createProject).
+      let registry = { version: 1, projects: [] }
+      try {
+        const parsed = JSON.parse(await readFile(join(workspace, ...REGISTRY_REL.split('/')), 'utf8'))
+        if (isRecord(parsed) && Array.isArray(parsed.projects)) registry = parsed
+      } catch {}
+      registry.projects = registry.projects.filter(item => item && item.id !== projectId)
+      registry.projects.push({ id: projectId, path: plan.targetDir, title: meta.title, createdAt: meta.createdAt || now, updatedAt: now })
+      await mkdir(dirname(join(workspace, ...REGISTRY_REL.split('/'))), { recursive: true })
+      await writeJsonAtomic(join(workspace, ...REGISTRY_REL.split('/')), registry)
+      await writeJsonAtomic(planPath, { ...plan, usedAt: now, restoredProjectId: projectId })
+      return {
+        projectId,
+        directory: plan.targetDir,
+        title: meta.title,
+        restoredFiles: files.length,
+        backupId: plan.backupId,
+        sourceDir: plan.sourceDir,
+      }
+    } finally {
+      if (!renamed) await rm(staging, { recursive: true, force: true }).catch(() => undefined)
+    }
+  })
+  return result
 }
