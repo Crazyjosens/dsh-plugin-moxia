@@ -41,6 +41,7 @@
 
 - `project-tool.mjs` 新增 `search`、`propose-outline`、`outline-batches`、`forecast`、`volume-plan`、`graph`、`genre-examples` 等命令；`backup-tool.mjs` 新增 `preview-project` / `restore-project`。
 - 同步更新 [README.md](README.md)，面向普通用户说明上述功能与界面入口。
+- 工作区全文检索以 Node 内置 `node:sqlite`（FTS5）为主，建议 Node.js 22.13 及以上；旧版节点自动降级至 MiniSearch。CI 测试矩阵相应调整为 Node 22 / 24。
 
 ### 修复
 

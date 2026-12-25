@@ -436,7 +436,7 @@ function closeDatabase(db) {
  */
 export async function syncRetrievalIndex(workspace, options = {}) {
   const db = await openDatabase(workspace)
-  if (!db) return { available: false, reason: 'node:sqlite unavailable', engine: 'minisearch' }
+  if (!db) return { available: false, reason: 'node:sqlite unavailable; requires Node.js >= 22.13 for FTS5, falling back to MiniSearch', engine: 'minisearch' }
   try {
     const docs = await collectRetrievalDocs(workspace)
     const now = new Date().toISOString()
