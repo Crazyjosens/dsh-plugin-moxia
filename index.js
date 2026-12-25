@@ -132,6 +132,7 @@ import {
   analyzeAuthorEditPreferences,
   checkStyleDrift,
   confirmAuthorPreference,
+  generateQuantitativeStyle,
   generateStyleProfile,
   getDetectorSettings,
   getStyleProfile,
@@ -883,7 +884,7 @@ export function apply(ctx) {
       if (endpoint === 'projectSkillsSet') return await serialize(async () => ({ ok: true, value: await setProjectSkills(ws, projectId(), { skills: request.skills }) }))
       if (endpoint === 'skillsCheck') return { ok: true, value: { conflicts: await checkSkillConflicts(ws, Array.isArray(request.names) ? request.names : []) } }
       if (endpoint === 'recommendCards') return { ok: true, value: await recommendCards(ws, projectId(), { chapter: request.chapter || '', query: request.query || '', emotion: request.emotion || '', limit: request.limit, cooldown: request.cooldown, includeRecent: request.includeRecent === true, allowOtherGenre: request.allowOtherGenre === true }) }
-      if (endpoint === 'writingContext') return { ok: true, value: await assembleWritingContext(ws, projectId(), { chapter: request.chapter || '', maxChars: request.maxChars, query: request.query || '', emotion: request.emotion || '', goals: request.goals || '', constraints: request.constraints || '', characters: request.characters, materialLimit: request.materialLimit, includePreviousDraft: request.includePreviousDraft === true, writeLog: request.writeLog !== false }) }
+      if (endpoint === 'writingContext') return { ok: true, value: await assembleWritingContext(ws, projectId(), { chapter: request.chapter || '', maxChars: request.maxChars, query: request.query || '', emotion: request.emotion || '', goals: request.goals || '', constraints: request.constraints || '', characters: request.characters, materialLimit: request.materialLimit, includePreviousDraft: request.includePreviousDraft === true, writeLog: request.writeLog !== false, scene: typeof request.scene === 'string' ? request.scene : '' }) }
 
       // -----------------------------------------------------------------
       // Round 3: five-role workbench, review center and audit reports
@@ -1042,6 +1043,14 @@ export function apply(ctx) {
           samples: Array.isArray(request.samples) ? request.samples : [],
           chapterIds: Array.isArray(request.chapterIds) ? request.chapterIds : undefined,
           force: request.force === true,
+        }),
+      }))
+      if (endpoint === 'styleQuantitativeGenerate') return await serialize(async () => ({
+        ok: true,
+        value: await generateQuantitativeStyle(ws, projectId(), {
+          chapterIds: Array.isArray(request.chapterIds) ? request.chapterIds : undefined,
+          chapterScenes: isRecord(request.chapterScenes) ? request.chapterScenes : undefined,
+          chapterGenres: isRecord(request.chapterGenres) ? request.chapterGenres : undefined,
         }),
       }))
       if (endpoint === 'styleSubjectiveSave') return await serialize(async () => ({ ok: true, value: await updateStyleProfileSubjective(ws, projectId(), {

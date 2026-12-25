@@ -17,6 +17,7 @@
  *   buildProgressView(project, outline, memory, options?)
  *   buildDashboard(project, outline, memory, characters, options?)
  */
+import { readFileSync } from 'node:fs'
 
 export const CHAPTER_STATUSES = ['待规划', '待写作', '草稿', '待审稿', '修改中', '已定稿']
 export const FORESHADOW_STATUSES = ['待埋设', '已埋设', '推进中', '待回收', '已回收', '已废弃']
@@ -1642,6 +1643,272 @@ export const AI_TONE_LIMITS = Object.freeze({
 const TONE_SEVERITY_RANK = Object.freeze({ low: 1, medium: 2, high: 3, blocker: 4 })
 const RULE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/
 
+// ---------------------------------------------------------------------------
+// P3-1: tiered expression clues (T1 single occurrence / T2 same-paragraph
+// cluster / T3 whole-text density). Rule data lives in data/ai-tone-tiers.json
+// so authors can add or remove rules without touching code. Findings are
+// advisory evidence only and live in `detection.tiers`, separate from the hard
+// gate and from the legacy `findings` list.
+
+export const AI_TONE_TIER_RULES_SOURCE = 'data/ai-tone-tiers.json'
+export const AI_TONE_TIER_DISCLAIMER = '分级表达线索由本地自建规则表（data/ai-tone-tiers.json）确定性扫描生成，只作修改建议与人工判断线索；不判断作者身份，不给出 AI 指数，不自动改稿，也不进入质量门禁。'
+const AI_TONE_TIER_NAMES = ['T1', 'T2', 'T3']
+const AI_TONE_TIER_METRICS = ['le-density', 'paragraph-uniformity', 'period-run', 'basic-word-density']
+
+function loadAiToneTierRuleset() {
+  const empty = { version: 0, tiers: {}, rules: [], notes: [] }
+  let parsed
+  try {
+    parsed = JSON.parse(readFileSync(new URL('./data/ai-tone-tiers.json', import.meta.url), 'utf8'))
+  } catch (error) {
+    return { ...empty, notes: [`分级规则表读取失败：${error instanceof Error ? error.message : String(error)}`] }
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.rules)) return { ...empty, notes: ['分级规则表格式无效，已忽略。'] }
+  const notes = []
+  const rules = []
+  for (const raw of parsed.rules) {
+    if (!isRecord(raw)) continue
+    const id = toText(raw.id).trim()
+    const tier = toText(raw.tier).trim().toUpperCase()
+    if (!RULE_ID_RE.test(id) || !AI_TONE_TIER_NAMES.includes(tier)) continue
+    const base = {
+      id,
+      tier,
+      category: toText(raw.category).trim().slice(0, 20) || '表达',
+      title: toText(raw.title).trim().slice(0, 60) || id,
+      severity: ['low', 'medium', 'high'].includes(raw.severity) ? raw.severity : 'low',
+      scope: raw.scope === 'narration' ? 'narration' : 'any',
+      suggestion: toText(raw.suggestion).trim().slice(0, 300),
+      message: toText(raw.message).trim().slice(0, 200),
+      regexes: [],
+    }
+    if (tier === 'T3') {
+      const metric = toText(raw.metric).trim()
+      if (!AI_TONE_TIER_METRICS.includes(metric)) { notes.push(`规则 ${id} 的指标未知，已忽略。`); continue }
+      rules.push({ ...base, ...raw, id, tier, metric, regexes: [] })
+      continue
+    }
+    for (const pattern of (Array.isArray(raw.patterns) ? raw.patterns : []).slice(0, 20)) {
+      const source = toText(pattern).trim()
+      if (source === '' || source.length > 200) continue
+      try {
+        base.regexes.push(new RegExp(source, 'gu'))
+      } catch {
+        notes.push(`规则 ${id} 的正则无效，已忽略：${source.slice(0, 30)}`)
+      }
+    }
+    if (base.regexes.length === 0) { notes.push(`规则 ${id} 没有可用模式，已忽略。`); continue }
+    if (tier === 'T2') base.paragraphMin = clampInteger(raw.paragraphMin, 2, 2, 20)
+    rules.push(base)
+  }
+  return { version: Number.isFinite(parsed.version) ? parsed.version : 0, tiers: isRecord(parsed.tiers) ? parsed.tiers : {}, rules, notes }
+}
+
+const AI_TONE_TIER_RULESET = loadAiToneTierRuleset()
+const TONE_TIER_RULES = AI_TONE_TIER_RULESET.rules
+export const AI_TONE_TIER_RULE_IDS = Object.freeze(TONE_TIER_RULES.map(rule => rule.id))
+
+function isIndexInsideDialogue(dialogueSpans, index) {
+  for (const span of dialogueSpans) {
+    if (index >= span.start && index < span.end) return true
+    if (span.start > index) break
+  }
+  return false
+}
+
+function collectTierRegexHits(layout, rule, dialogueSpans) {
+  const hits = []
+  for (const regex of rule.regexes) {
+    regex.lastIndex = 0
+    let match
+    let guard = 0
+    while ((match = regex.exec(layout.text)) !== null && guard < 500) {
+      guard += 1
+      if (match[0].length === 0) { regex.lastIndex += 1; continue }
+      const start = match.index
+      const length = match[0].length
+      if (rule.scope === 'narration' && isIndexInsideDialogue(dialogueSpans, start)) continue
+      hits.push({ start, length, matched: match[0] })
+    }
+    regex.lastIndex = 0
+  }
+  return normalizeToneHits(hits)
+}
+
+function makeTierFinding(layout, rule, hits, info) {
+  const count = info.count ?? hits.length
+  const threshold = info.threshold ?? 1
+  const message = info.message || rule.message || `${rule.title}：命中 ${count} 处（阈值 ${threshold}）。`
+  const locations = hits.slice(0, 50).map(hit => makeToneLocation(layout, hit, hit.reason || `${rule.tier} · ${rule.title}`))
+  return {
+    ruleId: rule.id,
+    tier: rule.tier,
+    category: rule.category,
+    title: rule.title,
+    severity: rule.severity,
+    kind: 'advisory',
+    message,
+    suggestion: rule.suggestion,
+    count,
+    threshold,
+    locations,
+  }
+}
+
+function evaluateTierDensityRule(layout, rule) {
+  if (rule.metric === 'le-density') {
+    const minParagraphs = clampInteger(rule.minParagraphs, 3, 1, 1000)
+    if (layout.paragraphs.length < minParagraphs) return null
+    const minPerParagraph = toFiniteNumber(rule.minPerParagraph, 2.5)
+    const rows = layout.paragraphs.map(paragraph => {
+      const body = layout.text.slice(paragraph.start, paragraph.end)
+      return { paragraph, count: (body.match(/了/gu) || []).length, body }
+    })
+    const total = rows.reduce((sum, row) => sum + row.count, 0)
+    const average = rows.length > 0 ? total / rows.length : 0
+    if (!(average > minPerParagraph)) return null
+    let flagged = rows.filter(row => row.count > minPerParagraph)
+    if (flagged.length === 0) {
+      const peak = Math.max(...rows.map(row => row.count))
+      flagged = rows.filter(row => row.count === peak)
+    }
+    const hits = flagged.map(row => ({
+      start: row.paragraph.start,
+      length: row.paragraph.end - row.paragraph.start,
+      matched: row.body,
+      reason: `「了」${row.count} 个`,
+    }))
+    return {
+      hits,
+      threshold: roundTo(minPerParagraph, 2),
+      message: `「了」字全文共 ${total} 个，平均每段 ${roundTo(average, 2)} 个（超过 ${minPerParagraph} 个/段才提示）；标记 ${flagged.length} 个高密度段落，供作者判断是否保留。`,
+    }
+  }
+  if (rule.metric === 'paragraph-uniformity') {
+    const runLength = clampInteger(rule.runLength, 5, 3, 50)
+    const maxDiff = clampInteger(rule.maxSentenceDiff, 1, 0, 10)
+    const minSentences = clampInteger(rule.minParagraphSentences, 1, 1, 50)
+    const counts = layout.paragraphs.map(paragraph => (layout.sentencesByParagraph.get(paragraph.number) || []).length)
+    const flagged = new Map()
+    let runStart = -1
+    const closeRun = endIndex => {
+      if (runStart >= 0 && endIndex - runStart + 1 >= runLength) {
+        for (let index = runStart; index <= endIndex; index += 1) flagged.set(index, counts[index])
+      }
+      runStart = -1
+    }
+    for (let index = 0; index < layout.paragraphs.length; index += 1) {
+      if (counts[index] < minSentences) { closeRun(index - 1); continue }
+      if (runStart < 0) { runStart = index; continue }
+      if (Math.abs(counts[index] - counts[index - 1]) <= maxDiff) continue
+      closeRun(index - 1)
+      runStart = index
+    }
+    closeRun(layout.paragraphs.length - 1)
+    if (flagged.size === 0) return null
+    const hits = [...flagged.keys()].sort((a, b) => a - b).map(index => {
+      const paragraph = layout.paragraphs[index]
+      return {
+        start: paragraph.start,
+        length: paragraph.end - paragraph.start,
+        matched: layout.text.slice(paragraph.start, paragraph.end),
+        reason: `${flagged.get(index)} 句`,
+      }
+    })
+    return {
+      hits,
+      threshold: runLength,
+      message: `连续 ${runLength} 段及以上句子数差值不超过 ${maxDiff}，共标记 ${flagged.size} 个段长过于均匀的段落（对白密集处可保留）。`,
+    }
+  }
+  if (rule.metric === 'period-run') {
+    const runLength = clampInteger(rule.runLength, 10, 3, 100)
+    const flagged = []
+    let run = []
+    const flush = () => {
+      if (run.length >= runLength) flagged.push(...run)
+      run = []
+    }
+    for (const sentence of layout.sentences) {
+      const body = layout.text.slice(sentence.start, sentence.end).trim()
+      if (/。[”’」』）】》]*$/u.test(body)) run.push(sentence)
+      else flush()
+    }
+    flush()
+    if (flagged.length === 0) return null
+    const hits = flagged.map(sentence => ({
+      start: sentence.start,
+      length: sentence.end - sentence.start,
+      matched: layout.text.slice(sentence.start, sentence.end),
+    }))
+    return {
+      hits,
+      threshold: runLength,
+      message: `连续 ${runLength} 句及以上都以句号收尾，共标记 ${flagged.length} 句；可适度打散，但不要机械替换标点。`,
+    }
+  }
+  if (rule.metric === 'basic-word-density') {
+    const words = (Array.isArray(rule.words) ? rule.words : []).map(word => toText(word).trim()).filter(Boolean).slice(0, 20)
+    if (words.length === 0) return null
+    const minCount = clampInteger(rule.minCount, 4, 1, 1000)
+    const minPer1000 = Math.max(0, toFiniteNumber(rule.minPer1000, 2))
+    const hits = normalizeToneHits(findLiteralToneHits(layout.text, words))
+    const count = hits.length
+    const density = layout.nonSpaceChars > 0 ? (count / layout.nonSpaceChars) * 1000 : 0
+    if (count < minCount || !(density >= minPer1000)) return null
+    return {
+      hits,
+      threshold: minCount,
+      message: `「${words.join('/')}」全文共 ${count} 次（超过 ${minCount - 1} 次且密度 ≥${minPer1000} 次/千字才提示，当前 ${roundTo(density, 2)} 次/千字）；换成具体描述或删除。`,
+    }
+  }
+  return null
+}
+
+function evaluateToneTiers(layout, config) {
+  const result = { T1: [], T2: [], T3: [] }
+  if (layout.paragraphs.length === 0) return result
+  const dialogueSpans = collectDialogueSegments(layout).sort((a, b) => a.start - b.start)
+  for (const rule of TONE_TIER_RULES) {
+    if (config.disabledRules.includes(rule.id)) continue
+    if (rule.tier === 'T3') {
+      let info = null
+      try { info = evaluateTierDensityRule(layout, rule) } catch { info = null }
+      if (!info) continue
+      const hits = (info.hits || []).filter(hit => !isToneHitExcepted(rule.id, hit, config.exceptions))
+      if (hits.length === 0) continue
+      result.T3.push(makeTierFinding(layout, rule, hits, { count: hits.length, threshold: info.threshold ?? 1, message: info.message }))
+      continue
+    }
+    let hits
+    try { hits = collectTierRegexHits(layout, rule, dialogueSpans) } catch { continue }
+    hits = hits.filter(hit => !isToneHitExcepted(rule.id, hit, config.exceptions))
+    if (hits.length === 0) continue
+    if (rule.tier === 'T1') {
+      result.T1.push(makeTierFinding(layout, rule, hits, { count: hits.length, threshold: 1 }))
+      continue
+    }
+    const paragraphMin = rule.paragraphMin || 2
+    const groups = new Map()
+    for (const hit of hits) {
+      const paragraphIndex = locateParagraphIndex(layout, hit.start)
+      const paragraphNumber = paragraphIndex >= 0 ? layout.paragraphs[paragraphIndex].number : 1
+      if (!groups.has(paragraphNumber)) groups.set(paragraphNumber, [])
+      groups.get(paragraphNumber).push(hit)
+    }
+    const flagged = []
+    for (const group of groups.values()) if (group.length >= paragraphMin) flagged.push(...group)
+    if (flagged.length === 0) continue
+    flagged.sort((a, b) => a.start - b.start)
+    result.T2.push(makeTierFinding(layout, rule, flagged, {
+      count: flagged.length,
+      threshold: paragraphMin,
+      message: `同段聚集：${flagged.length} 处命中分布在达到「同段 ≥${paragraphMin} 次」的段落里（单次出现不标记）。`,
+    }))
+  }
+  return result
+}
+
 function toneCharLength(value) {
   return Array.from(value).length
 }
@@ -2663,7 +2930,7 @@ export function normalizeDetectorOptions(options = {}) {
   const genre = toText(source.genre).trim().slice(0, 40)
   const genreProfile = resolveGenreProfile(genre)
   const { rules: customRules, rejected: rejectedCustomRules } = normalizeCustomToneRules(source.customRules)
-  const allIds = new Set([...BUILTIN_RULE_IDS, ...customRules.map(rule => rule.id)])
+  const allIds = new Set([...BUILTIN_RULE_IDS, ...AI_TONE_TIER_RULE_IDS, ...customRules.map(rule => rule.id)])
   const thresholds = {}
   if (isRecord(source.thresholds)) {
     const entries = Object.entries(source.thresholds)
@@ -2811,6 +3078,7 @@ export function detectAiTone(text, options = {}) {
   findings.sort((a, b) => (TONE_SEVERITY_RANK[b.severity] - TONE_SEVERITY_RANK[a.severity])
     || ((a.locations[0]?.index ?? 0) - (b.locations[0]?.index ?? 0))
     || (a.ruleId < b.ruleId ? -1 : a.ruleId > b.ruleId ? 1 : 0))
+  const tierResult = evaluateToneTiers(layout, config)
   const hardErrorCount = findings.filter(finding => finding.kind === 'hard_error').length
   const styleFindingCount = findings.length - hardErrorCount
   let highestSeverity = 'none'
@@ -2857,6 +3125,23 @@ export function detectAiTone(text, options = {}) {
     chars: toneCharLength(input),
     summary: { totalFindings: findings.length, hardErrorCount, styleFindingCount, highestSeverity },
     findings,
+    tiers: {
+      formatVersion: 1,
+      rulesVersion: AI_TONE_TIER_RULESET.version,
+      rulesSource: AI_TONE_TIER_RULES_SOURCE,
+      tierDefinitions: AI_TONE_TIER_RULESET.tiers,
+      T1: tierResult.T1,
+      T2: tierResult.T2,
+      T3: tierResult.T3,
+      summary: {
+        T1: tierResult.T1.length,
+        T2: tierResult.T2.length,
+        T3: tierResult.T3.length,
+        total: tierResult.T1.length + tierResult.T2.length + tierResult.T3.length,
+      },
+      notes: AI_TONE_TIER_RULESET.notes,
+      disclaimer: AI_TONE_TIER_DISCLAIMER,
+    },
     renwei,
     rulesUsed: [...new Set(findings.map(finding => finding.ruleId))].sort(),
     disclaimer: AI_TONE_DISCLAIMER,

@@ -243,20 +243,35 @@ function styleRuleText(rules) {
 
 function buildStyleProfileContext(profile, activeRules) {
   const lines = []
-  if (isRecord(profile) && isRecord(profile.objective)) {
-    const o = profile.objective
+  if (isRecord(profile) && (isRecord(profile.objective) || isRecord(profile.quantitative))) {
     lines.push('# 已保存的文风档案（作者验收样本的统计基线与作者偏好；只作参考，不是硬性模板）')
-    lines.push(`- 档案修订：${profile.revision ?? profile.updatedAt ?? '未知'}；分析样本 ${o.sampleCount ?? o.samples ?? '—'} 篇，共 ${o.totalChars ?? '—'} 字。`)
-    if (o.narrativePerson) lines.push(`- 叙述人称观测：${JSON.stringify(o.narrativePerson).slice(0, 400)}（以作者确认的视角规则为准）`)
-    if (o.sentenceLength) lines.push(`- 句长分布：${JSON.stringify({ p10: o.sentenceLength.p10, p25: o.sentenceLength.p25, median: o.sentenceLength.median, p75: o.sentenceLength.p75, p90: o.sentenceLength.p90 }).slice(0, 300)}；战斗、对白、高潮允许合理变化。`)
-    if (o.paragraphLength) lines.push(`- 段长分布：${JSON.stringify({ p10: o.paragraphLength.p10, median: o.paragraphLength.median, p90: o.paragraphLength.p90 }).slice(0, 300)}；不要为贴合统计切断自然段落。`)
-    if (o.dialogue) lines.push(`- 对白占比（观测）：${JSON.stringify(o.dialogue).slice(0, 240)}`)
-    if (o.rhythm) lines.push(`- 节奏/信息密度（启发式）：${JSON.stringify(o.rhythm).slice(0, 320)}`)
-    const styleNotes = {}
-    for (const key of ['psychology', 'action', 'environment', 'humorIrony', 'sceneTransitions', 'openings', 'endings']) {
-      if (o[key]) styleNotes[key] = o[key]
+    if (isRecord(profile.objective)) {
+      const o = profile.objective
+      lines.push(`- 档案修订：${profile.revision ?? profile.updatedAt ?? '未知'}；分析样本 ${o.sampleCount ?? o.samples ?? '—'} 篇，共 ${o.totalChars ?? '—'} 字。`)
+      if (o.narrativePerson) lines.push(`- 叙述人称观测：${JSON.stringify(o.narrativePerson).slice(0, 400)}（以作者确认的视角规则为准）`)
+      if (o.sentenceLength) lines.push(`- 句长分布：${JSON.stringify({ p10: o.sentenceLength.p10, p25: o.sentenceLength.p25, median: o.sentenceLength.median, p75: o.sentenceLength.p75, p90: o.sentenceLength.p90 }).slice(0, 300)}；战斗、对白、高潮允许合理变化。`)
+      if (o.paragraphLength) lines.push(`- 段长分布：${JSON.stringify({ p10: o.paragraphLength.p10, median: o.paragraphLength.median, p90: o.paragraphLength.p90 }).slice(0, 300)}；不要为贴合统计切断自然段落。`)
+      if (o.dialogue) lines.push(`- 对白占比（观测）：${JSON.stringify(o.dialogue).slice(0, 240)}`)
+      if (o.rhythm) lines.push(`- 节奏/信息密度（启发式）：${JSON.stringify(o.rhythm).slice(0, 320)}`)
+      const styleNotes = {}
+      for (const key of ['psychology', 'action', 'environment', 'humorIrony', 'sceneTransitions', 'openings', 'endings']) {
+        if (o[key]) styleNotes[key] = o[key]
+      }
+      if (Object.keys(styleNotes).length) lines.push(`- 写法线索（启发式，仅辅助）：${JSON.stringify(styleNotes).slice(0, 900)}`)
     }
-    if (Object.keys(styleNotes).length) lines.push(`- 写法线索（启发式，仅辅助）：${JSON.stringify(styleNotes).slice(0, 900)}`)
+    const q = isRecord(profile.quantitative) ? profile.quantitative : null
+    const qm = q && isRecord(q.metrics) ? q.metrics : null
+    if (qm) {
+      const parts = []
+      if (isRecord(qm.sentenceLength)) parts.push(`句长均值 ${qm.sentenceLength.mean} / 中位 ${qm.sentenceLength.median} / 变异系数 ${qm.sentenceLength.cv}`)
+      if (typeof qm.dialogueRatio === 'number') parts.push(`对话占比 ${Math.round(qm.dialogueRatio * 100)}%`)
+      if (typeof qm.adjectiveDensityPer1000 === 'number') parts.push(`形容词密度 ${qm.adjectiveDensityPer1000}/千字`)
+      if (isRecord(qm.paragraphLengthVariance)) parts.push(`段长方差 ${qm.paragraphLengthVariance.variance}`)
+      if (typeof qm.leDensityPer1000 === 'number') parts.push(`「了」密度 ${qm.leDensityPer1000}/千字`)
+      if (typeof qm.synonymCycleRate === 'number') parts.push(`同义词循环率 ${qm.synonymCycleRate}`)
+      if (typeof qm.subjectOmissionRate === 'number') parts.push(`主语省略率 ${qm.subjectOmissionRate}`)
+      if (parts.length) lines.push(`- 量化风格层（作者已验收样本 ${q.totalChars ?? '—'} 字，观察值非硬模板）：${parts.join('；')}。`)
+    }
     const sub = isRecord(profile.subjective) ? profile.subjective : {}
     const likes = Array.isArray(sub.likes) ? sub.likes : (typeof sub.likes === 'string' && sub.likes ? [sub.likes] : [])
     const dislikes = Array.isArray(sub.dislikes) ? sub.dislikes : (typeof sub.dislikes === 'string' && sub.dislikes ? [sub.dislikes] : [])
@@ -269,6 +284,18 @@ function buildStyleProfileContext(profile, activeRules) {
   const rulesText = styleRuleText(activeRules)
   if (rulesText) lines.push('', '# 作者已确认的文风规则（仅 active；冲突按工作区规则交作者裁决）', rulesText)
   return lines.join('\n')
+}
+
+const SCENE_CONTEXT_ALIASES = Object.freeze({
+  '对话': 'dialogue', '对白': 'dialogue', dialogue: 'dialogue',
+  '打斗': 'fight', '战斗': 'fight', fight: 'fight', action: 'fight',
+  '群像': 'ensemble', ensemble: 'ensemble', '群戏': 'ensemble',
+})
+
+function normalizeSceneContextKey(value) {
+  const raw = String(value ?? '').trim()
+  if (raw === '') return ''
+  return SCENE_CONTEXT_ALIASES[raw] || SCENE_CONTEXT_ALIASES[raw.toLowerCase()] || ''
 }
 
 async function writeContextLog(workspace, project, record) {
@@ -318,6 +345,9 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     } catch { return [] }
   })()
   const activeRulesText = styleRuleText(activeRules)
+  const sceneKey = normalizeSceneContextKey(input.scene)
+  const quantitativeScenes = styleProfile && isRecord(styleProfile.quantitative) && isRecord(styleProfile.quantitative.scenes) ? styleProfile.quantitative.scenes : null
+  const sceneCard = sceneKey && quantitativeScenes && isRecord(quantitativeScenes[sceneKey]) ? quantitativeScenes[sceneKey] : null
   const recommended = await recommendCards(workspace, projectRef, { chapter: chapter?.id || '', query: input.query || '', emotion: input.emotion || '', limit: input.materialLimit || 2 })
 
   // Reuse the project-wide part across chapters. The cache key is based on
@@ -462,6 +492,15 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     const textValue = recommended.recommendations.map((item, index) => `${index + 1}. 《${item.title}》（id=${item.cardId}，匹配分 ${item.score}）\n   - 推荐理由：${item.reasons.join('；')}\n   - 适用位置：${item.position}\n   - 可迁移方法：${item.method}\n   - 风险：${item.risks.join('；') || '无明显风险，仍需原创化'}\n   - 原创化变体建议：${item.variationSuggestion}`).join('\n')
     pushSection(sections, 7, '智能检索出的素材参考（只借鉴方法）', textValue, '.dsh/novel-materials/library.json')
   }
+  // P3-2: scene overrides stay in the dynamic tier so the stable prefix bytes
+  // never move when the author switches scene; only differing metrics enter.
+  if (sceneCard && isRecord(sceneCard.override) && Object.keys(sceneCard.override).length > 0) {
+    const overrideLines = Object.entries(sceneCard.override).slice(0, 12).map(([metric, diff]) => {
+      const delta = Number(diff?.delta)
+      return `- ${metric}：${diff?.value}（总体基线 ${diff?.baseline}，差值 ${Number.isFinite(delta) && delta > 0 ? '+' : ''}${diff?.delta}）`
+    })
+    pushSection(sections, 6, `场景风格差异（${sceneCard.scene || sceneKey}，仅本次场景参考）`, `以下是作者已验收样本在该场景相对总体基线的差异，只作稀疏参考，不是硬性模板；与作者设定、章纲冲突时以后者为准。\n${overrideLines.join('\n')}`, `${project.directory}/.novel/style/profile.json`)
+  }
 
   // Special skills are appended at the very tail of the message so toggling or
   // editing them never shifts the stable prefix. Priority stays 2 so the
@@ -536,7 +575,7 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     },
     cardIds: recommended.recommendations.map(item => item.cardId),
     sections: allSections.map(section => ({ title: section.title, source: section.source, tier: section.tier, priority: section.priority, mandatory: section.mandatory === true, includedChars: section.includedChars, truncated: section.truncated === true, excludedByBudget: section.excludedByBudget === true })),
-    inputs: { query: input.query || '', emotion: input.emotion || '', goals: input.goals || '', constraints: input.constraints || '' },
+    inputs: { query: input.query || '', emotion: input.emotion || '', goals: input.goals || '', constraints: input.constraints || '', scene: input.scene || '' },
   }
   let provenancePath = ''
   if (input.writeLog !== false) {

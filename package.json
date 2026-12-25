@@ -37,6 +37,7 @@
     "index.js",
     "client.js",
     "core.js",
+    "data/ai-tone-tiers.json",
     "atomic-write.js",
     "workspace-lock.js",
     "schema.js",
