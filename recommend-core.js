@@ -17,7 +17,7 @@ import { parseMarkdownSections, sha1 } from './project-format.js'
 import { CHAPTER_SECTION_DEFS } from './project-outline.js'
 import { commitFileChangesLocked, recoverTransactionsLocked } from './transaction-store.js'
 import { withWorkspaceLock } from './workspace-lock.js'
-import { readCachedProjectText } from './context-cache.js'
+import { getSharedContextBundle, readCachedProjectText } from './context-cache.js'
 import { getStyleProfile, listAuthorPreferences } from './style-core.js'
 
 function chapterNo(value) {
@@ -199,10 +199,10 @@ export async function recommendCards(workspace, projectRef, input = {}) {
 // ---------------------------------------------------------------------------
 // Context assembly with provenance
 
-function pushSection(sections, priority, title, textValue, source, mandatory = false) {
+function pushSection(sections, priority, title, textValue, source, mandatory = false, tier = 'dynamic') {
   const value = String(textValue ?? '').trim()
   if (!value) return
-  sections.push({ priority, title, text: value, source, truncated: false, includedChars: 0, mandatory })
+  sections.push({ priority, title, text: value, source, truncated: false, includedChars: 0, mandatory, tier })
 }
 
 async function getWorldRelevant(workspace, project) {
@@ -280,8 +280,6 @@ async function writeContextLog(workspace, project, record) {
   return rel
 }
 
-const sharedContextCache = new Map()
-
 function cloneContextSections(sections) {
   return sections.map(section => ({
     ...section, includedChars: 0, includedText: undefined, truncated: false,
@@ -332,32 +330,28 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
   const sharedKey = sha1(JSON.stringify({
     projectId: project.id, title: project.title, genre: project.genre || '', intro: project.intro || '', preferences: project.preferences || '',
     premise: project.documents.premise || '', styleGuide: project.documents.styleGuide || '', lockedWorldText, otherWorldText,
-    book: outline.book.sections.map(section => [section.title, section.content]),
     defaultSkill: skills.defaultSkill ? [skills.defaultSkill.name, skills.defaultSkill.version] : null,
-    specialSkills: skills.specialSkills.map(skill => [skill.name, skill.title, skill.version]),
     styleProfile: styleProfile ? [styleProfile.id || '', styleProfile.revision ?? '', styleProfile.updatedAt || '', styleProfile.sourceFingerprint || ''] : null,
     activeRulesText,
   }))
-  const sharedHit = sharedContextCache.has(sharedKey)
-  let sharedBundle = sharedContextCache.get(sharedKey)
-  if (!sharedBundle) {
+  // Static tier (P1-2): default preferences -> core settings -> style profile
+  // -> character voice files. Special skills are appended to the message tail
+  // later so the stable prefix never moves when they change.
+  const sharedBundle = getSharedContextBundle(sharedKey, () => {
     const sharedSections = []
-    if (skills.defaultSkill) pushSection(sharedSections, 1, '默认创作偏好（novel-creation-preferences，始终生效）', skills.defaultSkill.content, `.dsh/skills/${skills.defaultSkill.directory}/SKILL.md`, true)
-    for (const skill of skills.specialSkills) pushSection(sharedSections, 2, `作品专项 Skill：${skill.title}（仅本作绑定）`, skill.content, `.dsh/skills/${skill.directory}/SKILL.md`)
-    pushSection(sharedSections, 1, '作品元数据与创作偏好', `书名：${project.title}\n题材：${project.genre || '未设置'}\n简介：${project.intro || '未填写'}\n创作偏好：${project.preferences || '未另行设置（沿用默认偏好）'}`, `${project.directory}/.novel/project.json`)
-    pushSection(sharedSections, 3, '故事内核（00_premise.md）', project.documents.premise, `${project.directory}/00_premise.md`)
-    pushSection(sharedSections, 1, '世界观硬性规则（不得擅自变更）', lockedWorldText, `${project.directory}/01_world.md`, true)
-    if (otherWorldText) pushSection(sharedSections, 5, '相关世界观设定', otherWorldText, `${project.directory}/01_world.md`)
-    pushSection(sharedSections, 4, '全书大纲', outline.book.sections.map(section => `### ${section.title}\n${section.content}`).join('\n\n'), `${project.directory}/03_outline/book.md`)
+    if (skills.defaultSkill) pushSection(sharedSections, 1, '默认创作偏好（novel-creation-preferences，始终生效）', skills.defaultSkill.content, `.dsh/skills/${skills.defaultSkill.directory}/SKILL.md`, true, 'prefix')
+    pushSection(sharedSections, 1, '作品元数据与创作偏好', `书名：${project.title}\n题材：${project.genre || '未设置'}\n简介：${project.intro || '未填写'}\n创作偏好：${project.preferences || '未另行设置（沿用默认偏好）'}`, `${project.directory}/.novel/project.json`, false, 'prefix')
+    pushSection(sharedSections, 3, '故事内核（00_premise.md）', project.documents.premise, `${project.directory}/00_premise.md`, false, 'prefix')
+    pushSection(sharedSections, 1, '世界观硬性规则（不得擅自变更）', lockedWorldText, `${project.directory}/01_world.md`, true, 'prefix')
+    if (otherWorldText) pushSection(sharedSections, 5, '相关世界观设定', otherWorldText, `${project.directory}/01_world.md`, false, 'prefix')
     const savedStyle = styleProfile ? buildStyleProfileContext(styleProfile, []) : ''
-    pushSection(sharedSections, 3, '文风档案（作者验收样本统计与已确认审美；不是硬模板）', savedStyle, `${project.directory}/.novel/style/profile.json`)
-    if (activeRulesText) pushSection(sharedSections, 1, '作者已确认的文风规则（仅 active；与默认偏好冲突交作者裁决）', activeRulesText, `${project.directory}/.novel/style/preferences.json / .dsh/novel-materials/author-style-preferences.json`, true)
-    pushSection(sharedSections, 9, '文风锚点', project.documents.styleGuide, `${project.directory}/04_state/style_guide.md`)
-    sharedBundle = { sections: sharedSections }
-    if (sharedContextCache.size >= 40) sharedContextCache.clear()
-    sharedContextCache.set(sharedKey, sharedBundle)
-  }
-  const sections = cloneContextSections(sharedBundle.sections)
+    pushSection(sharedSections, 3, '文风档案（作者验收样本统计与已确认审美；不是硬模板）', savedStyle, `${project.directory}/.novel/style/profile.json`, false, 'prefix')
+    if (activeRulesText) pushSection(sharedSections, 1, '作者已确认的文风规则（仅 active；与默认偏好冲突交作者裁决）', activeRulesText, `${project.directory}/.novel/style/preferences.json / .dsh/novel-materials/author-style-preferences.json`, true, 'prefix')
+    pushSection(sharedSections, 9, '文风锚点', project.documents.styleGuide, `${project.directory}/04_state/style_guide.md`, false, 'prefix')
+    return { sections: sharedSections }
+  })
+  const sharedHit = sharedBundle.hit
+  const prefixSections = cloneContextSections(sharedBundle.bundle.sections)
 
   // Characters involved in this chapter plan / explicit list, or all if small.
   // Sorted by chapter relevance; core voice/persona fields get their own high
@@ -397,11 +391,30 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     coreBlocks.push(`# ${parsed.title || character.id}\n\n${coreBody}${stateText}`)
     if (detailParts.length > 0) detailBlocks.push(`# ${parsed.title || character.id}（补充档案）\n\n${detailParts.join('\n\n')}`)
   }
-  if (coreBlocks.length > 0) pushSection(sections, 2, `本章涉及角色核心档案及当前状态（${involved.length} 人，按本章相关度排序）`, coreBlocks.join('\n\n---\n\n'), `${project.directory}/02_characters/, ${project.directory}/04_state/characters_state.md`)
-  if (detailBlocks.length > 0) pushSection(sections, 5, '本章涉及角色补充细节（外貌、背景与关系等，预算宽裕时载入）', detailBlocks.join('\n\n---\n\n'), `${project.directory}/02_characters/`)
+  if (coreBlocks.length > 0) pushSection(prefixSections, 2, `本章涉及角色核心档案及当前状态（${involved.length} 人，按本章相关度排序）`, coreBlocks.join('\n\n---\n\n'), `${project.directory}/02_characters/, ${project.directory}/04_state/characters_state.md`, false, 'prefix')
+  if (detailBlocks.length > 0) pushSection(prefixSections, 5, '本章涉及角色补充细节（外貌、背景与关系等，预算宽裕时载入）', detailBlocks.join('\n\n---\n\n'), `${project.directory}/02_characters/`, false, 'prefix')
 
+  // Semi-static tier: book outline and the current volume outline. Cached by
+  // their own content hashes so adjacent chapters of one volume share the
+  // exact same prefix bytes.
   const volume = chapter?.volume ? outline.volumes.find(item => item.id === chapter.volume) : null
-  if (volume) pushSection(sections, 3, `当前卷大纲：${volume.title}`, [volume.goal, volume.conflictEscalation, volume.turningPoints, volume.newForeshadowing, volume.emotionalCurve, volume.volumeEnd].filter(Boolean).join('\n'), `${project.directory}/03_outline/${volume.id}.md`)
+  const bookOutlineText = outline.book.sections.map(section => `### ${section.title}\n${section.content}`).join('\n\n')
+  const volumeOutlineText = volume ? [volume.goal, volume.conflictEscalation, volume.turningPoints, volume.newForeshadowing, volume.emotionalCurve, volume.volumeEnd].filter(Boolean).join('\n') : ''
+  const semiKey = sha1(JSON.stringify({
+    book: outline.book.sections.map(section => [section.title, section.content]),
+    volume: volume ? [volume.id, volume.title, volumeOutlineText] : null,
+  }))
+  const semiBundle = getSharedContextBundle(`semi:${semiKey}`, () => {
+    const semiSections = []
+    pushSection(semiSections, 4, '全书大纲', bookOutlineText, `${project.directory}/03_outline/book.md`, false, 'prefix')
+    if (volume) pushSection(semiSections, 3, `当前卷大纲：${volume.title}`, volumeOutlineText, `${project.directory}/03_outline/${volume.id}.md`, false, 'prefix')
+    return { sections: semiSections }
+  })
+  prefixSections.push(...cloneContextSections(semiBundle.bundle.sections))
+
+  // Dynamic tier: previous-chapter facts, current chapter plan, task input and
+  // retrieved material cards. Everything below may change between chapters.
+  const sections = []
   if (plan) pushSection(sections, 1, `本章详细章纲（${chapter.id} ${chapter.title}）`, CHAPTER_SECTION_DEFS.map(def => `### ${def.title}\n${plan[def.key] || '（未填写）'}`).join('\n\n'), `${project.directory}/03_outline/${chapter.id}.md`, true)
   else pushSection(sections, 2, '章节规划', '尚未创建章节大纲；当前为全书/卷级规划阶段。', `${project.directory}/03_outline/`)
 
@@ -450,13 +463,21 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     pushSection(sections, 7, '智能检索出的素材参考（只借鉴方法）', textValue, '.dsh/novel-materials/library.json')
   }
 
+  // Special skills are appended at the very tail of the message so toggling or
+  // editing them never shifts the stable prefix. Priority stays 2 so the
+  // budget allocator still reserves room for them before optional lore.
+  const tailSections = []
+  for (const skill of skills.specialSkills) pushSection(tailSections, 2, `作品专项 Skill：${skill.title}（仅本作绑定）`, skill.content, `.dsh/skills/${skill.directory}/SKILL.md`, false, 'tail')
+  const allSections = [...prefixSections, ...sections, ...tailSections]
+
   // Budget allocation. Mandatory sections (default preference, locked core
   // settings, current chapter plan and writing constraints) are never dropped
   // or silently truncated: if they do not fit we fail explicitly and ask for a
   // larger budget or a deliberate reduction by the author.
   const sectionHeader = section => `\n\n## ${section.title}\n（来源：${section.source}）\n`
+  const renderSection = section => `${sectionHeader(section)}${section.includedText}\n`
   const effectiveBudget = Math.max(0, maxChars - 480)
-  const mandatorySections = sections.filter(section => section.mandatory)
+  const mandatorySections = allSections.filter(section => section.mandatory)
   const requiredChars = mandatorySections.reduce((sum, section) => sum + sectionHeader(section).length + section.text.length, 0)
   if (requiredChars > effectiveBudget) {
     const titles = mandatorySections.map(section => section.title).join('、')
@@ -468,7 +489,7 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     section.includedChars = section.text.length
     section.truncated = false
   }
-  const optional = sections
+  const optional = allSections
     .map((section, index) => ({ section, index }))
     .filter(entry => !entry.section.mandatory)
     .sort((a, b) => a.section.priority - b.section.priority || a.index - b.index)
@@ -485,9 +506,17 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     section.includedChars = body.length
     remaining -= header.length + body.length
   }
-  const included = sections.filter(section => section.includedChars > 0)
-  const header = `# 写作上下文：${project.title}${chapter ? ` · ${chapter.id} ${chapter.title}` : ''}\n\n> 自动组装时间：${new Date().toISOString()}；字符预算：${maxChars}。\n> 本上下文只供本次写作参考。文件是权威来源；正式剧情、设定与定稿仍须作者确认。\n`
-  const textValue = header + included.map(section => `\n## ${section.title}\n（来源：${section.source}）\n${section.includedText}\n`).join('')
+  const included = allSections.filter(section => section.includedChars > 0)
+  // Stable prefix first (static -> semi-static), then the dynamic chapter
+  // block, then special skills. The prefix header intentionally carries no
+  // timestamp/chapter id so adjacent chapters share it byte-for-byte.
+  const prefixHeader = `# 写作上下文：${project.title}\n\n> 稳定前缀：默认偏好、核心设定、文风档案、角色语言档案与全书/卷纲。同一作品相邻章节的这部分保持一致；变化只出现在动态部分。\n`
+  const prefixText = prefixHeader + prefixSections.filter(section => section.includedChars > 0).map(renderSection).join('')
+  const dynamicHeader = `\n\n# 本章任务上下文（动态部分）\n\n> 自动组装时间：${new Date().toISOString()}；字符预算：${maxChars}${chapter ? `；章节：${chapter.id} ${chapter.title}` : ''}。\n> 本上下文只供本次写作参考。文件是权威来源；正式剧情、设定与定稿仍须作者确认。\n`
+  const dynamicText = dynamicHeader + sections.filter(section => section.includedChars > 0).map(renderSection).join('')
+  const tailText = tailSections.filter(section => section.includedChars > 0).map(renderSection).join('')
+  const textValue = prefixText + dynamicText + tailText
+  const prefixHash = sha1(prefixText)
   const record = {
     formatVersion: 1,
     generatedAt: new Date().toISOString(),
@@ -503,9 +532,10 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     cache: {
       sharedHit, sharedKey, styleProfileRevision: styleProfile?.revision ?? null,
       activeStyleRuleCount: activeRules.length, voiceCharacterCount: involved.length,
+      prefixHash, prefixChars: prefixText.length,
     },
     cardIds: recommended.recommendations.map(item => item.cardId),
-    sections: sections.map(section => ({ title: section.title, source: section.source, priority: section.priority, mandatory: section.mandatory === true, includedChars: section.includedChars, truncated: section.truncated === true, excludedByBudget: section.excludedByBudget === true })),
+    sections: allSections.map(section => ({ title: section.title, source: section.source, tier: section.tier, priority: section.priority, mandatory: section.mandatory === true, includedChars: section.includedChars, truncated: section.truncated === true, excludedByBudget: section.excludedByBudget === true })),
     inputs: { query: input.query || '', emotion: input.emotion || '', goals: input.goals || '', constraints: input.constraints || '' },
   }
   let provenancePath = ''
@@ -519,7 +549,7 @@ export async function assembleWritingContext(workspace, projectRef, input = {}) 
     chars: textValue.length,
     budget: maxChars,
     included: included.map(section => ({ title: section.title, source: section.source, mandatory: section.mandatory === true, includedChars: section.includedChars, truncated: section.truncated === true })),
-    excluded: sections.filter(section => section.includedChars === 0).map(section => ({ title: section.title, source: section.source })),
+    excluded: allSections.filter(section => section.includedChars === 0).map(section => ({ title: section.title, source: section.source })),
     cards: recommended.recommendations,
     skillConflicts: skills.conflicts,
     cache: record.cache,

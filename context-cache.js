@@ -14,6 +14,11 @@ import { join } from 'node:path'
 
 const sourceCache = new Map()
 const counters = { diskReads: 0, cacheHits: 0, invalidations: 0 }
+// Project-wide / semi-static context prefix bundle (P1-2). Keyed by content
+// hashes of the canonical inputs, so the stable prefix can be reused across
+// adjacent chapters and is invalidated immediately when canon changes.
+const sharedBundleCache = new Map()
+const prefixCounters = { sharedHits: 0, sharedMisses: 0, sharedEntries: 0 }
 
 function sha1(text) {
   return createHash('sha1').update(text).digest('hex')
@@ -54,4 +59,36 @@ export function contextCacheDiagnostics() {
 
 export function resetContextCacheDiagnostics() {
   for (const key of Object.keys(counters)) counters[key] = 0
+}
+
+export function getSharedContextBundle(key, build) {
+  if (sharedBundleCache.has(key)) {
+    prefixCounters.sharedHits += 1
+    return { hit: true, bundle: sharedBundleCache.get(key) }
+  }
+  prefixCounters.sharedMisses += 1
+  const bundle = build()
+  if (sharedBundleCache.size >= 40) sharedBundleCache.clear()
+  sharedBundleCache.set(key, bundle)
+  prefixCounters.sharedEntries = sharedBundleCache.size
+  return { hit: false, bundle }
+}
+
+export function clearSharedContextBundles() {
+  sharedBundleCache.clear()
+  prefixCounters.sharedEntries = 0
+}
+
+export function contextPrefixDiagnostics() {
+  return { ...prefixCounters, sharedEntries: sharedBundleCache.size }
+}
+
+/** Length of the byte-identical leading prefix shared by two context strings. */
+export function commonPrefixLength(a, b) {
+  const left = Buffer.from(String(a ?? ''), 'utf8')
+  const right = Buffer.from(String(b ?? ''), 'utf8')
+  const max = Math.min(left.length, right.length)
+  let i = 0
+  while (i < max && left[i] === right[i]) i += 1
+  return i
 }
